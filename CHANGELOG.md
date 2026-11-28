@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7](https://github.com/iceice666/med/compare/v0.2.6...v0.2.7) - 2026-11-28
+
+### Added
+
+- *(med/examples)* list directories in place in dired
+- *(med/lisp)* add rename-scratch and forget-undo
+
 ## [0.2.6](https://github.com/iceice666/med/compare/v0.2.5...v0.2.6) - 2026-11-17
 
 ### Added
