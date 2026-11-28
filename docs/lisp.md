@@ -424,6 +424,8 @@ own:
 (open-scratch "notes" "one\ntwo")            ; with this text, as written
 (open-scratch "notes" nil (fn (text) (message (length (lines text)) " lines")))
 (scratch-name)                               ; "notes" while it is up, else nil
+(rename-scratch "memo")                      ; the tab up is "memo" now, where it was, text and all
+(forget-undo)                                ; nothing in the tab up to undo, as for another text
 (panes)                                      ; ((:focused true :scratch "notes" :path nil :terminal nil)...)
 (scratch-tabs)                               ; every such tab, shown or not: ((:name "notes" :modified false :text "one\ntwo\n")...)
 (with-pane 1 (fn () (scratch-name)))         ; in the second pane, the keys staying

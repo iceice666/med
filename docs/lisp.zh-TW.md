@@ -256,6 +256,8 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 (open-scratch "notes" "one\ntwo")            ; 使用這段文字，照原樣寫入
 (open-scratch "notes" nil (fn (text) (message (length (lines text)) " lines")))
 (scratch-name)                               ; 它顯示時為 "notes"，否則為 nil
+(rename-scratch "memo")                      ; 顯示中的分頁改名為 "memo"，位置與文字都不變
+(forget-undo)                                ; 清除顯示中分頁的復原紀錄，例如它改顯示別的內容時
 (panes)                                      ; ((:focused true :scratch "notes" :path nil :terminal nil)...)
 (scratch-tabs)                               ; 每個這樣的分頁，不論是否顯示：((:name "notes" :modified false :text "one\ntwo\n")...)
 (with-pane 1 (fn () (scratch-name)))         ; 在第二個窗格中，按鍵焦點不動

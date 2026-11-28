@@ -183,6 +183,14 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         Ok(Value::Nil)
     });
 
+    // (forget-undo): leave nothing to undo or redo in the tab up, its
+    // text staying as it is: for a tab that shows something else now.
+    interp.define_native("forget-undo", 0, |call, _| {
+        let cx = script::app(call)?;
+        editor("forget-undo", cx)?.update(cx, |editor, _| editor.buf.forget_history());
+        Ok(Value::Nil)
+    });
+
     // (mode): the mode the editor is in.
     interp.define_native("mode", 0, |call, _| {
         let cx = script::app(call)?;

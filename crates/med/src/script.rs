@@ -1625,6 +1625,25 @@ fn define_functions(interp: &mut Interp) {
         }
     });
 
+    // (rename-scratch name): call the tab of text being edited, which
+    // `open-scratch` made, `name` instead, where it is, with its text and
+    // what `:w` calls. An error when another such tab has the name.
+    interp.define_native("rename-scratch", 1, |call, args| {
+        let name = match args[0].as_str()? {
+            "" => return Err(failed("rename-scratch: a tab needs a name")),
+            name => name.to_string(),
+        };
+        let cx = app(call)?;
+        let renamed = in_workspace(cx, |workspace, window, cx| {
+            workspace.rename_scratch(&name, window, cx)
+        });
+        match renamed {
+            Some(Ok(())) => Ok(Value::from(name)),
+            Some(Err(problem)) => Err(failed(problem)),
+            None => Err(failed("there is no window to rename a tab in")),
+        }
+    });
+
     // (scratch-name): the name of the tab of text being edited, if it is
     // one of `open-scratch`'s, or nil.
     interp.define_native("scratch-name", 0, |call, _| {

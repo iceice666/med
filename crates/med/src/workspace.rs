@@ -1020,6 +1020,43 @@ impl Workspace {
         self.activate(index, window, cx);
     }
 
+    /// Call the program's tab of text being edited `name`, in its place:
+    /// its text, its cursor, what there is to undo and what `:w` calls stay
+    /// as they are. Not when the tab being edited is no program's, or
+    /// another has the name.
+    pub(crate) fn rename_scratch(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(editor) = self.active_editor().cloned() else {
+            return Err("rename-scratch: the tab being edited is no program's".into());
+        };
+        let Some(old) = editor.read(cx).scratch.as_ref().map(|it| it.name.clone()) else {
+            return Err("rename-scratch: the tab being edited is no program's".into());
+        };
+        if old.as_ref() == name {
+            return Ok(());
+        }
+        let taken = self.find_tab(cx, |other| {
+            let scratch = other.scratch.as_ref();
+            scratch.is_some_and(|scratch| scratch.name == name)
+        });
+        if taken.is_some() {
+            return Err(format!("rename-scratch: a tab is called {name} already"));
+        }
+        editor.update(cx, |editor, cx| {
+            if let Some(scratch) = &mut editor.scratch {
+                scratch.name = SharedString::from(name.to_string());
+            }
+            cx.notify();
+        });
+        window.set_window_title(&self.title(cx));
+        cx.notify();
+        Ok(())
+    }
+
     /// Go to the preview of the Markdown file being edited; with none, open
     /// one in a pane split off to the right, the keys staying with the
     /// file. From a preview, go back to its file.

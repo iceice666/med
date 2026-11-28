@@ -498,6 +498,16 @@ impl Buffer {
         self.saved_tx = self.current_tx();
     }
 
+    /// Forget what there is to undo and redo: the text, and whether it is
+    /// saved, stay as they are.
+    pub fn forget_history(&mut self) {
+        let dirty = self.is_dirty();
+        self.undo.clear();
+        self.redo.clear();
+        // No step is u64::MAX: a dirty text stays dirty until saved.
+        self.saved_tx = if dirty { u64::MAX } else { 0 };
+    }
+
     /// The undo history, as data: at most the last `limit` steps to undo,
     /// the step being made (an insert not yet left) the last of them, as
     /// the text has it already.
@@ -581,6 +591,23 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_is_forgotten_and_the_text_stays() {
+        let mut b = Buffer::new("one\n");
+        b.set_text("two\n");
+        b.mark_saved();
+        b.forget_history();
+        assert_eq!(b.undo(), None);
+        assert_eq!(b.text(), "two\n");
+        assert!(!b.is_dirty());
+
+        b.set_text("three\n");
+        b.forget_history();
+        assert!(b.is_dirty());
+        b.mark_saved();
+        assert!(!b.is_dirty());
+    }
 
     #[test]
     fn history_is_taken_up_again_by_the_same_text() {

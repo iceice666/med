@@ -6207,6 +6207,41 @@ fn programs_see_the_panes_and_work_in_them(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn programs_rename_their_tabs_in_place(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    eval_here(
+        &ws,
+        "(do (open-scratch \"one\" \"hi\") (open-scratch \"two\" \"there\"))",
+        cx,
+    );
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "one", "two"]);
+
+    // The tab keeps its place and its text.
+    let said = eval_here(&ws, "(message (rename-scratch \"three\"))", cx);
+    assert_eq!(said, "three");
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "one", "three"]);
+    assert_eq!(text(&ws, cx), "there\n");
+    assert_eq!(eval_here(&ws, "(message (scratch-name))", cx), "three");
+    assert_eq!(
+        eval_here(&ws, "(message (rename-scratch \"three\"))", cx),
+        "three"
+    );
+
+    // No two tabs have a name, and a file's tab has none to change.
+    let said = eval_here(&ws, "(rename-scratch \"one\")", cx);
+    assert!(said.contains("a tab is called one already"), "{said}");
+    eval_here(
+        &ws,
+        &format!("(open-file \"{}\")", project.path("a.txt").display()),
+        cx,
+    );
+    let said = eval_here(&ws, "(rename-scratch \"four\")", cx);
+    assert!(said.contains("no program's"), "{said}");
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "one", "three"]);
+}
+
+#[gpui::test]
 fn dired_offers_the_listing_in_the_next_pane(cx: &mut TestAppContext) {
     let project = Project::new(&[
         ("left/a.txt", "a\n"),
