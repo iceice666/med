@@ -5016,7 +5016,8 @@ fn renames_files_by_editing_a_listing(cx: &mut TestAppContext) {
     assert_eq!(text(&ws, cx), "dir/\ne.txt\n");
 
     // Enter goes into a directory, and - back up to it: keys of the
-    // listing's own.
+    // listing's own. Each in a tab of its own, for :wq below.
+    lisp("(set! dired-reuse-tab false)", cx);
     cx.simulate_keystrokes("g g enter");
     cx.run_until_parked();
     assert_eq!(text(&ws, cx), "sub/\ninner.txt\n");
@@ -5130,6 +5131,68 @@ fn a_listing_keeps_what_is_not_written(cx: &mut TestAppContext) {
     assert_eq!(project.read("b.txt"), "a\n");
     assert_eq!(project.read("sp "), "s\n");
     assert_eq!(text(&ws, cx), "dir/\nb.txt\nsp \n");
+}
+
+#[gpui::test]
+fn a_listing_goes_down_and_up_in_its_own_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        ("dir/inner.txt", "inner\n"),
+        ("dir/sub/deep.txt", "deep\n"),
+    ]);
+    let (ws, cx) = open_with(&[DIRED], &project, &["a.txt"], cx);
+    let root = format!("{}/", project.0.display());
+    let titles = |cx: &mut VisualTestContext| tab_titles(&ws, cx);
+
+    cx.simulate_keystrokes("space -");
+    cx.run_until_parked();
+    assert_eq!(titles(cx), ["a.txt".to_string(), root.clone()]);
+
+    // Names edited and given up leave the listing something to undo.
+    cx.simulate_keystrokes("i g g c c");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("escape ctrl-c ctrl-k");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "dir/\na.txt\n");
+
+    // Down, and down again, in the same tab.
+    cx.simulate_keystrokes("g g enter");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "sub/\ninner.txt\n");
+    assert_eq!(titles(cx), ["a.txt".to_string(), format!("{root}dir/")]);
+    // Undo, as wdired, does not bring back the listing above, whose names
+    // :w would give these files.
+    cx.simulate_keystrokes("i u u u");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "sub/\ninner.txt\n");
+    cx.simulate_keystrokes("escape ctrl-c ctrl-k");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("g g enter");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "deep.txt\n");
+    assert_eq!(titles(cx), ["a.txt".to_string(), format!("{root}dir/sub/")]);
+
+    // Up, the cursor on the directory come from.
+    cx.simulate_keystrokes("- -");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "dir/\na.txt\n");
+    assert_eq!(cursor(&ws, cx), (1, 1));
+    assert_eq!(titles(cx), ["a.txt".to_string(), root.clone()]);
+
+    // A file opens in its tab, the listing staying.
+    cx.simulate_keystrokes("j enter");
+    cx.run_until_parked();
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+    assert_eq!(titles(cx), ["a.txt".to_string(), root.clone()]);
+
+    // Without dired-reuse-tab, a directory has a tab of its own.
+    lisp("(set! dired-reuse-tab false)", cx);
+    cx.simulate_keystrokes("space - g g enter");
+    cx.run_until_parked();
+    assert_eq!(
+        titles(cx),
+        ["a.txt".to_string(), root.clone(), format!("{root}dir/")]
+    );
 }
 
 #[gpui::test]

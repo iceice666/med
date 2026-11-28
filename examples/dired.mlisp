@@ -12,6 +12,12 @@
 ; space d - asks for a directory's path, and lists it: whole, from ~, or
 ; from the directory of the listing or the file.
 ;
+; From a listing, another directory is listed in the same tab, so that
+; going down and up leaves one tab; a file opens in a tab of its own.
+; Not while names are being edited and not yet written, nor when the
+; directory has a tab already: that one is gone to. With
+; `dired-reuse-tab` false, each directory has a tab of its own.
+;
 ;   enter a o   open the file or directory on the line
 ;   - ^         the directory above        > <   the next, the last directory
 ;   g r         read the disk again        s     by name, or newest first
@@ -53,6 +59,7 @@
 
 (def dired-delete-forever false)   ; D and x: true to skip the trash
 (def dired-dwim-target false)      ; C R S H: true to offer the next pane's listing
+(def dired-reuse-tab true)         ; false to list each directory in a tab of its own
 
 (defkeys 'dired)
 (defkeys 'wdired)
@@ -445,16 +452,37 @@
 (defn dired-current (dir)
   (nth (- (car (cursor)) 1) (dired-get dir :entries)))
 
-; List `dir`, with the cursor on the line of `name` if it is there. A
-; listing whose names are being edited, with changes not yet written, is
-; only gone back to.
+; Whether a tab, in any pane, is called `name`.
+(defn dired-tab? (name)
+  (not (nil? (find-index (fn (tab) (= (get tab :name) name)) (scratch-tabs)))))
+
+; Whether the listing being edited can become that of another directory,
+; with `dired-reuse-tab`: not while its names are being edited with
+; changes not yet written, and not when the other has a tab already.
+(defn dired-reusable? (dir)
+  (let ((here (dired-here)))
+    (and dired-reuse-tab here (not (= here dir))
+         (not (and (dired-editing? here) (modified?)))
+         (not (dired-tab? (dired-tab-name dir))))))
+
+; List `dir`, with the cursor on the line of `name` if it is there: in
+; the tab of the listing being edited, if it can be, else in a tab of its
+; own. A listing whose names are being edited, with changes not yet
+; written, is only gone back to.
 (defn dired-show (dir name)
   (dired-learn-env)
-  (open-scratch (dired-tab-name dir))
-  (if (and (dired-editing? dir) (modified?))
-      (set-buffer-keys '(wdired))
-      (do (dired-read dir)
-          (dired-render dir (dired-line-of dir name)))))
+  (let ((reused (dired-reusable? dir)))
+    (if reused
+        (do (dired-put (dired-here) :editing false)
+            (rename-scratch (dired-tab-name dir)))
+        (open-scratch (dired-tab-name dir)))
+    (if (and (not reused) (dired-editing? dir) (modified?))
+        (set-buffer-keys '(wdired))
+        (do (dired-read dir)
+            (dired-render dir (dired-line-of dir name))))
+    ; Undo is not to bring back the names of the directory before, for
+    ; :w to give these files.
+    (when reused (forget-undo))))
 
 ; Read the disk again, the cursor staying on its file.
 (defn dired-refresh (dir)

@@ -123,7 +123,11 @@ side copy and move between them; every listing up reads the disk again
 after. A listing is in one pane: in a new one (`ctrl-w v`), `space -`
 lists the project's root, taking it from the pane that had it, and
 `enter` goes down from there; `space -` back in a file's pane lists its
-directory.
+directory. Going down and up from a listing lists the other directory in
+the same tab, so that there are not a tab of each; not while names are
+being edited and not yet written, nor when that directory has a tab
+already. A file opens in a tab of its own. `(set! dired-reuse-tab false)`
+gives each directory a tab of its own again.
 
 `i` (or `C-x C-q`) edits the names, as wdired. Change a name and `:w`
 (or `C-x C-s`) renames the file; a name with `/` in it moves it, into
