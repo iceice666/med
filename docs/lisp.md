@@ -619,7 +619,37 @@ directory in the repository:
   another computer. It names commits, never branches: a branch that
   moves changes nothing until it is installed again.
 - If `use` asks for another ref than the one installed, the installed
-  commit is loaded, and that is said: `:plugin.install` changes it.
+  commit is loaded, and that is said: `:plugin.sync` changes it.
+- `:plugin.sync` makes this computer what `plugins.lock` and `use`
+  say, with nothing listed first: it checks out the commits that are
+  not here (on a new computer, say), and changes to the ref `use` asks
+  for where that changed. Plugins the lockfile does not have are left
+  for `:plugin.install`.
+- `:plugin.update` (or `:plugin.update harpoon`) fetches, and lists
+  the commits each plugin is behind its ref by, and what they changed.
+  `:plugin.update!` then changes to the commits listed (only for the
+  plugins still at the commit they were listed from), and runs the
+  init file again. With no list since the last `:plugin.update!`, it
+  changes to the latest straight away.
+- `:plugin.rollback harpoon` puts a plugin back at the commit it was at
+  before; with no name, those the last `:plugin.update!` changed. The
+  last five commits of each are remembered.
+- `:plugin.disable harpoon` stops loading a plugin on this computer,
+  and `:plugin.enable harpoon` loads it again; the init file stays as
+  it is. This works for plugins in directories here too.
+- `:plugin.remove harpoon` takes a plugin out of `plugins.lock` and
+  deletes its files. Its `use` is left in the init file, to take out
+  by hand.
+- `:plugin.clean` takes out of `plugins.lock` the plugins the init file
+  did not use when it last ran, and deletes the files of commits no
+  plugin is at (those `:plugin.rollback` would go back to too). If the
+  init file stopped part way, or a plugin was not loaded, the lockfile
+  is kept as it is: they may use more than was seen.
+- `:plugin.eject harpoon` copies a plugin as it is installed to
+  `plugins/harpoon/` in the configuration directory, to change it
+  there; its `use` is then to be changed to that directory.
+- What is this computer's alone (the plugins turned off, the commits
+  to go back to) is in `$MED_STATE_DIR/plugins/state.json`.
 - Repositories are cloned with `git` (so private ones work as they do
   for git) into `$MED_STATE_DIR/plugins/github.com/<owner>/<repo>/git`,
   and each commit is checked out beside it, in `worktrees/<sha>`.

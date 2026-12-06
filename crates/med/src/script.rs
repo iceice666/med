@@ -194,6 +194,8 @@ pub struct Script {
     owners: HashMap<Thing, Vec<Source>>,
     /// The plugins `use` was given, in the order it was.
     pub(crate) plugins: Vec<crate::plugins::Plugin>,
+    /// The init file last ran to its end.
+    init_finished: bool,
     /// Set to stop the search that is under way: a new one takes over.
     pub(crate) search: Arc<AtomicBool>,
 }
@@ -346,6 +348,7 @@ pub fn init(cx: &mut App) {
         generation: 0,
         owners: HashMap::new(),
         plugins: Vec::new(),
+        init_finished: false,
         search: Arc::default(),
     });
 }
@@ -369,6 +372,7 @@ fn reset_all(cx: &mut App) {
     script.app_keys.clear();
     script.owners.clear();
     script.plugins.clear();
+    script.init_finished = false;
     let app_bindings = std::mem::take(&mut script.app_bindings);
     let options_before = script.options_before.take();
 
@@ -772,8 +776,8 @@ fn invoke(
 }
 
 /// Run the file at `path`. What goes wrong is left as a message; what the
-/// file did before that stays done.
-pub fn load_file(path: &Path, cx: &mut App) {
+/// file did before that stays done. Gives whether it ran to its end.
+pub fn load_file(path: &Path, cx: &mut App) -> bool {
     let result = match std::fs::read_to_string(path) {
         Ok(source) => {
             let from = Place::File(path.to_path_buf());
@@ -792,8 +796,12 @@ pub fn load_file(path: &Path, cx: &mut App) {
         }
         Err(error) => Err(format!("{}: {error}", path.display())),
     };
-    if let Err(problem) = result {
-        cx.global_mut::<Script>().messages.push(problem);
+    match result {
+        Ok(_) => true,
+        Err(problem) => {
+            cx.global_mut::<Script>().messages.push(problem);
+            false
+        }
     }
 }
 
@@ -825,8 +833,15 @@ pub fn run_init(path: &Path, cx: &mut App) -> bool {
         return false;
     }
     cx.global_mut::<Script>().init_file = Some(path.to_path_buf());
-    load_file(path, cx);
+    let finished = load_file(path, cx);
+    cx.global_mut::<Script>().init_finished = finished;
     true
+}
+
+/// Whether the init file last ran to its end: then every `use` in it
+/// was given.
+pub(crate) fn init_finished(cx: &App) -> bool {
+    cx.global::<Script>().init_finished
 }
 
 /// Run `init.mlisp` from the configuration directory, and say which file

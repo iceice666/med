@@ -3418,7 +3418,7 @@ fn plugins_are_installed_from_repositories(cx: &mut TestAppContext) {
     assert_eq!(
         cx.update(|_, cx| crate::script::take_message(cx)),
         Some(format!(
-            "gh:someone/med-zen is installed at {}, but not on this computer: :plugin.install",
+            "gh:someone/med-zen is installed at {}, but not on this computer: :plugin.sync",
             &v1[..12]
         ))
     );
@@ -3438,7 +3438,7 @@ fn plugins_are_installed_from_repositories(cx: &mut TestAppContext) {
     assert_eq!(
         cx.update(|_, cx| crate::script::take_message(cx)),
         Some(format!(
-            "gh:someone/med-zen: use asks for the default branch, but v1 ({}) is installed: :plugin.install to change it",
+            "gh:someone/med-zen: use asks for the default branch, but v1 ({}) is installed: :plugin.sync to change it",
             &v1[..12]
         ))
     );
@@ -3455,6 +3455,177 @@ fn plugins_are_installed_from_repositories(cx: &mut TestAppContext) {
     assert_eq!(said(cx), "The init file uses no plugin nope");
     run("plugin.install zen", cx);
     assert_eq!(said(cx), "zen is installed");
+}
+
+/// A window whose init file is `config/init.mlisp`, with plugins from
+/// `gh:` taken from `remotes/` and kept in `state/plugins`.
+fn plugin_window<'a>(
+    project: &Project,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (ws, cx) = open_window(false, &[], project, &["a.txt"], cx);
+    let init = project.path("config/init.mlisp");
+    let store = project.path("state/plugins");
+    let remotes = format!("file://{}", project.path("remotes").display());
+    cx.update(|_, cx| {
+        cx.global_mut::<crate::Settings>().plugins_dir = Some(store);
+        cx.set_global(crate::plugins::GitHub(remotes));
+        assert!(crate::script::run_init(&init, cx));
+        // That they are not installed yet.
+        crate::script::take_message(cx);
+    });
+    (ws, cx)
+}
+
+/// Run a command line, as `plugin.update! zen`, and wait for it.
+fn run_line(ws: &Entity<Workspace>, line: &str, cx: &mut VisualTestContext) -> String {
+    let (command, arg) = line.split_once(' ').unwrap_or((line, ""));
+    let (name, bang) = match command.strip_suffix('!') {
+        Some(name) => (name, true),
+        None => (command, false),
+    };
+    let args = crate::commands::Args {
+        bang,
+        arg: arg.to_string(),
+        ..Default::default()
+    };
+    ws.update_in(cx, |ws, window, cx| ws.run_command(name, &args, window, cx));
+    cx.run_until_parked();
+    ws.read_with(cx, |ws, _| {
+        ws.message.clone().unwrap_or_default().to_string()
+    })
+}
+
+/// Installed plugins are brought in line, updated after a look at what
+/// changed, rolled back, turned off and on, copied out, and taken away.
+#[gpui::test]
+fn installed_plugins_are_kept(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(def width nil)\n\
+             (use \"gh:someone/med-zen\" :config (fn () (set! width zen/width)))\n\
+             (use \"gh:someone/med-rss\")\n",
+        ),
+    ]);
+    let zen = project.path("remotes/someone/med-zen.git");
+    let zen_file = |width: u32| format!("(module zen :export (width))\n(def width {width})\n");
+    plugin_repo(&zen, &[("init.mlisp", &zen_file(80))]);
+    let first = git_in(&zen, &["rev-parse", "HEAD"]);
+    let rss = project.path("remotes/someone/med-rss.git");
+    plugin_repo(&rss, &[("init.mlisp", "(def rss-ran true)\n")]);
+    let init = project.path("config/init.mlisp");
+    let lockfile = project.path("config/plugins.lock");
+    let store = project.path("state/plugins");
+    let (ws, cx) = plugin_window(&project, cx);
+    let lock = || fs::read_to_string(&lockfile).unwrap();
+
+    // Straight away with !, nothing is listed first.
+    assert_eq!(run_line(&ws, "plugin.install!", cx), "Installed zen rss");
+    assert_eq!(lisp("width", cx), "80");
+
+    // On a computer with the lockfile but not the files.
+    fs::remove_dir_all(store.join("github.com/someone/med-zen/worktrees")).unwrap();
+    assert_eq!(run_line(&ws, "plugin.sync", cx), "Synced zen");
+    assert_eq!(lisp("width", cx), "80");
+    assert_eq!(
+        run_line(&ws, "plugin.sync", cx),
+        "Every plugin is as the lockfile and use say"
+    );
+
+    // What changed is listed, and nothing is changed until !.
+    assert_eq!(
+        run_line(&ws, "plugin.update", cx),
+        "Every plugin is up to date"
+    );
+    let wider = commit_files(&zen, &[("init.mlisp", &zen_file(100))], "make it wider");
+    assert_eq!(
+        run_line(&ws, "plugin.update", cx),
+        "Listed what changed: :plugin.update! to change to it"
+    );
+    let listed = text(&ws, cx);
+    assert!(listed.contains("make it wider"), "{listed}");
+    assert!(listed.contains("+(def width 100)"), "{listed}");
+    assert!(listed.contains("; Up to date: rss"), "{listed}");
+    assert_eq!(lisp("width", cx), "80");
+    // What was listed is what it changes to, not what came since.
+    commit_files(&zen, &[("init.mlisp", &zen_file(120))], "wider still");
+    assert_eq!(run_line(&ws, "plugin.update!", cx), "Updated zen");
+    assert_eq!(lisp("width", cx), "100");
+    assert!(lock().contains(&wider), "{}", lock());
+
+    // Back to the commit before, and no further.
+    assert_eq!(run_line(&ws, "plugin.rollback", cx), "Rolled back zen");
+    assert_eq!(lisp("width", cx), "80");
+    assert!(lock().contains(&first), "{}", lock());
+    assert_eq!(
+        run_line(&ws, "plugin.rollback", cx),
+        "No update to roll back: name a plugin"
+    );
+    assert_eq!(
+        run_line(&ws, "plugin.rollback zen", cx),
+        "zen has no commit to go back to"
+    );
+
+    // Off on this computer, with the init file as it was.
+    assert_eq!(run_line(&ws, "plugin.disable zen", cx), "Disabled zen");
+    assert_eq!(lisp("width", cx), "nil");
+    assert_eq!(lisp("(get (car (plugins)) :enabled)", cx), "false");
+    assert_eq!(
+        run_line(&ws, "plugin.disable zen", cx),
+        "zen is disabled already"
+    );
+    assert_eq!(run_line(&ws, "plugin.enable zen", cx), "Enabled zen");
+    assert_eq!(lisp("width", cx), "80");
+
+    // A copy to change.
+    let said = run_line(&ws, "plugin.eject zen", cx);
+    assert!(
+        said.contains("change its use to (use \"plugins/zen\")"),
+        "{said}"
+    );
+    assert_eq!(
+        fs::read_to_string(project.path("config/plugins/zen/init.mlisp")).unwrap(),
+        zen_file(80)
+    );
+    assert!(!project.path("config/plugins/zen/.git").exists());
+    assert!(run_line(&ws, "plugin.eject zen", cx).ends_with("is there already"));
+
+    // Taken away: only said to take out of the init file.
+    let said = run_line(&ws, "plugin.remove rss", cx);
+    assert!(
+        said.starts_with(
+            "Removed rss: take (use \"gh:someone/med-rss\") out of the init file; \
+             gh:someone/med-rss is not installed: :plugin.install"
+        ),
+        "{said}"
+    );
+    assert!(!lock().contains("med-rss"), "{}", lock());
+    assert!(!store.join("github.com/someone/med-rss").exists());
+    assert!(fs::read_to_string(&init).unwrap().contains("med-rss"));
+
+    // With an init file that stopped part way, what it did not use may
+    // be used after all: the lockfile is kept, and only the files of
+    // commits no plugin is at are deleted.
+    fs::write(&init, "(def width nil)\n(car 5)\n").unwrap();
+    cx.update(|_, cx| crate::script::run_init(&init, cx));
+    assert_eq!(
+        run_line(&ws, "plugin.clean", cx),
+        "Kept the lockfile as it is: the init file did not run to its end; deleted 1 checkout"
+    );
+    assert!(lock().contains("med-zen"), "{}", lock());
+
+    // No longer used: out of the lockfile, and its files deleted.
+    fs::write(&init, "(def width nil)\n").unwrap();
+    cx.update(|_, cx| crate::script::run_init(&init, cx));
+    assert_eq!(
+        run_line(&ws, "plugin.clean", cx),
+        "Took zen out of the lockfile; deleted 1 checkout"
+    );
+    assert!(!lock().contains("med-zen"), "{}", lock());
+    assert!(!store.join("github.com/someone").exists());
+    assert_eq!(run_line(&ws, "plugin.clean", cx), "Nothing to clean");
 }
 
 #[gpui::test]

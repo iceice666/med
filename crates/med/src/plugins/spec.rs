@@ -105,7 +105,7 @@ pub(crate) fn parse(args: &[Value]) -> Result<Spec, Error> {
 }
 
 /// Where `written` says a plugin is.
-fn kind(written: &str) -> Result<Kind, Error> {
+pub(crate) fn kind(written: &str) -> Result<Kind, Error> {
     if let Some(rest) = written.strip_prefix("gh:") {
         return match rest.split('/').collect::<Vec<_>>()[..] {
             [owner, repo] if is_github_name(owner) && is_github_name(repo) => Ok(Kind::GitHub {

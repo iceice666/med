@@ -1,30 +1,79 @@
 //! The `plugin.*` commands: what installs, updates and takes away the
 //! plugins `use` names.
 
-use super::lock::{self, Entry};
-use super::spec;
+use super::Plugin;
+use super::lock::{self, Entry, Lock};
+use super::spec::{self, Kind};
+use super::state::{self, State};
 use super::store::{self, Fetched, Job};
 use crate::commands::{Args, Commands, Handler};
 use crate::script::Script;
 use crate::workspace::Workspace;
 use gpui::{App, AppContext as _, Context, Global, Window};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The scratch tab what is to be installed is listed in.
+/// The scratch tab what is to be installed or updated is listed in.
 pub(crate) const TAB: &str = "plugins";
 
 pub(crate) fn register(commands: &mut Commands) {
-    commands.register(
-        "plugin.install",
-        "Install the plugins use names that are not installed (or the one named): first list the commits they would be at, then :plugin.install! installs those",
-        Handler::Workspace(install),
-    );
+    let commands_here: [(&str, &str, WorkspaceCommand); 9] = [
+        (
+            "plugin.install",
+            "Install the plugins use names that are not installed (or the one named): first list the commits they would be at, then :plugin.install! installs those",
+            install,
+        ),
+        (
+            "plugin.sync",
+            "Make the plugins installed here what the lockfile and use say: check out what is missing, and change those use asks another ref of",
+            sync,
+        ),
+        (
+            "plugin.update",
+            "List what changed in the plugins from repositories (or the one named) since they were installed; :plugin.update! then changes to those commits",
+            update,
+        ),
+        (
+            "plugin.rollback",
+            "Put the plugin named back at the commit it was at before, or else those the last :plugin.update! changed",
+            rollback,
+        ),
+        (
+            "plugin.enable",
+            "Load the plugin named again, turned off with :plugin.disable",
+            enable,
+        ),
+        (
+            "plugin.disable",
+            "Stop loading the plugin named, on this computer, leaving the init file as it is",
+            disable,
+        ),
+        (
+            "plugin.remove",
+            "Take the plugin named out of the lockfile and delete its files; its use is left in the init file",
+            remove,
+        ),
+        (
+            "plugin.clean",
+            "Take what no use names out of the lockfile, and delete the files of commits no plugin is at",
+            clean,
+        ),
+        (
+            "plugin.eject",
+            "Copy the plugin named into the configuration directory, to change it there",
+            eject,
+        ),
+    ];
+    for (name, description, run) in commands_here {
+        commands.register(name, description, Handler::Workspace(run));
+    }
 }
 
-/// What `plugin.install` is doing, and what it showed last.
+type WorkspaceCommand = fn(&mut Workspace, &Args, &mut Window, &mut Context<Workspace>);
+
+/// What the `plugin.*` commands are doing, and what they listed last.
 #[derive(Default)]
 struct Installs {
     /// Set while repositories are being fetched: one fetch at a time, as
@@ -33,6 +82,9 @@ struct Installs {
     /// The commits listed for installing: what `plugin.install!`
     /// installs, even if a branch has moved since.
     shown: Vec<Fetched>,
+    /// The commits listed for updating, if there was a list since the
+    /// last change: what `plugin.update!` changes to.
+    updates: Option<Vec<Fetched>>,
 }
 
 impl Global for Installs {}
@@ -44,6 +96,46 @@ struct Wanted {
     new: bool,
 }
 
+/// What is done with what was fetched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    /// Listed, for `plugin.install!`.
+    List,
+    /// Listed with what changed, for `plugin.update!`.
+    ListUpdates,
+    Apply(Apply),
+}
+
+/// Why plugins are put at the commits fetched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Apply {
+    Install,
+    Sync,
+    Update,
+    Rollback,
+}
+
+impl Apply {
+    fn done(self) -> &'static str {
+        match self {
+            Apply::Install => "Installed",
+            Apply::Sync => "Synced",
+            Apply::Update => "Updated",
+            Apply::Rollback => "Rolled back",
+        }
+    }
+}
+
+/// Refuses while repositories are being fetched: what is fetched would
+/// be written over what is done now, or deleted under it.
+fn not_fetching(cx: &mut App) -> Result<(), String> {
+    let installs = cx.default_global::<Installs>();
+    match installs.running.load(Ordering::SeqCst) {
+        true => Err("Plugins are being fetched: wait for that first".to_string()),
+        false => Ok(()),
+    }
+}
+
 /// The lockfile of the configuration the init file is in.
 pub(crate) fn lock_path(cx: &App) -> Result<PathBuf, String> {
     crate::script::config_dir(cx)
@@ -51,86 +143,303 @@ pub(crate) fn lock_path(cx: &App) -> Result<PathBuf, String> {
         .ok_or_else(|| "There is no configuration directory: set MED_CONFIG_DIR".to_string())
 }
 
-fn install(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
-    match wanted(args.arg.trim(), cx) {
-        Ok(wanted) => fetch(ws, wanted, args.bang, window, cx),
-        Err(message) => ws.set_message(message, cx),
-    }
-}
-
-/// The plugins from repositories the init file used that are not
-/// installed as it says, or only the one called `name`.
-fn wanted(name: &str, cx: &App) -> Result<Vec<Wanted>, String> {
-    let store = cx
-        .global::<crate::Settings>()
+/// Where plugins from repositories are kept.
+pub(crate) fn store_dir(cx: &App) -> Result<PathBuf, String> {
+    cx.global::<crate::Settings>()
         .plugins_dir
         .clone()
-        .ok_or("There is nowhere to keep plugins: med has no state directory")?;
-    let lock = lock::read(&lock_path(cx)?)?;
-    let github = store::github_url(cx);
+        .ok_or_else(|| "There is nowhere to keep plugins: med has no state directory".to_string())
+}
+
+/// The job of fetching `plugin`, from a repository, at no commit yet.
+fn job_for(plugin: &Plugin, store: &Path, github: &str) -> Option<Job> {
+    Some(Job {
+        source: plugin.source.clone(),
+        kind: plugin.kind.clone(),
+        url: store::url(&plugin.kind, github)?,
+        repo_dir: store::repo_dir(store, &plugin.kind)?,
+        git_ref: plugin.git_ref.clone(),
+        path: plugin.path.clone(),
+        entry: plugin
+            .entry_file
+            .clone()
+            .unwrap_or_else(|| "init.mlisp".to_string()),
+        sha: None,
+        from: None,
+    })
+}
+
+/// The plugins from repositories the init file used, each once, or only
+/// the one called `name`; and whether one by that name was used at all.
+fn declared<'a>(name: &str, cx: &'a App) -> (Vec<&'a Plugin>, bool) {
     let mut seen = HashSet::new();
     let mut named = false;
-    let mut wanted = Vec::new();
+    let mut found = Vec::new();
     for plugin in &cx.global::<Script>().plugins {
         if !name.is_empty() && plugin.name != name && plugin.source != name {
             continue;
         }
         named = true;
-        let (Some(url), Some(repo_dir)) = (
-            store::url(&plugin.kind, &github),
-            store::repo_dir(&store, &plugin.kind),
-        ) else {
+        if matches!(plugin.kind, Kind::GitHub { .. })
+            && seen.insert((plugin.source.clone(), plugin.path.clone()))
+        {
+            found.push(plugin);
+        }
+    }
+    (found, named)
+}
+
+/// What to say when nothing is to be done for `name`.
+fn nothing(name: &str, named: bool, all: &str, one: &str) -> String {
+    match (name.is_empty(), named) {
+        (true, _) => all.to_string(),
+        (false, false) => format!("The init file uses no plugin {name}"),
+        (false, true) => format!("{name} {one}"),
+    }
+}
+
+fn install(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
+    let name = args.arg.trim();
+    let wanted = match wanted(name, false, cx) {
+        Ok((wanted, _)) if wanted.is_empty() => {
+            let (_, named) = declared(name, cx);
+            let all = "Every plugin from a repository is installed";
+            return ws.set_message(nothing(name, named, all, "is installed"), cx);
+        }
+        Ok((wanted, _)) => wanted,
+        Err(message) => return ws.set_message(message, cx),
+    };
+    if !args.bang && wanted.iter().any(|wanted| wanted.new) {
+        let jobs = wanted.into_iter().map(|wanted| wanted.job).collect();
+        return fetch(ws, jobs, Then::List, Vec::new(), window, cx);
+    }
+    // What was listed is what is installed, even if a branch has moved
+    // since; and once something was listed, nothing new that was not is
+    // installed unseen.
+    let shown = &cx.default_global::<Installs>().shown;
+    let mut unlisted = Vec::new();
+    let mut jobs = Vec::new();
+    for Wanted { mut job, new } in wanted {
+        if new {
+            let listed = shown.iter().find(|shown| {
+                shown.job.source == job.source
+                    && shown.job.path == job.path
+                    && shown.job.git_ref == job.git_ref
+            });
+            job.sha = listed.map(|listed| listed.sha.clone());
+            if job.sha.is_none() && !shown.is_empty() {
+                unlisted.push(job.source);
+                continue;
+            }
+        }
+        jobs.push(job);
+    }
+    let notes: Vec<String> = unlisted
+        .iter()
+        .map(|source| format!("{source} was not listed: :plugin.install to list it first"))
+        .collect();
+    if jobs.is_empty() {
+        return ws.set_message(notes.join("; "), cx);
+    }
+    fetch(ws, jobs, Then::Apply(Apply::Install), notes, window, cx);
+}
+
+fn sync(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
+    let name = args.arg.trim();
+    match wanted(name, true, cx) {
+        Ok((wanted, notes)) if wanted.is_empty() => {
+            let (_, named) = declared(name, cx);
+            let all = "Every plugin is as the lockfile and use say";
+            let mut said = vec![nothing(name, named, all, "is as the lockfile and use say")];
+            said.extend(notes);
+            ws.set_message(said.join("; "), cx);
+        }
+        Ok((wanted, notes)) => {
+            let jobs = wanted.into_iter().map(|wanted| wanted.job).collect();
+            fetch(ws, jobs, Then::Apply(Apply::Sync), notes, window, cx);
+        }
+        Err(message) => ws.set_message(message, cx),
+    }
+}
+
+/// The plugins from repositories the init file used that are not
+/// installed as it says, or only the one called `name`. With `sync`,
+/// only those the lockfile has: the others are said, as notes.
+fn wanted(name: &str, sync: bool, cx: &App) -> Result<(Vec<Wanted>, Vec<String>), String> {
+    let store = store_dir(cx)?;
+    let lock = lock::read(&lock_path(cx)?)?;
+    let github = store::github_url(cx);
+    let mut wanted = Vec::new();
+    let mut notes = Vec::new();
+    for plugin in declared(name, cx).0 {
+        let Some(mut job) = job_for(plugin, &store, &github) else {
             continue;
         };
-        if !seen.insert((plugin.source.clone(), plugin.path.clone())) {
-            continue;
-        }
-        let (sha, new) = match lock.get(&plugin.source, plugin.path.as_deref()) {
+        let new = match lock.get(&plugin.source, plugin.path.as_deref()) {
             Some(entry) if entry.git_ref == plugin.git_ref => {
                 let entry_file = plugin.entry_file.as_deref();
-                if store::checked_out(&repo_dir, &entry.sha, plugin.path.as_deref(), entry_file) {
+                if store::checked_out(&job.repo_dir, &entry.sha, job.path.as_deref(), entry_file) {
                     continue;
                 }
                 // Installed elsewhere, as the lockfile says: only the
                 // files are missing here.
-                (Some(entry.sha.clone()), false)
+                job.sha = Some(entry.sha.clone());
+                false
             }
-            _ => (None, true),
+            // Asked for another ref than was installed: that the user
+            // has seen this repository before is enough for sync.
+            Some(_) => !sync,
+            None if sync => {
+                notes.push(format!(
+                    "{} is not installed: :plugin.install",
+                    plugin.source
+                ));
+                continue;
+            }
+            None => true,
         };
-        wanted.push(Wanted {
-            job: Job {
-                source: plugin.source.clone(),
-                kind: plugin.kind.clone(),
-                url,
-                repo_dir,
-                git_ref: plugin.git_ref.clone(),
-                path: plugin.path.clone(),
-                entry: plugin
-                    .entry_file
-                    .clone()
-                    .unwrap_or_else(|| "init.mlisp".to_string()),
-                sha,
-            },
-            new,
-        });
+        wanted.push(Wanted { job, new });
     }
-    if wanted.is_empty() {
-        return Err(match (name.is_empty(), named) {
-            (true, _) => "Every plugin from a repository is installed".to_string(),
-            (false, false) => format!("The init file uses no plugin {name}"),
-            (false, true) => format!("{name} is installed"),
-        });
-    }
-    Ok(wanted)
+    Ok((wanted, notes))
 }
 
-/// Fetch what is `wanted`, off the main thread. Plugins not installed
-/// before are only listed, for `plugin.install!` to install, unless
-/// `confirmed`.
+fn update(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
+    let name = args.arg.trim();
+    let (store, lock) = match store_dir(cx).and_then(|store| {
+        let lock = lock::read(&lock_path(cx)?)?;
+        Ok((store, lock))
+    }) {
+        Ok(found) => found,
+        Err(message) => return ws.set_message(message, cx),
+    };
+    let github = store::github_url(cx);
+    let (plugins, named) = declared(name, cx);
+    let mut jobs: Vec<Job> = plugins
+        .into_iter()
+        .filter_map(|plugin| {
+            let entry = lock.get(&plugin.source, plugin.path.as_deref())?;
+            let mut job = job_for(plugin, &store, &github)?;
+            job.from = Some(entry.sha.clone());
+            Some(job)
+        })
+        .collect();
+    if jobs.is_empty() {
+        let all = "No plugin from a repository is installed";
+        return ws.set_message(nothing(name, named, all, "is not installed"), cx);
+    }
+    if !args.bang {
+        return fetch(ws, jobs, Then::ListUpdates, Vec::new(), window, cx);
+    }
+    // What was listed is what it changes to: once there was a list,
+    // nothing that was not on it.
+    if let Some(listed) = &cx.default_global::<Installs>().updates {
+        jobs.retain_mut(|job| {
+            // Listed from the commit it is at now, not one since changed.
+            let found = listed.iter().find(|listed| {
+                listed.job.source == job.source
+                    && listed.job.path == job.path
+                    && listed.job.git_ref == job.git_ref
+                    && listed.job.from == job.from
+            });
+            job.sha = found.map(|found| found.sha.clone());
+            job.sha.is_some()
+        });
+        if jobs.is_empty() {
+            return ws.set_message(
+                "Nothing listed to change to: :plugin.update to list what changed",
+                cx,
+            );
+        }
+    }
+    fetch(ws, jobs, Then::Apply(Apply::Update), Vec::new(), window, cx);
+}
+
+fn rollback(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
+    match rollback_jobs(args.arg.trim(), cx) {
+        Ok((jobs, notes)) if jobs.is_empty() => ws.set_message(notes.join("; "), cx),
+        Ok((jobs, notes)) => fetch(ws, jobs, Then::Apply(Apply::Rollback), notes, window, cx),
+        Err(message) => ws.set_message(message, cx),
+    }
+}
+
+/// The plugins to put back at the commits they were at before.
+fn rollback_jobs(name: &str, cx: &App) -> Result<(Vec<Job>, Vec<String>), String> {
+    let store = store_dir(cx)?;
+    let lock = lock::read(&lock_path(cx)?)?;
+    let saved = state::read(&store)?;
+    let github = store::github_url(cx);
+    let entries: Vec<&Entry> = if name.is_empty() {
+        let entries: Vec<&Entry> = lock
+            .plugins
+            .iter()
+            .filter(|entry| {
+                let key = state::key(&entry.source, entry.path.as_deref());
+                saved.last_update.contains(&key)
+            })
+            .collect();
+        if entries.is_empty() {
+            return Err("No update to roll back: name a plugin".to_string());
+        }
+        entries
+    } else {
+        let entries = named_entries(&lock, name);
+        if entries.is_empty() {
+            return Err(format!("{name} is not installed from a repository"));
+        }
+        entries
+    };
+    let mut jobs = Vec::new();
+    let mut notes = Vec::new();
+    for entry in entries {
+        let key = state::key(&entry.source, entry.path.as_deref());
+        let Some(previous) = saved.previous(&key).cloned() else {
+            notes.push(format!("{} has no commit to go back to", entry.name));
+            continue;
+        };
+        let kind = spec::kind(&entry.source).map_err(|error| error.message)?;
+        let (Some(url), Some(repo_dir)) =
+            (store::url(&kind, &github), store::repo_dir(&store, &kind))
+        else {
+            notes.push(format!("{} is not from a repository", entry.name));
+            continue;
+        };
+        let declared = cx
+            .global::<Script>()
+            .plugins
+            .iter()
+            .find(|plugin| plugin.source == entry.source && plugin.path == entry.path);
+        jobs.push(Job {
+            source: entry.source.clone(),
+            url,
+            repo_dir,
+            kind,
+            git_ref: previous.git_ref,
+            path: entry.path.clone(),
+            entry: declared
+                .and_then(|plugin| plugin.entry_file.clone())
+                .unwrap_or_else(|| "init.mlisp".to_string()),
+            sha: Some(previous.sha),
+            from: None,
+        });
+    }
+    Ok((jobs, notes))
+}
+
+/// The lockfile's plugins called `name`, or from that source.
+fn named_entries<'a>(lock: &'a Lock, name: &str) -> Vec<&'a Entry> {
+    lock.plugins
+        .iter()
+        .filter(|entry| entry.name == name || entry.source == name)
+        .collect()
+}
+
+/// Fetch for `jobs`, off the main thread, and then do what `then` says.
+/// `notes` are said with what is done.
 fn fetch(
     ws: &mut Workspace,
-    mut wanted: Vec<Wanted>,
-    confirmed: bool,
+    jobs: Vec<Job>,
+    then: Then,
+    notes: Vec<String>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -139,61 +448,24 @@ fn fetch(
         ws.set_message("Plugins are being fetched already", cx);
         return;
     }
-    let only_listed = !confirmed && wanted.iter().any(|wanted| wanted.new);
-    let mut unlisted = Vec::new();
-    if !only_listed {
-        // What was listed is what is installed, even if a branch has
-        // moved since; and once something was listed, nothing new that
-        // was not is installed unseen.
-        let listed_any = !installs.shown.is_empty();
-        wanted.retain_mut(|wanted| {
-            let job = &mut wanted.job;
-            if job.sha.is_some() {
-                return true;
-            }
-            let shown = installs.shown.iter().find(|shown| {
-                shown.job.source == job.source
-                    && shown.job.path == job.path
-                    && shown.job.git_ref == job.git_ref
-            });
-            job.sha = shown.map(|shown| shown.sha.clone());
-            if listed_any && job.sha.is_none() {
-                unlisted.push(job.source.clone());
-                return false;
-            }
-            true
-        });
-    }
-    if wanted.is_empty() {
-        ws.set_message(
-            format!(
-                "{} was not listed: :plugin.install to list it first",
-                unlisted.join(" ")
-            ),
-            cx,
-        );
-        return;
-    }
     installs.running.store(true, Ordering::SeqCst);
     // Not before what was fetched is written down: until then, what was
     // listed is not yet what is shown.
     let done = Done(installs.running.clone());
-    let sources: Vec<&str> = wanted.iter().map(|w| w.job.source.as_str()).collect();
+    let sources: Vec<&str> = jobs.iter().map(|job| job.source.as_str()).collect();
     ws.set_message(format!("Fetching {}", sources.join(" ")), cx);
-    let jobs: Vec<Job> = wanted.into_iter().map(|wanted| wanted.job).collect();
+    let check_out = matches!(then, Then::Apply(_));
     let fetched = cx.background_spawn(async move {
         jobs.into_iter()
-            .map(|job| job.fetch(!only_listed))
+            .map(|job| job.fetch(check_out))
             .collect::<Vec<Result<Fetched, String>>>()
     });
     cx.spawn_in(window, async move |this, cx| {
         let fetched = fetched.await;
-        this.update_in(cx, |ws, window, cx| {
-            if only_listed {
-                list(ws, fetched, window, cx);
-            } else {
-                installed(ws, fetched, unlisted, cx);
-            }
+        this.update_in(cx, |ws, window, cx| match then {
+            Then::List => list(ws, fetched, window, cx),
+            Then::ListUpdates => list_updates(ws, fetched, window, cx),
+            Then::Apply(why) => apply(ws, fetched, why, notes, cx),
         })
         .ok();
         drop(done);
@@ -217,7 +489,7 @@ fn name_of(fetched: &Fetched) -> String {
         Ok(Some(header)) => header.name.name().to_string(),
         _ => spec::plain_name(
             &fetched.job.kind,
-            fetched.job.path.as_deref().map(std::path::Path::new),
+            fetched.job.path.as_deref().map(Path::new),
         ),
     }
 }
@@ -276,64 +548,410 @@ fn list(
     ws.set_message(message, cx);
 }
 
-/// Write what was installed in the lockfile, and run the init file again
-/// to load it.
-fn installed(
+/// List what changed in each plugin since the commit it is at, for the
+/// user to read before changing to it.
+fn list_updates(
     ws: &mut Workspace,
     fetched: Vec<Result<Fetched, String>>,
-    unlisted: Vec<String>,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    cx.default_global::<Installs>().shown.clear();
-    let mut names = Vec::new();
+    let mut text = String::from(
+        "; These plugins have changed. Their code can do anything the init\n\
+         ; file can: :plugin.update! changes to the commits below.\n\n",
+    );
+    let mut diffs = String::new();
+    let mut listed = Vec::new();
+    let mut current = Vec::new();
     let mut failed = Vec::new();
-    let mut entries = Vec::new();
     for fetched in fetched {
         match fetched {
             Ok(fetched) => {
                 let name = name_of(&fetched);
-                names.push(name.clone());
-                entries.push(Entry {
-                    name,
-                    source: fetched.job.source,
-                    path: fetched.job.path,
-                    git_ref: fetched.job.git_ref,
-                    sha: fetched.sha,
-                });
+                let Some(changes) = &fetched.changes else {
+                    current.push(name);
+                    continue;
+                };
+                let from = fetched.job.from.as_deref().unwrap_or_default();
+                text.push_str(&format!(
+                    "{name}\n  {}\n  {} to {}\n",
+                    described(&fetched.job),
+                    store::short(from),
+                    store::short(&fetched.sha),
+                ));
+                for line in &changes.log {
+                    text.push_str(&format!("    {line}\n"));
+                }
+                text.push('\n');
+                diffs.push_str(&format!(";; {name}\n{}\n", changes.diff));
+                listed.push(fetched);
             }
             Err(error) => failed.push(error),
         }
     }
-    if !entries.is_empty() {
-        let written = lock_path(cx).and_then(|path| {
-            let mut lock = lock::read(&path)?;
-            for entry in entries {
-                lock.set(entry);
-            }
-            lock::write(&path, &lock)
-        });
-        if let Err(error) = written {
-            ws.set_message(error, cx);
-            return;
-        }
+    if !current.is_empty() {
+        text.push_str(&format!("; Up to date: {}\n", current.join(" ")));
+    }
+    for error in &failed {
+        text.push_str(&format!("; {error}\n"));
+    }
+    if !diffs.is_empty() {
+        text.push_str("\n; What changed:\n\n");
+        text.push_str(&diffs);
     }
     let mut message = Vec::new();
-    if !names.is_empty() {
-        message.push(format!("Installed {}", names.join(" ")));
+    message.extend(failed.last().cloned());
+    message.push(match listed.len() {
+        0 => "Every plugin is up to date".to_string(),
+        _ => "Listed what changed: :plugin.update! to change to it".to_string(),
+    });
+    let any = !listed.is_empty();
+    cx.default_global::<Installs>().updates = Some(listed);
+    if any {
+        ws.open_scratch(TAB, Some(&text), None, window, cx);
     }
-    message.extend(failed);
-    if !unlisted.is_empty() {
-        message.push(format!(
-            "{} was not listed: :plugin.install to list it first",
-            unlisted.join(" ")
-        ));
+    ws.set_message(message.join("; "), cx);
+}
+
+/// Write what was fetched in the lockfile, remember what each plugin was
+/// at before, and run the init file again to load it.
+fn apply(
+    ws: &mut Workspace,
+    fetched: Vec<Result<Fetched, String>>,
+    why: Apply,
+    notes: Vec<String>,
+    cx: &mut Context<Workspace>,
+) {
+    let installs = cx.default_global::<Installs>();
+    if why == Apply::Install {
+        installs.shown.clear();
     }
-    let message = message.join("; ");
+    if why == Apply::Update {
+        installs.updates = None;
+    }
+    let written = lock_path(cx).and_then(|path| {
+        let store = store_dir(cx)?;
+        let mut lock = lock::read(&path)?;
+        let mut saved = state::read(&store)?;
+        let changed = record(&mut lock, &mut saved, fetched, why);
+        if !changed.0.is_empty() {
+            // The state first: if the lockfile cannot be written after it,
+            // the commits remembered are one off, not the plugins wrong.
+            state::write(&store, &saved)?;
+            lock::write(&path, &lock)?;
+        }
+        Ok(changed)
+    });
+    let (names, mut said) = match written {
+        Ok(changed) => changed,
+        Err(error) => return ws.set_message(error, cx),
+    };
+    said.extend(notes);
     if names.is_empty() {
-        ws.set_message(message, cx);
-        return;
+        if said.is_empty() {
+            said.push("Every plugin is up to date".to_string());
+        }
+        return ws.set_message(said.join("; "), cx);
     }
+    said.insert(0, format!("{} {}", why.done(), names.join(" ")));
+    let message = said.join("; ");
     // Not while this workspace is being updated: running the init file
     // tells every window.
     cx.defer(move |cx| crate::workspace::reload_init_after(Some(message), cx));
+}
+
+/// Put what was fetched in `lock`, and what each plugin was at before in
+/// `saved`. Gives the names of the plugins changed, and what went wrong.
+fn record(
+    lock: &mut Lock,
+    saved: &mut State,
+    fetched: Vec<Result<Fetched, String>>,
+    why: Apply,
+) -> (Vec<String>, Vec<String>) {
+    let mut names = Vec::new();
+    let mut failed = Vec::new();
+    let mut updated = Vec::new();
+    for fetched in fetched {
+        let fetched = match fetched {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                failed.push(error);
+                continue;
+            }
+        };
+        let name = name_of(&fetched);
+        let job = fetched.job;
+        let key = state::key(&job.source, job.path.as_deref());
+        let before = lock
+            .get(&job.source, job.path.as_deref())
+            .map(|entry| state::Before {
+                sha: entry.sha.clone(),
+                git_ref: entry.git_ref.clone(),
+            });
+        let same = before
+            .as_ref()
+            .is_some_and(|before| before.sha == fetched.sha);
+        if why == Apply::Update && same {
+            continue;
+        }
+        match (why, before) {
+            (Apply::Rollback, _) => saved.pop(&key),
+            (_, Some(before)) if !same => {
+                saved.push(&key, before);
+                if why == Apply::Update {
+                    updated.push(key.clone());
+                }
+            }
+            _ => {}
+        }
+        if why == Apply::Rollback {
+            saved.last_update.retain(|other| *other != key);
+        }
+        names.push(name.clone());
+        lock.set(Entry {
+            name,
+            source: job.source,
+            path: job.path,
+            git_ref: job.git_ref,
+            sha: fetched.sha,
+        });
+    }
+    if !updated.is_empty() {
+        saved.last_update = updated;
+    }
+    (names, failed)
+}
+
+fn enable(ws: &mut Workspace, args: &Args, _: &mut Window, cx: &mut Context<Workspace>) {
+    turn(ws, args.arg.trim(), false, cx);
+}
+
+fn disable(ws: &mut Workspace, args: &Args, _: &mut Window, cx: &mut Context<Workspace>) {
+    turn(ws, args.arg.trim(), true, cx);
+}
+
+/// Turn the plugin called `name` off or on, on this computer, and run the
+/// init file again.
+fn turn(ws: &mut Workspace, name: &str, off: bool, cx: &mut Context<Workspace>) {
+    let result = (|| {
+        if name.is_empty() {
+            return Err("Which plugin?".to_string());
+        }
+        not_fetching(cx)?;
+        let store = store_dir(cx)?;
+        let mut saved = state::read(&store)?;
+        let plugins = &cx.global::<Script>().plugins;
+        let used = plugins.iter().any(|plugin| plugin.name == name);
+        if !off && !saved.is_disabled(name) && plugins.iter().any(|p| p.name == name && !p.enabled)
+        {
+            return Err(format!(
+                "{name} is turned off in the init file, with :disabled"
+            ));
+        }
+        if saved.is_disabled(name) == off {
+            return Err(format!(
+                "{name} is {} already",
+                if off { "disabled" } else { "enabled" }
+            ));
+        }
+        if off && !used {
+            return Err(format!("The init file uses no plugin {name}"));
+        }
+        saved.set_disabled(name, off);
+        state::write(&store, &saved)
+    })();
+    match result {
+        Ok(()) => {
+            let done = if off { "Disabled" } else { "Enabled" };
+            let message = format!("{done} {name}");
+            cx.defer(move |cx| crate::workspace::reload_init_after(Some(message), cx));
+        }
+        Err(message) => ws.set_message(message, cx),
+    }
+}
+
+fn remove(ws: &mut Workspace, args: &Args, _: &mut Window, cx: &mut Context<Workspace>) {
+    match remove_plugin(args.arg.trim(), cx) {
+        Ok(message) => {
+            cx.defer(move |cx| crate::workspace::reload_init_after(Some(message), cx));
+        }
+        Err(message) => ws.set_message(message, cx),
+    }
+}
+
+/// Take the plugin called `name` out of the lockfile and delete its
+/// files. Gives what to say.
+fn remove_plugin(name: &str, cx: &mut App) -> Result<String, String> {
+    if name.is_empty() {
+        return Err("Which plugin?".to_string());
+    }
+    not_fetching(cx)?;
+    let store = store_dir(cx)?;
+    let path = lock_path(cx)?;
+    let mut lock = lock::read(&path)?;
+    let entries: Vec<Entry> = named_entries(&lock, name).into_iter().cloned().collect();
+    if entries.is_empty() {
+        return Err(format!("{name} is not installed from a repository"));
+    }
+    let mut saved = state::read(&store)?;
+    for entry in &entries {
+        lock.remove(&entry.source, entry.path.as_deref());
+        saved.forget(
+            &state::key(&entry.source, entry.path.as_deref()),
+            &entry.name,
+        );
+    }
+    state::write(&store, &saved)?;
+    lock::write(&path, &lock)?;
+    // Its own repository's files: the others may be gone back to.
+    let only: Vec<PathBuf> = entries
+        .iter()
+        .filter_map(|entry| store::repo_dir(&store, &spec::kind(&entry.source).ok()?))
+        .collect();
+    remove_unused(&store, &lock, Some(&only))?;
+    let uses: Vec<String> = entries
+        .iter()
+        .map(|entry| match &entry.path {
+            Some(at) => format!("(use \"{}\" :path \"{at}\")", entry.source),
+            None => format!("(use \"{}\")", entry.source),
+        })
+        .collect();
+    Ok(format!(
+        "Removed {name}: take {} out of the init file",
+        uses.join(" and ")
+    ))
+}
+
+/// Delete the files of every commit no plugin in `lock` is at, and the
+/// clones of repositories none is from; in the repositories `only` names,
+/// if it is given. Gives how many checkouts were deleted.
+fn remove_unused(store: &Path, lock: &Lock, only: Option<&[PathBuf]>) -> Result<usize, String> {
+    let mut removed = 0;
+    for repo_dir in store::repo_dirs(store) {
+        if only.is_some_and(|only| !only.contains(&repo_dir)) {
+            continue;
+        }
+        let keep: Vec<&str> = lock
+            .plugins
+            .iter()
+            .filter(|entry| {
+                spec::kind(&entry.source)
+                    .ok()
+                    .and_then(|kind| store::repo_dir(store, &kind))
+                    .is_some_and(|dir| dir == repo_dir)
+            })
+            .map(|entry| entry.sha.as_str())
+            .collect();
+        removed += store::remove_checkouts(&repo_dir, &keep)?;
+    }
+    Ok(removed)
+}
+
+fn clean(ws: &mut Workspace, _: &Args, _: &mut Window, cx: &mut Context<Workspace>) {
+    let message = clean_up(cx).unwrap_or_else(|error| error);
+    ws.set_message(message, cx);
+}
+
+/// Take out of the lockfile what the init file did not use, and delete
+/// what no plugin in it is at. Gives what to say.
+fn clean_up(cx: &mut App) -> Result<String, String> {
+    not_fetching(cx)?;
+    let store = store_dir(cx)?;
+    let path = lock_path(cx)?;
+    let mut lock = lock::read(&path)?;
+    // Only if the init file was seen to use all it uses is what it did
+    // not use known to be unused: one stopped part way, or a plugin that
+    // was not loaded, may use more.
+    let plugins = &cx.global::<Script>().plugins;
+    let unseen = match plugins.iter().find(|plugin| !plugin.loaded) {
+        _ if !crate::script::init_finished(cx) => {
+            Some("the init file did not run to its end".to_string())
+        }
+        Some(plugin) => Some(format!("{} was not loaded", plugin.name)),
+        None => None,
+    };
+    let used: HashSet<(String, Option<String>)> = plugins
+        .iter()
+        .map(|plugin| (plugin.source.clone(), plugin.path.clone()))
+        .collect();
+    let unused: Vec<Entry> = lock
+        .plugins
+        .iter()
+        .filter(|entry| !used.contains(&(entry.source.clone(), entry.path.clone())))
+        .cloned()
+        .collect();
+    let mut said = Vec::new();
+    if let (false, Some(unseen)) = (unused.is_empty(), unseen) {
+        said.push(format!("Kept the lockfile as it is: {unseen}"));
+    } else if !unused.is_empty() {
+        let mut saved = state::read(&store)?;
+        for entry in &unused {
+            lock.remove(&entry.source, entry.path.as_deref());
+            saved.forget(
+                &state::key(&entry.source, entry.path.as_deref()),
+                &entry.name,
+            );
+        }
+        state::write(&store, &saved)?;
+        lock::write(&path, &lock)?;
+        let names: Vec<&str> = unused.iter().map(|entry| entry.name.as_str()).collect();
+        said.push(format!("Took {} out of the lockfile", names.join(" ")));
+    }
+    let removed = remove_unused(&store, &lock, None)?;
+    match removed {
+        0 => {}
+        1 => said.push("deleted 1 checkout".to_string()),
+        _ => said.push(format!("deleted {removed} checkouts")),
+    }
+    if said.is_empty() {
+        return Ok("Nothing to clean".to_string());
+    }
+    Ok(said.join("; "))
+}
+
+fn eject(ws: &mut Workspace, args: &Args, _: &mut Window, cx: &mut Context<Workspace>) {
+    let message = eject_plugin(args.arg.trim(), cx).unwrap_or_else(|error| error);
+    ws.set_message(message, cx);
+}
+
+/// Copy the plugin called `name`, as it is installed, into the
+/// configuration directory. Gives what to say.
+fn eject_plugin(name: &str, cx: &mut App) -> Result<String, String> {
+    if name.is_empty() {
+        return Err("Which plugin?".to_string());
+    }
+    not_fetching(cx)?;
+    let store = store_dir(cx)?;
+    let plugin = cx
+        .global::<Script>()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.name == name && plugin.installed)
+        .ok_or_else(|| format!("No plugin {name} is installed"))?;
+    let (Some(sha), Some(repo_dir)) = (&plugin.sha, store::repo_dir(&store, &plugin.kind)) else {
+        return Err(format!("{name} is on this computer already"));
+    };
+    let mut from = store::worktree(&repo_dir, sha);
+    if let Some(path) = &plugin.path {
+        from = from.join(path);
+    }
+    let config = crate::script::config_dir(cx)
+        .ok_or("There is no configuration directory: set MED_CONFIG_DIR")?;
+    let to = config.join("plugins").join(name);
+    if to.exists() {
+        return Err(format!(
+            "{} is there already",
+            crate::workspace::tilde(&to.display().to_string())
+        ));
+    }
+    store::copy_dir(&from, &to).map_err(|error| format!("{}: {error}", to.display()))?;
+    let mut new_use = format!("(use \"plugins/{name}\"");
+    if let Some(entry) = &plugin.entry_file {
+        new_use.push_str(&format!(" :entry \"{entry}\""));
+    }
+    new_use.push(')');
+    Ok(format!(
+        "Copied {name} to {}: change its use to {new_use}",
+        crate::workspace::tilde(&to.display().to_string())
+    ))
 }

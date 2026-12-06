@@ -371,7 +371,15 @@ GitHub 上的插件寫成 `gh:owner/repo`，`:ref` 指定 tag、分支或 commit
 - `use` 從不上網。它從 `plugins.lock` 記的 commit 載入插件，前提是這台電腦上已經有那個 commit 的 checkout；沒有的話，就說這個插件還沒安裝，然後繼續。
 - `:plugin.install` 抓取 init 檔用到、但還沒安裝（或不是 `use` 指定的 ref）的插件（`:plugin.install harpoon` 只抓那一個），在一個分頁裡列出每個會裝在哪個 commit。這時還沒有安裝：插件能做 init 檔能做的任何事，所以先看過。之後 `:plugin.install!` 安裝列出的那些 commit，寫進 `plugins.lock`，然後重新執行 init 檔。一開始就加 `!` 的話，不列出直接安裝。`plugins.lock` 裡有、但這台電腦上沒有 checkout 的插件，直接照那個 commit 安裝，不用列出。
 - `plugins.lock` 放在 init 檔旁邊，跟著它到另一台電腦。它記的是 commit，不是分支：分支往前走，在重新安裝之前什麼都不會變。
-- `use` 指定的 ref 和已安裝的不同時，載入的是已安裝的 commit，並且會說出來：`:plugin.install` 會換過去。
+- `use` 指定的 ref 和已安裝的不同時，載入的是已安裝的 commit，並且會說出來：`:plugin.sync` 會換過去。
+- `:plugin.sync` 讓這台電腦和 `plugins.lock`、`use` 一致，不先列出：這裡沒有的 commit 就 checkout（例如換新電腦時），`use` 改了 ref 的就換過去。lockfile 裡沒有的插件留給 `:plugin.install`。
+- `:plugin.update`（或 `:plugin.update harpoon`）抓取並列出每個插件落後它的 ref 哪些 commit，和這些 commit 改了什麼。之後 `:plugin.update!` 換到列出的 commit（只換還停在列出時那個 commit 的插件），然後重新執行 init 檔。上次 `:plugin.update!` 之後沒有列出過的話，直接換到最新。
+- `:plugin.rollback harpoon` 把插件換回之前的 commit；沒給名稱的話，換回上次 `:plugin.update!` 改的那些。每個插件記得最近五個 commit。
+- `:plugin.disable harpoon` 在這台電腦上停止載入一個插件，`:plugin.enable harpoon` 重新載入；init 檔不變。本機目錄的插件也適用。
+- `:plugin.remove harpoon` 把插件從 `plugins.lock` 拿掉並刪除它的檔案。init 檔裡的 `use` 留著，要自己刪。
+- `:plugin.clean` 把 init 檔上次執行時沒有 `use` 的插件從 `plugins.lock` 拿掉，並刪除沒有任何插件在用的 commit 的檔案（包括 `:plugin.rollback` 會換回去的那些）。如果 init 檔中途停了，或有插件沒載入，lockfile 保持不變：它們可能用到更多。
+- `:plugin.eject harpoon` 把已安裝的插件複製到設定目錄的 `plugins/harpoon/`，在那裡修改；之後要把它的 `use` 改成那個目錄。
+- 只屬於這台電腦的東西（停用的插件、可以換回去的 commit）放在 `$MED_STATE_DIR/plugins/state.json`。
 - repo 用 `git` clone（所以私有 repo 和平常用 git 一樣能用），放在 `$MED_STATE_DIR/plugins/github.com/<owner>/<repo>/git`，每個 commit 的 checkout 放在旁邊的 `worktrees/<sha>`。
 
 不開編輯器也能試用這個語言本身：

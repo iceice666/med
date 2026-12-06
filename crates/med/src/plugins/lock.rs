@@ -56,7 +56,6 @@ impl Lock {
     }
 
     /// Take out the plugin `use` names by `source` and `path`.
-    #[allow(dead_code)]
     pub(crate) fn remove(&mut self, source: &str, path: Option<&str>) -> Option<Entry> {
         let at = self
             .plugins
@@ -113,15 +112,22 @@ pub(crate) fn is_sha(sha: &str) -> bool {
 /// over it, so a lockfile is never half written. If `path` is a link (to
 /// dotfiles kept elsewhere), the file it links to is written.
 pub(crate) fn write(path: &Path, lock: &Lock) -> Result<(), String> {
-    use std::io::Write as _;
     let mut text = serde_json::to_string_pretty(lock).map_err(|error| error.to_string())?;
     text.push('\n');
+    write_text(path, &text)
+}
+
+/// Write `text` to `path` as [`write`] does.
+pub(crate) fn write_text(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write as _;
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let fail = |error: std::io::Error| format!("{}: {error}", path.display());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(fail)?;
     }
-    let temporary = path.with_extension(format!("lock.{}", std::process::id()));
+    let mut temporary = path.clone().into_os_string();
+    temporary.push(format!(".{}", std::process::id()));
+    let temporary = PathBuf::from(temporary);
     let written = std::fs::File::create(&temporary).and_then(|mut file| {
         file.write_all(text.as_bytes())?;
         file.sync_all()

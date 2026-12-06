@@ -5,6 +5,7 @@
 mod commands;
 mod lock;
 mod spec;
+mod state;
 mod store;
 
 pub(crate) use commands::register;
@@ -170,6 +171,14 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
     if let Some(header) = &header {
         plugin.name = header.name.name().to_string();
     }
+    // Turned off on this computer.
+    if let Some(store) = cx.global::<crate::Settings>().plugins_dir.clone() {
+        match state::read(&store) {
+            Ok(saved) if saved.is_disabled(&plugin.name) => plugin.enabled = false,
+            Ok(_) => {}
+            Err(error) => script::tell(cx, error),
+        }
+    }
     let canonical = std::fs::canonicalize(&entry).unwrap_or_else(|_| entry.clone());
     plugin.entry = Some(canonical.clone());
 
@@ -302,7 +311,7 @@ fn installed(
     let at = store::worktree(&repo_dir, &sha);
     if !store::checked_out(&repo_dir, &sha, spec.path.as_deref(), spec.entry.as_deref()) {
         let message = format!(
-            "{} is installed at {}, but not on this computer: :plugin.install",
+            "{} is installed at {}, but not on this computer: :plugin.sync",
             spec.written,
             store::short(&sha)
         );
@@ -315,7 +324,7 @@ fn installed(
                 .unwrap_or_else(|| "the default branch".to_string())
         };
         let message = format!(
-            "{}: use asks for {}, but {} ({}) is installed: :plugin.install to change it",
+            "{}: use asks for {}, but {} ({}) is installed: :plugin.sync to change it",
             spec.written,
             named(&spec.git_ref),
             named(&entry.git_ref),

@@ -61,6 +61,8 @@ pub(crate) struct Job {
     /// The commit it is to be, if that is known already: from the
     /// lockfile, or from what was shown before installing.
     pub(crate) sha: Option<String>,
+    /// The commit it is at now, to say what changed since.
+    pub(crate) from: Option<String>,
 }
 
 /// A plugin fetched: the commit it is at, and its entry file's text.
@@ -69,6 +71,17 @@ pub(crate) struct Fetched {
     pub(crate) job: Job,
     pub(crate) sha: String,
     pub(crate) entry_text: String,
+    /// What changed in the plugin's directory since [`Job::from`], if it
+    /// is another commit.
+    pub(crate) changes: Option<Changes>,
+}
+
+/// The commits between two, and what they changed.
+#[derive(Clone, Debug)]
+pub(crate) struct Changes {
+    /// `short subject`, the last first.
+    pub(crate) log: Vec<String>,
+    pub(crate) diff: String,
 }
 
 impl Job {
@@ -118,6 +131,16 @@ impl Job {
                 short(&sha)
             )
         })?;
+        let changes = match &self.from {
+            Some(from) if *from != sha => {
+                let path = self.path.as_deref();
+                Some(Changes {
+                    log: repo.log_between(from, &sha, path).map_err(fail)?,
+                    diff: repo.diff_between(from, &sha, path).map_err(fail)?,
+                })
+            }
+            _ => None,
+        };
         if check_out {
             let at = worktree(&self.repo_dir, &sha);
             if !at.join(&entry).is_file() {
@@ -133,8 +156,106 @@ impl Job {
             job: self,
             sha,
             entry_text,
+            changes,
         })
     }
+}
+
+/// The directories repositories are kept in, in the plugins directory
+/// `store`.
+pub(crate) fn repo_dirs(store: &Path) -> Vec<PathBuf> {
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        dirs
+    };
+    children(&store.join("github.com"))
+        .iter()
+        .flat_map(|owner| children(owner))
+        .collect()
+}
+
+/// Delete the checkouts in `repo_dir` of commits not in `keep`; with none
+/// to keep, the clone too. Gives how many checkouts were deleted.
+pub(crate) fn remove_checkouts(repo_dir: &Path, keep: &[&str]) -> Result<usize, String> {
+    let fail = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let worktrees = repo_dir.join("worktrees");
+    let mut removed = 0;
+    if let Ok(entries) = std::fs::read_dir(&worktrees) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            // Not a checkout: something else put it there.
+            if !path.is_dir() {
+                continue;
+            }
+            let sha = entry.file_name().to_string_lossy().into_owned();
+            if !keep.contains(&sha.as_str()) {
+                std::fs::remove_dir_all(&path).map_err(|error| fail(&path, error))?;
+                removed += 1;
+            }
+        }
+    }
+    if keep.is_empty() {
+        if repo_dir.exists() {
+            std::fs::remove_dir_all(repo_dir).map_err(|error| fail(repo_dir, error))?;
+        }
+        // The owner's directory, if it has no other repository.
+        if let Some(owner) = repo_dir.parent() {
+            let _ = std::fs::remove_dir(owner);
+        }
+    } else if removed > 0 {
+        let _ = Repo::at(&repo_dir.join("git")).prune_worktrees();
+    }
+    Ok(removed)
+}
+
+/// Copy the directory `from` to `to`, which must not be there yet, but
+/// for git's own files. Links are made again as links, not followed: what
+/// they point to may be anywhere. If the copy fails, nothing of it is
+/// left.
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            let (source, target) = (entry.path(), to.join(entry.file_name()));
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                let points_to = std::fs::read_link(&source)?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(points_to, &target)?;
+                #[cfg(not(unix))]
+                return Err(std::io::Error::other(format!(
+                    "{} is a link to {}",
+                    source.display(),
+                    points_to.display()
+                )));
+            } else if kind.is_dir() {
+                copy(&source, &target)?;
+            } else {
+                std::fs::copy(&source, &target)?;
+            }
+        }
+        Ok(())
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    copy(from, to).inspect_err(|error| {
+        // Not one that was there before.
+        if error.kind() != std::io::ErrorKind::AlreadyExists || !to.exists() {
+            let _ = std::fs::remove_dir_all(to);
+        }
+    })
 }
 
 /// A commit as people read it: its first twelve characters.
@@ -188,9 +309,36 @@ mod tests {
             path: Some("zen/".into()),
             entry: "init.mlisp".into(),
             sha: None,
+            from: None,
         };
         assert_eq!(job.entry_path(), "zen/init.mlisp");
         assert_eq!(short("0123456789abcdef"), "0123456789ab");
         assert_eq!(short("aé"), "aé");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_keeps_links_as_links() {
+        let dir = std::env::temp_dir().join(format!("med-copy-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let from = dir.join("from");
+        std::fs::create_dir_all(from.join("sub")).unwrap();
+        std::fs::write(from.join("sub/a.mlisp"), "1").unwrap();
+        std::fs::write(from.join(".git"), "gitdir: elsewhere").unwrap();
+        std::fs::write(dir.join("secret"), "x").unwrap();
+        std::os::unix::fs::symlink("../secret", from.join("link")).unwrap();
+        let to = dir.join("to/plugin");
+        copy_dir(&from, &to).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(to.join("sub/a.mlisp")).unwrap(),
+            "1"
+        );
+        assert!(!to.join(".git").exists());
+        let link = std::fs::symlink_metadata(to.join("link")).unwrap();
+        assert!(link.file_type().is_symlink());
+        // Not over one that is there: that is left as it is.
+        assert!(copy_dir(&from, &to).is_err());
+        assert!(to.join("sub/a.mlisp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
