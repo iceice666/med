@@ -206,19 +206,20 @@ repo 的說明和 star 數在搜尋時直接拿 GitHub 的（§5.1），不用�
 1. **一個檔案最多一個 `module`，而且必須是第一個表單。** 它之後的表單都在這個 module 裡定義。
 2. **沒有 `module` 的檔案，加入載入它的那一方的 module。** 所以一個插件可以拆成好幾個檔，用 `load` 互相載入，共用同一個 module（examples 今天就是這樣寫）。init 檔和 `:eval` 在 `user` module。
 3. **名稱查找順序**：區域變數（`let`、參數）→ 這個 module 自己定義的 → `:only` import 進來的 → `core`。`core` 是內建函式和 med 的 host 函式（`bind`、`defpanel`…）。
-4. **`def` 永遠定義在目前的 module。** 在 module 裡 `def` 一個和 `core` 同名的名稱，只會在這個 module 裡遮住它，別人不受影響。
+4. **`def` 永遠定義在目前的 module。** 在 module 裡 `def` 一個和 `core` 同名的名稱，只會在這個 module 裡遮住它，別人不受影響；`core/str` 還是原本的。`set!` 不能改 `core` 的名稱（以前可以，現在一個插件不能再讓大家的 `message` 一起壞掉）。
 5. **限定名稱 `mod/name`**：`/` 前面是 module 名稱或 `:as` 給的別名，後面必須是 export 的名稱。單獨的 `/`（除法）不受影響。現有的 examples 和內建函式裡沒有名稱含 `/`，不會衝突。
 6. **`set!` 可以改別的 module export 的變數**（`(set! zen/width 100)`）。這是設定插件的方式，取代今天直接 `set!` 全域名稱。沒有 export 的不能改。
-7. **函式記得自己的 module。** `Lambda` 多一個 `module` 欄位；呼叫它時，函式本體裡的名稱在它定義的 module 裡找，不是在呼叫者的 module 裡找。hook、`on-click`、`after`、`spawn` 的回呼都是函式，所以自動正確。tail call（`Step::Tail`）換到另一個函式時，目前的 module 也要跟著換。
-8. **module 名稱撞了**：第二個宣告同一名稱的插件不載入，錯誤記在它名下。`core` 和 `user` 是保留名稱。
-9. **除錯**：`(in-module 'harpoon)` 只能在 `:eval` 用，讓 `:eval` 之後的表單在那個 module 裡跑，看得到沒有 export 的名稱。
+7. **函式記得自己的 module。** `Lambda` 和每個 `Scope` 都帶著 module；呼叫它時，函式本體裡的名稱在它定義的 module 裡找，不是在呼叫者的 module 裡找。hook、`on-click`、`after`、`spawn` 的回呼都是函式，所以自動正確；tail call 帶著 scope，所以也不用另外處理。函式同時記著 module 的名稱：M0 會把舊 interpreter 的 closure 留到新的裡（tab 的 `:w`），所以進入函式時若位置上已經不是那個 module，就用名稱重找；找不到就回報「not loaded any more」，不會當掉。
+8. **module 名稱撞了**：同一個檔案重新載入時可以再次宣告（名稱重新定義）；別的檔案宣告同一個名稱就是錯誤。M3 之後，這個錯誤記在第二個插件名下，它不載入。`core` 和 `user` 是保留名稱。
+9. **除錯**：在最上層寫 `(in-module harpoon)`（名稱不加引號，和 `import` 一致），之後到這次求值結束的表單都在那個 module 裡跑，看得到沒有 export 的名稱。直譯器分不出 `:eval` 和檔案，所以不限制只能在 `:eval` 用，只在文件裡說它是除錯用的。
 
 #### 實作重點（`crates/med-lisp`）
 
-- `Interp.globals` 換成 `modules: HashMap<Symbol, Module>`，`Module { defs: HashMap<Symbol, Value>, exports: HashSet<Symbol>, imports: Vec<Import> }`，再加一個 `core` module 和「目前的 module」。
-- reader 不用改：`which-key/help-key` 本來就讀成一個 symbol。在 `Symbols` 表裡記下每個 symbol 的 `(限定詞, 名稱)` 拆法，查找時不用每次切字串。
-- `Interp::define` / `define_native`（host 用的）定義在 `core`；`Interp::global` 去 `core` 找。med 這邊的程式碼幾乎不用改。
-- `module`、`import`、`in-module` 是新的 special form 或 native 函式；`load` 在載入前後存回「目前的 module」。
+- `Interp.globals` 留著當 `core`；另外有 `modules: Vec<Module>`（`user` 在第一個）和 `by_name`。`Module { defs, exports, aliases, imported, origin }`，再加「最上層目前的 module」。
+- reader 不用改：`which-key/help-key` 本來就讀成一個 symbol。只有在 module、import 和 `core` 都找不到時才拆 `/`，所以一般的查找不用切字串。
+- `Interp::define` / `define_native`（host 用的）定義在 `core`；`Interp::global` 先找 `user` 再找 `core`。med 這邊的程式碼幾乎不用改。
+- `module`、`import`、`in-module` 是新的 special form。`eval_file(source, origin)` 記下宣告 module 的檔案；med 的 `load` 傳入檔案的完整路徑（GitHub 的檔案用 `gh:` 名稱）。host 的函式（例如 `load`）執行時，「目前的 module」是呼叫它的程式碼所在的 module，所以沒有 `module` 的檔案會加入載入它的 module。每個切換 module 的地方都在結束時還原，出錯也一樣。
+- 效能：百萬次尾呼叫的測試從 0.26 秒變成 0.30 秒（release，約慢 15%）：查 core 的名稱前要先查 module 自己的和 import 的，進入函式時要確認 module。之後若有需要，可以快取查找結果。
 - 在 `med-lisp` 的 repl 和單元測試裡就能完整測試，不需要編輯器。
 
 ### D10. examples 改成插件（已決定）
@@ -325,7 +326,7 @@ repo 的說明和 star 數在搜尋時直接拿 GitHub 的（§5.1），不用�
 
 - [x] **M0 完整重載**：`reset_all` 清掉 §2.1 表裡的全域狀態，換新 `Interp`；重入時延後重載；回呼帶世代編號；`workspace.reload_init` 改用它（`plugin.reload` 這個名稱等 M3 有插件時再加）；測試。這一步不需要任何插件概念就有價值（改了 init 檔重載會正確）。
   - 每個 tab 自己的東西（鍵表、`:w` 回呼、tab 自己的選項、decoration）**保留**，否則開著的 oil、dired 會失去鍵和 `:w`。舊的 closure 在新 interpreter 裡會找到重新定義的名稱，所以照樣能用。停用插件後要清掉它的 decoration 和 tab 選項，等 M2 有 ownership 再做。
-- [ ] **M1 module 系統**（`med-lisp`）：D9 的全部規則、`in-module`；`docs/lisp.md` 的 module 一節。只動 `med-lisp` 和 host 定義 `core` 的地方。
+- [x] **M1 module 系統**（`med-lisp`）：D9 的全部規則、`in-module`；`docs/lisp.md` 的 module 一節。只動 `med-lisp` 和 host 定義 `core` 的地方。
 - [ ] **M2 錯誤隔離 + ownership**：每個插件各自 catch 錯誤；`Script` 記目前的來源；`defcommand`、`bind`、`defpanel`、`add-hook`、`set-option` 記 owner；`:help` 顯示來源。
 - [ ] **M3 `use` 本機目錄**：`use` 解析、從 `module` 表單讀 metadata、只支援本機路徑；`:disabled`、`:config`、`:path`、`:entry`；`(plugins)`、`(modules)`。
 - [ ] **M4 `med-git` 和 store**：clone、fetch、rev-parse、每個 SHA 一個 worktree；`plugin.install`、lockfile 寫入；`use "gh:..."` 從 store 載入；宣告和 lockfile 不一致時提醒。
