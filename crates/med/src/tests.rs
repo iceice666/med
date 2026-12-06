@@ -1816,11 +1816,15 @@ fn programs_read_and_change_the_theme_colors(cx: &mut TestAppContext) {
     assert_eq!(run("(theme-color 'sidebar)", cx), r##""#123456""##);
 
     // nil gives the theme's own back, and so does running the init file
-    // again.
+    // again, which also puts back the theme there was before any program
+    // chose one, and forgets the hook that would color the next.
     run("(set-theme-color 'sidebar nil)", cx);
     assert_ne!(run("(theme-color 'sidebar)", cx), r##""#123456""##);
     assert_eq!(run("(theme-color 'accent)", cx), r##""#f38ba8""##);
     cx.update(|_, cx| crate::script::run_init(&project.path("nope.mlisp"), cx));
+    let theme = cx.update(|_, cx| cx.global::<crate::Settings>().theme.clone());
+    assert_eq!(theme, crate::theme::ThemeChoice::System);
+    run(r#"(set-option 'theme "Catppuccin Mocha")"#, cx);
     assert_eq!(run("(theme-color 'accent)", cx), r##""#313244""##);
     assert!(
         eval_in(&ws, r#"(set-theme-color 'accent "crimson")"#, cx)
@@ -3056,11 +3060,13 @@ fn programs_follow_the_keys_being_typed(cx: &mut TestAppContext) {
         "(nil 4 4)"
     );
 
-    // Running the init file again calls off what was to be called.
+    // Running the init file again calls off what was to be called: had
+    // it been called, it would have found the name defined anew.
     lisp("(after 100 (fn () (set! fired 'late)))", cx);
     cx.update(|_, cx| crate::script::run_init(&project.path("nope.mlisp"), cx));
+    lisp("(def fired 'forgotten)", cx);
     wait(500, cx);
-    assert_eq!(lisp("fired", cx), "(quick)");
+    assert_eq!(lisp("fired", cx), "forgotten");
 }
 
 #[gpui::test]
@@ -3086,8 +3092,8 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
     let said = cx.update(|cx| {
         crate::init(cx);
         cx.global_mut::<crate::Settings>().lsp = false;
-        bind_example_keys(cx);
         assert!(crate::script::run_init(&init, cx));
+        bind_example_keys(cx);
         crate::script::take_message(cx)
     });
     // A file is looked for beside the one that loads it, and what goes
@@ -3127,11 +3133,175 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
         error("(load \"/nowhere/at/all.mlisp\")", cx).starts_with("1:1: /nowhere/at/all.mlisp: ")
     );
 
-    // Running the init file again forgets the hooks it set before.
-    cx.update(|_, cx| crate::script::run_init(&project.path("config/nope.mlisp"), cx));
+    // Running the init file again forgets the hooks it set before, and
+    // the names: had a hook been kept, it would find `seen` defined anew.
+    cx.update(|_, cx| {
+        crate::script::run_init(&project.path("config/nope.mlisp"), cx);
+        bind_example_keys(cx);
+    });
+    assert!(cx.update(|_, cx| crate::script::eval("seen", cx)).is_err());
+    lisp("(def seen 'forgotten)", cx);
     cx.simulate_keystrokes("i z escape : w enter");
     cx.run_until_parked();
-    assert_eq!(lisp("seen", cx), "(changed opened)");
+    assert_eq!(lisp("seen", cx), "forgotten");
+}
+
+/// Running the init file again forgets everything programs did, and puts
+/// back what they changed, so that the editor is as the file makes it.
+#[gpui::test]
+fn running_the_init_file_again_forgets_what_programs_did(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    let (_ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+    let shortcuts =
+        |cx: &mut VisualTestContext| cx.update(|_, cx| cx.key_bindings().borrow().bindings().len());
+    cx.update(|_, cx| crate::script::run_init(&project.path("nope.mlisp"), cx));
+    let before = shortcuts(cx);
+    lisp(
+        r#"(do
+             (def mine 1)
+             (defcommand "user.mine" "Mine" (fn () nil))
+             (bind 'normal "Q" "user.mine")
+             (defkeys 'listing)
+             (bind 'listing "q" "user.mine")
+             (defpanel 'notes (fn (panel) (col)))
+             (bind 'notes "q" "user.mine")
+             (bind 'app "cmd-k" "user.mine")
+             (bind 'app "cmd-j" "user.mine")
+             (unbind 'app "cmd-j")
+             (set-option 'wrap true)
+             (set-option 'auto-pairs false))"#,
+        cx,
+    );
+    assert_eq!(shortcuts(cx), before + 3);
+
+    cx.update(|_, cx| crate::script::run_init(&project.path("nope.mlisp"), cx));
+    assert!(cx.update(|_, cx| crate::script::eval("mine", cx)).is_err());
+    cx.update(|_, cx| {
+        assert!(
+            cx.global::<crate::commands::Commands>()
+                .get("user.mine")
+                .is_none()
+        );
+        // Every key, the example keys too: they came from programs.
+        let keymap = &cx.global::<crate::VimGlobal>().0.keymap;
+        assert!(keymap.is_empty(MapMode::Normal));
+        assert!(!keymap.has_table("listing"));
+        assert_eq!(cx.global::<PanelKeymaps>().command("notes", "q"), None);
+        assert!(!cx.global::<UserPanels>().has_context("notes"));
+        let keymap = cx.key_bindings();
+        let commands = keymap
+            .borrow()
+            .bindings()
+            .filter(|binding| {
+                let action = binding.action().as_any();
+                action
+                    .downcast_ref::<crate::commands::RunCommand>()
+                    .is_some()
+            })
+            .count();
+        assert_eq!(commands, 0);
+        assert!(!cx.global::<crate::Settings>().wrap);
+        assert!(cx.global::<crate::VimGlobal>().0.auto_pairs);
+    });
+    assert_eq!(shortcuts(cx), before);
+
+    // What is put back is what there was before a program changed it
+    // this time round.
+    lisp("(set-option 'wrap true)", cx);
+    cx.update(|_, cx| crate::script::run_init(&project.path("nope.mlisp"), cx));
+    assert!(!cx.update(|_, cx| cx.global::<crate::Settings>().wrap));
+}
+
+/// A program can have the init file run again: once it is done, as it
+/// has the interpreter until then.
+#[gpui::test]
+fn a_program_runs_the_init_file_again(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(def runs 'again)\n(bind 'normal \"Q\" \"workspace.next_tab\")\n",
+        ),
+    ]);
+    let (ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+    let init = project.path("config/init.mlisp");
+    cx.update(|_, cx| {
+        assert!(crate::script::run_init(&init, cx));
+        bind_example_keys(cx);
+    });
+    lisp("(def mine 1)", cx);
+    let said = eval_in(&ws, r#"(run "workspace.reload_init")"#, cx);
+    assert_eq!(said, format!("Ran {}", init.display()));
+    assert_eq!(lisp("runs", cx), "again");
+    assert!(cx.update(|_, cx| crate::script::eval("mine", cx)).is_err());
+}
+
+/// What a program asked to be called with once it is done is not called
+/// once the init file has been run again: the program is forgotten.
+#[gpui::test]
+fn what_a_forgotten_program_waits_for_is_not_called(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    let (_ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+    let wait_for_it = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let callback = crate::script::eval("(fn (x) (set! heard 'called))", cx).unwrap();
+            crate::script::in_background(cx, callback, || (), |()| vec![med_lisp::Value::Nil]);
+        })
+    };
+    lisp("(def heard 'nothing)", cx);
+    wait_for_it(cx);
+    cx.run_until_parked();
+    assert_eq!(lisp("heard", cx), "called");
+
+    wait_for_it(cx);
+    cx.update(|_, cx| crate::script::run_init(&project.path("nope.mlisp"), cx));
+    lisp("(def heard 'nothing)", cx);
+    cx.run_until_parked();
+    assert_eq!(lisp("heard", cx), "nothing");
+}
+
+/// A tab a program made keeps its keys and what `:w` does there when the
+/// init file runs again: they find the program as it is defined anew.
+#[gpui::test]
+fn a_program_tab_goes_on_working_when_the_init_file_runs_again(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(def saved nil)\n\
+             (defkeys 'mine)\n\
+             (defcommand \"user.mark\" \"Mark\" (fn () (set! saved 'marked)))\n\
+             (bind 'mine \"M\" \"user.mark\")\n",
+        ),
+    ]);
+    let (ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+    let init = project.path("config/init.mlisp");
+    let reload = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            assert!(crate::script::run_init(&init, cx));
+            bind_example_keys(cx);
+        })
+    };
+    reload(cx);
+    // On one line: the command line takes a line break for enter.
+    eval_in(
+        &ws,
+        r#"(do (open-scratch "notes" "one" (fn (text) (set! saved text))) (set-buffer-keys '(mine)))"#,
+        cx,
+    );
+    assert_eq!(eval_in(&ws, "(buffer-keys)", cx), r#"("mine")"#);
+
+    reload(cx);
+    assert_eq!(
+        eval_in(&ws, "(list (scratch-name) (buffer-keys))", cx),
+        r#"("notes" ("mine"))"#
+    );
+    cx.simulate_keystrokes("M");
+    cx.run_until_parked();
+    assert_eq!(lisp("saved", cx), "marked");
+    cx.simulate_keystrokes("i x escape : w enter");
+    cx.run_until_parked();
+    assert_eq!(lisp("saved", cx), r#""xone\n""#);
 }
 
 #[gpui::test]
@@ -6667,6 +6837,32 @@ fn the_make_of_the_docs_runs(cx: &mut TestAppContext) {
         }
         assert_eq!(message(&ws, cx), "The build failed: 2");
     }
+}
+
+/// A listing that was up before the init file ran again is not known to
+/// oil as it is now: writing it changes no file, whatever was edited.
+#[gpui::test]
+fn an_oil_listing_from_before_the_init_file_ran_again_changes_nothing(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let (ws, cx) = open_with(&[OIL], &project, &["a.txt"], cx);
+    cx.simulate_keystrokes("space -");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "a.txt\nb.txt\n");
+
+    cx.update(|_, cx| {
+        crate::script::run_init(&project.path("nope.mlisp"), cx);
+        bind_example_keys(cx);
+        crate::script::eval(OIL, cx).unwrap();
+    });
+    cx.simulate_keystrokes("g g c c");
+    cx.simulate_input("c.txt");
+    cx.simulate_keystrokes("escape j d d : w enter");
+    cx.run_until_parked();
+    assert!(!shown("oil-confirm", cx));
+    assert_eq!(message(&ws, cx), "Nothing to change");
+    assert_eq!(project.read("a.txt"), "a\n");
+    assert_eq!(project.read("b.txt"), "b\n");
+    assert!(!project.path("c.txt").exists());
 }
 
 /// `examples/oil.mlisp`: a directory as a buffer to edit, as oil.nvim.

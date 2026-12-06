@@ -3328,19 +3328,10 @@ pub(crate) fn register(commands: &mut Commands) {
     );
     commands.register(
         "workspace.reload_init",
-        "Run the init file again",
-        W(|ws, _, window, cx| {
-            let ran = script::reload_init(cx);
-            let message = script::take_message(cx)
-                .or_else(|| defaults::no_keys_hint(cx))
-                .unwrap_or_else(|| match ran {
-                    Some(path) => format!("Ran {}", path.display()),
-                    None => "There is no init.mlisp".to_string(),
-                });
-            ws.set_message(message, cx);
-            // The panels it defined anew have a project to show.
-            script::run_hook("opened", Vec::new(), window, cx);
-        }),
+        "Forget what programs did, and run the init file again",
+        // Not here and now: this window is in the middle of an update, and
+        // a program that asked for it (`run`) still has the interpreter.
+        W(|_, _, _, cx| cx.defer(reload_init)),
     );
     commands.register(
         "workspace.reload_env",
@@ -3423,6 +3414,29 @@ fn quit_all(bang: bool, cx: &mut App) {
         });
     }
     cx.quit();
+}
+
+/// Run the init file again over everything, and tell every window: what
+/// went wrong, or which file it was. Each window's panels have a project
+/// to show again, with the `opened` hook.
+fn reload_init(cx: &mut App) {
+    if script::busy(cx) {
+        cx.defer(reload_init);
+        return;
+    }
+    let ran = script::reload_init(cx);
+    let message = script::take_message(cx)
+        .or_else(|| defaults::no_keys_hint(cx))
+        .unwrap_or_else(|| match ran {
+            Some(path) => format!("Ran {}", path.display()),
+            None => "There is no init.mlisp".to_string(),
+        });
+    for (window, workspace) in all(cx) {
+        update(&window, &workspace, cx, |ws, window, cx| {
+            ws.set_message(message.clone(), cx);
+            script::run_hook("opened", Vec::new(), window, cx);
+        });
+    }
 }
 
 /// Every workspace, with the window it is in: one to a project.

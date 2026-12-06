@@ -340,6 +340,13 @@ them knows in its mode's:
 A key a table binds is run at once, even where the mode's table has
 longer bindings that start with it. `:workspace.reload_init` runs the file
 again; what is wrong with it is said in the status bar, with the line.
+First it forgets everything programs did: the names they defined, their
+commands, every key they bound, their panels, hooks, timers, colors and
+language servers, and the options go back to what they were before a
+program set them. So a line taken out of the file is undone too. A tab a
+program made keeps what the program gave it (its tables of keys, what
+`:w` does there, its own options and marks), and finds the program as the
+file defines it again.
 
 A tab can have options of its own as well: `tab-width`,
 `relative-number`, `format-on-save`, `auto-pairs`, `scroll-off`,

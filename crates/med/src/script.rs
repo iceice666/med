@@ -180,6 +180,16 @@ pub struct Script {
     /// The shortcuts programs have bound in the `app` table, and the
     /// command each runs.
     app_keys: HashMap<String, String>,
+    /// Where in the window system's keymap each binding a program made in
+    /// the `app` table is, `unbind`'s too: the keymap only ever grows, so
+    /// these stay where they are until [`reset_all`] takes them out.
+    app_bindings: Vec<usize>,
+    /// The options as they were before a program first changed one since
+    /// the init file was last run, and whether brackets closed then.
+    options_before: Option<(Settings, bool)>,
+    /// How many times the init file has been run over everything: a
+    /// function left to be called later by a program from before is not.
+    generation: u64,
     /// Set to stop the search that is under way: a new one takes over.
     pub(crate) search: Arc<AtomicBool>,
 }
@@ -191,6 +201,13 @@ impl Global for Script {}
 pub(crate) struct Origin {
     window: AnyWindowHandle,
     workspace: WeakEntity<Workspace>,
+}
+
+/// Who left a function to be called later: the workspace the program was
+/// started from, if any, and the interpreter it ran in.
+pub(crate) struct Caller {
+    pub(crate) origin: Option<Origin>,
+    generation: u64,
 }
 
 /// A file being loaded.
@@ -230,7 +247,9 @@ fn invocation(args: &Args) -> [Value; 3] {
     ]
 }
 
-pub fn init(cx: &mut App) {
+/// An interpreter with nothing defined in it but what the editor gives
+/// every program.
+fn new_interp() -> Interp {
     let mut interp = Interp::new();
     interp.set_step_limit(Some(STEP_LIMIT));
     define_functions(&mut interp);
@@ -242,8 +261,12 @@ pub fn init(cx: &mut App) {
     for (name, value) in INVOCATION.iter().zip(invocation(&Args::default())) {
         interp.define(name, value);
     }
+    interp
+}
+
+pub fn init(cx: &mut App) {
     cx.set_global(Script {
-        interp: Some(interp),
+        interp: Some(new_interp()),
         messages: Vec::new(),
         origin: None,
         drawing: false,
@@ -253,19 +276,78 @@ pub fn init(cx: &mut App) {
         loading: Vec::new(),
         init_file: None,
         app_keys: HashMap::new(),
+        app_bindings: Vec::new(),
+        options_before: None,
+        generation: 0,
         search: Arc::default(),
     });
 }
 
-/// Forget the panels and hooks that programs defined, and what they were
-/// waiting to do, as before the init file is run again.
-fn reset_panels(cx: &mut App) {
+/// Forget everything programs did to the editor, as before the init file
+/// is run again: their names and commands, the keys they bound, the
+/// options they set, their panels, hooks, colors and language servers,
+/// and what they were waiting to do. What a program gave a tab of its own
+/// stays with the tab (its keys, what `:w` does there, its options and
+/// marks), so a listing that is open goes on working.
+///
+/// The interpreter must not be running: the program has it, and would
+/// put it back over the new one.
+fn reset_all(cx: &mut App) {
+    let script = cx.global_mut::<Script>();
+    debug_assert!(script.interp.is_some(), "reset while a program runs");
+    script.interp = Some(new_interp());
+    script.generation += 1;
+    script.hooks.clear();
+    script.timers.clear();
+    script.app_keys.clear();
+    let app_bindings = std::mem::take(&mut script.app_bindings);
+    let options_before = script.options_before.take();
+
+    cx.global_mut::<Commands>().remove_scripts();
+    cx.global_mut::<VimGlobal>().0.keymap = med_vim::Keymap::empty();
+    cx.set_global(PanelKeymaps::default());
+    if !app_bindings.is_empty() {
+        let keymap = cx.key_bindings();
+        let kept: Vec<KeyBinding> = keymap
+            .borrow()
+            .bindings()
+            .enumerate()
+            .filter(|(at, _)| !app_bindings.contains(at))
+            .map(|(_, binding)| binding.clone())
+            .collect();
+        cx.clear_key_bindings();
+        cx.bind_keys(kept);
+    }
+    if let Some((settings, auto_pairs)) = options_before {
+        cx.set_global(settings);
+        cx.global_mut::<VimGlobal>().0.auto_pairs = auto_pairs;
+        crate::theme::apply(None, cx);
+    }
+
     crate::user_panel::reset(cx);
     crate::theme::clear_colors(cx);
     crate::lsp_config::reset(cx);
-    let script = cx.global_mut::<Script>();
-    script.hooks.clear();
-    script.timers.clear();
+    cx.refresh_windows();
+}
+
+/// Remember the options as they are, before a program changes one: what
+/// [`reset_all`] puts back.
+fn keep_options(cx: &mut App) {
+    if cx.global::<Script>().options_before.is_none() {
+        let before = (
+            cx.global::<Settings>().clone(),
+            cx.global::<VimGlobal>().0.auto_pairs,
+        );
+        cx.global_mut::<Script>().options_before = Some(before);
+    }
+}
+
+/// Bind `binding` in the window system's keymap for a program, keeping
+/// where it went for [`reset_all`] to take it out.
+fn bind_app_key(binding: KeyBinding, cx: &mut App) {
+    let at = cx.key_bindings().borrow().bindings().len();
+    cx.bind_keys([binding]);
+    cx.global_mut::<Script>().app_bindings.push(at);
 }
 
 /// The shortcuts of the `app` table that run `command`, sorted.
@@ -368,11 +450,11 @@ pub(crate) fn in_background<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     values: impl FnOnce(T) -> Vec<Value> + 'static,
 ) {
-    let origin = cx.global::<Script>().origin.clone();
+    let caller = caller(cx);
     let work = cx.background_spawn(async move { work() });
     cx.spawn(async move |cx| {
         let result = work.await;
-        cx.update(|cx| call_back(origin, callback, values(result), cx));
+        cx.update(|cx| call_back(caller, callback, values(result), cx));
     })
     .detach();
 }
@@ -386,22 +468,47 @@ pub(crate) fn on_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     values: impl FnOnce(T) -> Vec<Value> + 'static,
 ) {
-    let origin = cx.global::<Script>().origin.clone();
+    let caller = caller(cx);
     let (tx, rx) = futures::channel::oneshot::channel();
     std::thread::spawn(move || {
         let _ = tx.send(work());
     });
     cx.spawn(async move |cx| {
         if let Ok(result) = rx.await {
-            cx.update(|cx| call_back(origin, callback, values(result), cx));
+            cx.update(|cx| call_back(caller, callback, values(result), cx));
         }
     })
     .detach();
 }
 
-/// Call `callback`, a function a program left to be called later.
-pub(crate) fn call_back(origin: Option<Origin>, callback: Value, args: Vec<Value>, cx: &mut App) {
-    finish(origin, cx, move |interp, cx| {
+/// Whether a program is running: it has the interpreter.
+pub(crate) fn busy(cx: &App) -> bool {
+    cx.global::<Script>().interp.is_none()
+}
+
+/// Who the running program is, for a function it leaves to be called
+/// later.
+pub(crate) fn caller(cx: &App) -> Caller {
+    let script = cx.global::<Script>();
+    Caller {
+        origin: script.origin.clone(),
+        generation: script.generation,
+    }
+}
+
+/// Whether a function `caller` left is still to be called: the init file
+/// has not been run over everything since, which forgot the program.
+fn still_wanted(caller: &Caller, cx: &App) -> bool {
+    caller.generation == cx.global::<Script>().generation
+}
+
+/// Call `callback`, a function a program left to be called later, unless
+/// the program has since been forgotten.
+pub(crate) fn call_back(caller: Caller, callback: Value, args: Vec<Value>, cx: &mut App) {
+    if !still_wanted(&caller, cx) {
+        return;
+    }
+    finish(caller.origin, cx, move |interp, cx| {
         interp.call(&callback, &args, cx)?;
         Ok(None)
     });
@@ -624,12 +731,21 @@ fn in_file(path: &impl std::fmt::Display, error: &Error) -> String {
     }
 }
 
-/// Run the init file at `path`, if there is one. The panels and hooks it
-/// defined last time are forgotten first, and its timers called off, in
-/// case it no longer defines them; the keys and options it set are not
-/// undone.
+/// Run the init file at `path`, if there is one. Everything programs did
+/// before is forgotten first, as [`reset_all`] says, so that the editor
+/// is as the file makes it, whatever it made of it last time. Asked while
+/// a program runs (`(run "workspace.reload_init")`), this is done once
+/// the program is done.
 pub fn run_init(path: &Path, cx: &mut App) -> bool {
-    reset_panels(cx);
+    if busy(cx) {
+        let path = path.to_path_buf();
+        let there = path.is_file();
+        cx.defer(move |cx| {
+            run_init(&path, cx);
+        });
+        return there;
+    }
+    reset_all(cx);
     if !path.is_file() {
         return false;
     }
@@ -1018,7 +1134,7 @@ fn define_functions(interp: &mut Interp) {
                 Table::App => {
                     let action = RunCommand(SharedString::from(command.to_string()));
                     let binding = app_binding(keys, Box::new(action), cx)?;
-                    cx.bind_keys([binding]);
+                    bind_app_key(binding, cx);
                     let bound = &mut cx.global_mut::<Script>().app_keys;
                     bound.insert(keys.to_string(), command.to_string());
                 }
@@ -1132,7 +1248,7 @@ fn define_functions(interp: &mut Interp) {
                     let bound = cx.global_mut::<Script>().app_keys.remove(keys).is_some();
                     if bound {
                         let binding = app_binding(keys, Box::new(NoAction), cx)?;
-                        cx.bind_keys([binding]);
+                        bind_app_key(binding, cx);
                     }
                     bound
                 }
@@ -1213,7 +1329,7 @@ fn define_functions(interp: &mut Interp) {
         }
         let callback = args[1].clone();
         let cx = app(call)?;
-        let origin = origin(cx);
+        let caller = caller(cx);
         let script = cx.global_mut::<Script>();
         script.last_timer += 1;
         let id = script.last_timer;
@@ -1225,7 +1341,7 @@ fn define_functions(interp: &mut Interp) {
                 if let Some(task) = cx.global_mut::<Script>().timers.remove(&id) {
                     task.detach();
                 }
-                call_back(origin, callback, Vec::new(), cx);
+                call_back(caller, callback, Vec::new(), cx);
             });
         });
         cx.global_mut::<Script>().timers.insert(id, task);
@@ -1247,6 +1363,7 @@ fn define_functions(interp: &mut Interp) {
     interp.define_native("set-option", 2, |call, args| {
         let (option, value) = (name(&args[0])?, &args[1]);
         let cx = app(call)?;
+        keep_options(cx);
         let settings = cx.global_mut::<Settings>();
         match option.as_str() {
             "font-size" => settings.font_size = font_size(value)?,

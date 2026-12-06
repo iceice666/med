@@ -65,6 +65,12 @@ impl Commands {
         );
     }
 
+    /// Forget the commands programs defined with `defcommand`.
+    pub fn remove_scripts(&mut self) {
+        self.commands
+            .retain(|_, command| !matches!(command.handler, Handler::Script(_)));
+    }
+
     /// Make `command` available on the command line under each of `names`.
     pub fn ex(&mut self, names: &[&str], command: &str) {
         for name in names {

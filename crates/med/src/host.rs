@@ -461,7 +461,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         let callback = callback("grep", &args[2])?;
         let cx = script::app(call)?;
         let root = project("grep", cx)?;
-        let origin = script::origin(cx);
+        let caller = script::caller(cx);
 
         let cancel = Arc::new(AtomicBool::new(false));
         let script = cx.global_mut::<Script>();
@@ -480,7 +480,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
                 return;
             }
             let places = Value::list(hits.into_iter().map(hit_value));
-            cx.update(|cx| script::call_back(origin, callback, vec![places], cx));
+            cx.update(|cx| script::call_back(caller, callback, vec![places], cx));
         })
         .detach();
         Ok(Value::Nil)
@@ -497,7 +497,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         let callback = callback("workspace-symbols", &args[2])?;
         let cx = script::app(call)?;
         let root = project("workspace-symbols", cx)?;
-        let origin = script::origin(cx);
+        let caller = script::caller(cx);
         let Some(lsp) = script::in_workspace(cx, |workspace, _, _| workspace.lsp()) else {
             return Err(failed("workspace-symbols: there is no window to look from"));
         };
@@ -525,7 +525,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
                 let (line, column) = (start.line as usize, start.character as usize);
                 Some(location(&root, path, line, column, place.label))
             }));
-            cx.update(|cx| script::call_back(origin, callback, vec![places], cx));
+            cx.update(|cx| script::call_back(caller, callback, vec![places], cx));
         })
         .detach();
         Ok(Value::Nil)
@@ -548,7 +548,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         let callback = callback("structural-search", args.last().unwrap())?;
         let root = project("structural-search", cx)?;
         let open = open_texts(cx);
-        let origin = script::origin(cx);
+        let caller = script::caller(cx);
 
         let cancel = Arc::new(AtomicBool::new(false));
         let script = cx.global_mut::<Script>();
@@ -571,7 +571,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
                     .iter()
                     .map(|found| structural_place(file, found, replacement.as_ref()))
             }));
-            cx.update(|cx| script::call_back(origin, callback, vec![places], cx));
+            cx.update(|cx| script::call_back(caller, callback, vec![places], cx));
         })
         .detach();
         Ok(Value::Nil)
@@ -615,7 +615,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         let callback = callback("structural-replace", args.last().unwrap())?;
         let root = project("structural-replace", cx)?;
         let open = open_texts(cx);
-        let origin = script::origin(cx);
+        let caller = script::caller(cx);
         let work = cx.background_executor().spawn(async move {
             let never = AtomicBool::new(false);
             let files = structural::search(&root, &pattern, &open, usize::MAX, &never);
@@ -624,7 +624,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         cx.spawn(async move |cx| {
             let edits = work.await;
             cx.update(|cx| {
-                let replaced = origin.as_ref().and_then(|origin| {
+                let replaced = caller.origin.as_ref().and_then(|origin| {
                     script::in_origin(origin, cx, |workspace, window, cx| {
                         structural::apply(workspace, edits, window, cx)
                     })
@@ -636,7 +636,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
                         ("skipped", Value::Int(replaced.skipped as i64)),
                     ])
                 });
-                script::call_back(origin, callback, vec![done], cx);
+                script::call_back(caller, callback, vec![done], cx);
             });
         })
         .detach();
