@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7](https://github.com/iceice666/med/compare/v0.2.6...v0.2.7) - 2026-12-06
+
+### Added
+
+- *(med/config)* plugins put off until a command, keys or a language needs them
+- *(med/config)* a plugins screen, and plugins found on GitHub
+- *(med/config)* plugin.check lists what is wrong with the plugins
+- *(med/config)* med's examples as plugins
+- *(med/config)* plugins that need other plugins
+- *(med/config)* sync, update and take away plugins
+- *(med/config)* install plugins from GitHub
+- *(med/config)* use plugins from local directories
+- *(med/config)* show where commands and keys came from
+- *(med/config)* keep a load error inside its file
+- *(med/lisp)* add modules
+- *(med/config)* forget what programs did on reload
+- *(med/examples)* list directories in place in dired
+- *(med/lisp)* add rename-scratch and forget-undo
+- *(med/git)* log and diff between two commits
+- *(med/git)* keep repositories as a store of commits
+- *(med/lisp)* read a module form without running it
+
+### Fixed
+
+- *(med/config)* what stands in for a plugin put off goes once it is loaded
+
 ## [0.2.6](https://github.com/iceice666/med/compare/v0.2.5...v0.2.6) - 2026-11-17
 
 ### Added
