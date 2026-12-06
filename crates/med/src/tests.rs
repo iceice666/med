@@ -3069,6 +3069,169 @@ fn programs_follow_the_keys_being_typed(cx: &mut TestAppContext) {
     assert_eq!(lisp("fired", cx), "forgotten");
 }
 
+/// `use` runs a plugin's entry file where the init file says so, keeps
+/// what went wrong in each to itself, and knows them all afterwards.
+#[gpui::test]
+fn plugins_are_used_from_directories(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        (
+            "config/init.mlisp",
+            "(def plain-loads 0)\n\
+             (def configs 0)\n\
+             (def width nil)\n\
+             (use \"plugins/harpoon\" :config (fn () (set! width harpoon/width)))\n\
+             (use \"plugins/med-plain\" :config (fn () (set! configs (+ configs 1))))\n\
+             (use \"plugins/broken\")\n\
+             (use \"plugins/clash\")\n\
+             (use \"plugins/off\" :disabled true :config (fn () (set! width 'off)))\n\
+             (use \"plugins/nowhere\")\n\
+             (use \"gh:someone/med-zen\" :ref \"v1\")\n\
+             (use \"plugins/med-plain\" :config (fn () (set! configs (+ configs 1))))\n\
+             (use \"plugins/mono\" :path \"zen\" :entry \"zen.mlisp\")\n\
+             (use \"plugins/loop\")\n\
+             (use \"plugins/badhead\")\n\
+             (use \"plugins/cfg\" :config (fn () (car 5)))\n\
+             (def after 'ran)\n",
+        ),
+        (
+            "config/plugins/harpoon/init.mlisp",
+            "(module harpoon :description \"Marks files\" :export (width))\n\
+             (def width 80)\n\
+             (use \"../inner\")\n",
+        ),
+        ("config/plugins/inner/init.mlisp", "(def inner-ran true)\n"),
+        (
+            "config/plugins/med-plain/init.mlisp",
+            "(set! plain-loads (+ plain-loads 1))\n",
+        ),
+        (
+            "config/plugins/broken/init.mlisp",
+            "(module broken)\n(car 5)\n",
+        ),
+        ("config/plugins/clash/init.mlisp", "(module harpoon)\n"),
+        ("config/plugins/off/init.mlisp", "(def off-ran true)\n"),
+        ("config/plugins/mono/zen/zen.mlisp", "(module monozen)\n"),
+        (
+            "config/plugins/loop/init.mlisp",
+            "(module loop)\n(use \".\")\n",
+        ),
+        (
+            "config/plugins/badhead/init.mlisp",
+            "(module m :colour \"red\")\n(def header-ran true)\n",
+        ),
+        ("config/plugins/cfg/init.mlisp", "(def cfg-ran true)\n"),
+    ]);
+    let init = project.path("config/init.mlisp");
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.global_mut::<crate::Settings>().lsp = false;
+        assert!(crate::script::run_init(&init, cx));
+    });
+    let lisp = |source: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| match crate::script::eval(source, cx) {
+            Ok(value) => value.to_string(),
+            Err(error) => error.to_string(),
+        })
+    };
+    // Each went its own way, and the init file to its end.
+    assert_eq!(lisp("after", cx), "ran");
+    assert_eq!(lisp("width", cx), "80");
+    // Used twice, it is loaded once and configured twice.
+    assert_eq!(lisp("plain-loads", cx), "1");
+    assert_eq!(lisp("configs", cx), "2");
+    // A plugin with no module of its own is in `user`, whoever uses it.
+    assert_eq!(lisp("inner-ran", cx), "true");
+    assert!(lisp("off-ran", cx).contains("off-ran"), "not run");
+    // What its module form says wrong, nothing in the file is run for.
+    assert!(lisp("header-ran", cx).contains("header-ran"), "not run");
+    assert_eq!(lisp("cfg-ran", cx), "true");
+    assert_eq!(lisp("(modules)", cx), "(user harpoon broken monozen loop)");
+
+    let plugins = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            cx.global::<crate::script::Script>()
+                .plugins
+                .iter()
+                .map(|plugin| {
+                    format!(
+                        "{} {} installed={} enabled={} loaded={} error={:?} timed={}",
+                        plugin.name,
+                        plugin.source,
+                        plugin.installed,
+                        plugin.enabled,
+                        plugin.loaded,
+                        plugin.error,
+                        plugin.load_ms.is_some(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let broken = project.path("config/plugins/broken/init.mlisp");
+    let expected = [
+        "harpoon plugins/harpoon installed=true enabled=true loaded=true error=None timed=true"
+            .to_string(),
+        "inner ../inner installed=true enabled=true loaded=true error=None timed=true".to_string(),
+        "plain plugins/med-plain installed=true enabled=true loaded=true error=None timed=true"
+            .to_string(),
+        format!(
+            "broken plugins/broken installed=true enabled=true loaded=false error={:?} timed=true",
+            Some(format!("{}:2:1: expected a list, got 5", broken.display()))
+        ),
+        format!(
+            "harpoon plugins/clash installed=true enabled=true loaded=false error={:?} timed=false",
+            Some("plugins/clash: there is a plugin called harpoon already, plugins/harpoon")
+        ),
+        "off plugins/off installed=true enabled=false loaded=false error=None timed=false"
+            .to_string(),
+        "nowhere plugins/nowhere installed=false enabled=true loaded=false error=None timed=false"
+            .to_string(),
+        "zen gh:someone/med-zen installed=false enabled=true loaded=false error=None timed=false"
+            .to_string(),
+        "monozen plugins/mono installed=true enabled=true loaded=true error=None timed=true"
+            .to_string(),
+        // One that uses itself goes wrong, rather than round and round.
+        format!(
+            "loop plugins/loop installed=true enabled=true loaded=false error={:?} timed=true",
+            Some(format!(
+                "{}:2:1: use: . is being loaded already",
+                project.path("config/plugins/loop/init.mlisp").display()
+            ))
+        ),
+        format!(
+            "badhead plugins/badhead installed=true enabled=true loaded=false error={:?} timed=false",
+            Some(format!(
+                "{}: module: :colour is not an option (export description requires med)",
+                project.path("config/plugins/badhead/init.mlisp").display()
+            ))
+        ),
+        // What goes wrong in :config is the plugin's; it is loaded all the same.
+        format!(
+            "cfg plugins/cfg installed=true enabled=true loaded=true error={:?} timed=true",
+            Some(format!(
+                "cfg :config: {}:15:35: expected a list, got 5",
+                init.display()
+            ))
+        ),
+    ];
+    assert_eq!(plugins(cx), expected);
+    assert_eq!(
+        lisp("(car (plugins))", cx),
+        "(:name \"harpoon\" :source \"plugins/harpoon\" :ref nil :sha nil :installed true \
+         :enabled true :loaded true :error nil :load-ms 0)"
+            .replace(
+                ":load-ms 0",
+                &format!(":load-ms {}", lisp("(nth 17 (car (plugins)))", cx))
+            )
+    );
+    assert_eq!(lisp("(nth 5 (nth 7 (plugins)))", cx), "\"v1\"");
+
+    // Run again, the init file uses each as it did, and no more.
+    cx.update(|cx| assert!(crate::script::run_init(&init, cx)));
+    assert_eq!(plugins(cx), expected);
+    assert_eq!(lisp("plain-loads", cx), "1");
+}
+
 #[gpui::test]
 fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
     let project = Project::new(&[

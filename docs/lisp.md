@@ -491,8 +491,9 @@ above), `(load "file")` another program, and say something with
 `init.mlisp` defines can be used from `:eval`. A program that never ends is stopped after ten million
 steps rather than left to hang the window.
 
-`load` looks for a relative path beside the file that loads it. It can
-also take a file from GitHub:
+`load` looks for a relative path beside the file that loads it, and
+takes `~/` to be the home directory. It can also take a file from
+GitHub:
 
 ```lisp
 (load "gh:owner/repo/lib/tree.mlisp@v1")  ; at a tag, branch or commit
@@ -562,6 +563,39 @@ program reaches only what it exports, as `module/name`:
 - `(in-module name)` at the top level puts what comes after it, to the
   end of what is being evaluated, in that module, where all its names
   can be seen: for looking into a module with `:eval`.
+
+### Plugins
+
+A plugin is a directory of programs. `use` runs its entry file,
+`init.mlisp` unless `:entry` names another, then and there, as `load`
+would:
+
+```lisp
+(use "~/code/med-harpoon")                        ; a directory here
+(use "plugins/zen" :path "zen" :entry "zen.mlisp") ; in it, at zen/zen.mlisp
+(use "plugins/rss" :disabled true)                ; there, but not loaded
+(use "~/code/med-zen"
+     :config (fn () (set! zen/width 100)))        ; called once it is loaded
+```
+
+- The plugin's name is that of the module its entry file declares; if
+  it declares none, it is the directory's, without `med-` in front, and
+  its programs are in `user`. The `module` form is read before anything
+  in the file is run.
+- A relative path is looked for as `load` looks for one.
+- What goes wrong in a plugin stops that plugin, not the init file: it
+  is said, and `use` gives `nil`. So does a directory that is not
+  there.
+- Once a plugin is loaded, using it again only calls its `:config`.
+  Another plugin of the same name is a mistake, and is not loaded.
+- `(plugins)` lists what `use` was given since the init file last ran,
+  each as `(:name :source :ref :sha :installed :enabled :loaded :error
+  :load-ms)`. `(modules)` gives the names of the modules there are.
+- `:plugin.reload` runs the init file again, as
+  `:workspace.reload_init` does.
+
+Plugins from GitHub (`gh:owner/repo`, with `:ref`) are not downloaded
+yet: `use` only says that such a plugin is not installed.
 
 The language itself can be tried without the editor:
 

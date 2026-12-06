@@ -3325,6 +3325,11 @@ pub(crate) fn register(commands: &mut Commands) {
         W(|_, _, _, cx| cx.defer(reload_init)),
     );
     commands.register(
+        "plugin.reload",
+        "Forget what programs and plugins did, and run the init file again",
+        W(|_, _, _, cx| cx.defer(reload_init)),
+    );
+    commands.register(
         "workspace.reload_env",
         "Load the project's environment again (login shell, direnv) and restart its language servers",
         W(|ws, _, _, cx| ws.reload_env(cx)),

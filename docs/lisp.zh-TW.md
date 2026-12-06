@@ -302,7 +302,7 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 
 `med-lisp` 是一個小型 Lisp，是初始化檔與 `:eval` 使用的語言。程式可以修改按鍵與選項、定義命令與面板（皆見上文）、以 `(load "file")` 載入另一個程式，並用 `(message ...)` 顯示訊息。整個工作階段共用一個直譯器，所以 `init.mlisp` 定義的東西可以在 `:eval` 中使用。永不結束的程式會在執行一千萬步後被停止，而不會讓視窗卡住。
 
-`load` 會在呼叫它的檔案旁邊找相對路徑，也可以載入 GitHub 上的檔案：
+`load` 會在呼叫它的檔案旁邊找相對路徑，`~/` 代表家目錄；也可以載入 GitHub 上的檔案：
 
 ```lisp
 (load "gh:owner/repo/lib/tree.mlisp@v1")  ; 指定 tag、分支或 commit
@@ -341,6 +341,27 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 - 函式永遠在它被寫下的那個 module 裡找名稱，不管是誰呼叫它：hook、命令、點擊，或另一個 module。在 init 檔重新執行之前就留下來的函式（例如程式的分頁裡 `:w` 要做的事）會用名稱找它的 module；那個 module 已經沒有載入的話，呼叫它會回報這件事。
 - 重新載入的檔案會再次宣告它的 module，並重新定義它定義的名稱。其他檔案不能宣告同名的 module。
 - 在最上層寫 `(in-module name)`，之後到這次求值結束的形式都在那個 module 裡，看得到它所有的名稱：用來以 `:eval` 檢查一個 module。
+
+### 插件
+
+插件是一個放程式的目錄。`use` 會當場執行它的入口檔（預設是 `init.mlisp`，可用 `:entry` 指定別的），就像 `load` 一樣：
+
+```lisp
+(use "~/code/med-harpoon")                        ; 這台電腦上的目錄
+(use "plugins/zen" :path "zen" :entry "zen.mlisp") ; 其中的 zen/zen.mlisp
+(use "plugins/rss" :disabled true)                ; 在那裡，但不載入
+(use "~/code/med-zen"
+     :config (fn () (set! zen/width 100)))        ; 載入之後呼叫
+```
+
+- 插件的名稱是它入口檔宣告的 module 名稱；沒有宣告的話，就是目錄名稱去掉前面的 `med-`，而它的程式在 `user` 裡。`module` 形式會在檔案裡任何東西執行之前先被讀取。
+- 相對路徑的找法和 `load` 相同。
+- 插件裡發生錯誤時，只會停止那個插件，不會停止 init 檔：錯誤會以訊息顯示，`use` 回傳 `nil`。目錄不存在時也一樣。
+- 插件已經載入之後，再 `use` 它一次只會呼叫它的 `:config`。同名的另一個插件是錯誤，不會載入。
+- `(plugins)` 列出 init 檔上次執行以來 `use` 收到的插件，每個寫成 `(:name :source :ref :sha :installed :enabled :loaded :error :load-ms)`。`(modules)` 回傳目前所有 module 的名稱。
+- `:plugin.reload` 會重新執行 init 檔，和 `:workspace.reload_init` 相同。
+
+GitHub 上的插件（`gh:owner/repo`，可加 `:ref`）目前還不會下載：`use` 只會說這個插件還沒安裝。
 
 不開編輯器也能試用這個語言本身：
 

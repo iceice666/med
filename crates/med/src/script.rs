@@ -192,6 +192,8 @@ pub struct Script {
     generation: u64,
     /// Who defined or bound each thing, the first first.
     owners: HashMap<Thing, Vec<Source>>,
+    /// The plugins `use` was given, in the order it was.
+    pub(crate) plugins: Vec<crate::plugins::Plugin>,
     /// Set to stop the search that is under way: a new one takes over.
     pub(crate) search: Arc<AtomicBool>,
 }
@@ -320,6 +322,7 @@ fn new_interp() -> Interp {
     crate::host::define_functions(&mut interp);
     crate::buffer_api::define_functions(&mut interp);
     crate::lsp_config::define_functions(&mut interp);
+    crate::plugins::define_functions(&mut interp);
     for (name, value) in INVOCATION.iter().zip(invocation(&Args::default())) {
         interp.define(name, value);
     }
@@ -342,6 +345,7 @@ pub fn init(cx: &mut App) {
         options_before: None,
         generation: 0,
         owners: HashMap::new(),
+        plugins: Vec::new(),
         search: Arc::default(),
     });
 }
@@ -364,6 +368,7 @@ fn reset_all(cx: &mut App) {
     script.timers.clear();
     script.app_keys.clear();
     script.owners.clear();
+    script.plugins.clear();
     let app_bindings = std::mem::take(&mut script.app_bindings);
     let options_before = script.options_before.take();
 
@@ -793,7 +798,7 @@ pub fn load_file(path: &Path, cx: &mut App) {
 }
 
 /// What went wrong in the file at `path`, with where.
-fn in_file(path: &impl std::fmt::Display, error: &Error) -> String {
+pub(crate) fn in_file(path: &impl std::fmt::Display, error: &Error) -> String {
     match error.span {
         // path:line:column: the form editors and terminals jump to.
         Some(_) => format!("{path}:{error}"),
@@ -874,6 +879,115 @@ fn terminal_arg(
         origin.workspace.read_with(cx, find).ok().flatten()
     });
     found.ok_or_else(|| failed(format!("{function}: there is no terminal {id}")))
+}
+
+/// Where the file a program names is: `gh:owner/repo/path@ref` on
+/// GitHub; a path from the top, or from home as `~/`; or else beside the
+/// file being loaded, or in the configuration directory.
+fn place(given: &str, cx: &App) -> Result<Place, Error> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let given = match given.strip_prefix("~/").zip(home()) {
+        Some((rest, home)) => home.join(rest).display().to_string(),
+        None if given == "~" => {
+            home().map_or_else(|| given.to_string(), |home| home.display().to_string())
+        }
+        None => given.to_string(),
+    };
+    let given = given.as_str();
+    Ok(
+        match (
+            given.strip_prefix("gh:"),
+            cx.global::<Script>().loading.last(),
+        ) {
+            (Some(spec), _) => Place::GitHub(GitHubFile::parse(spec).map_err(failed)?),
+            _ if Path::new(given).is_absolute() => Place::File(PathBuf::from(given)),
+            (
+                None,
+                Some(Loading {
+                    from: Place::GitHub(file),
+                    ..
+                }),
+            ) => Place::GitHub(file.beside(given).map_err(failed)?),
+            (
+                None,
+                Some(Loading {
+                    from: Place::File(file),
+                    ..
+                }),
+            ) => Place::File(file.parent().unwrap_or(Path::new("")).join(given)),
+            (None, None) => match crate::config_dir() {
+                Some(dir) => Place::File(dir.join(given)),
+                None => return Err(failed(format!("{given}: beside what?"))),
+            },
+        },
+    )
+}
+
+/// Where a directory or file on this computer that a program names is,
+/// as [`place`] finds it.
+pub(crate) fn local_path(given: &str, cx: &App) -> Result<PathBuf, Error> {
+    match place(given, cx)? {
+        Place::File(path) => Ok(path),
+        Place::GitHub(file) => Err(failed(format!(
+            "{given}: only a file can be beside {file}, not a directory"
+        ))),
+    }
+}
+
+/// Run `source`, the text of what `loading` names, `origin` being the
+/// file for its module; in `user` if `in_user`, else in the module of the
+/// code that asks. What went wrong in the file is the inner error.
+fn run_loaded(
+    call: &mut Call<'_>,
+    loading: Loading,
+    source: &str,
+    origin: &str,
+    in_user: bool,
+) -> Result<Result<Value, Error>, Error> {
+    app(call)?.global_mut::<Script>().loading.push(loading);
+    let result = if in_user {
+        call.interp.eval_user_file(source, Some(origin), call.host)
+    } else {
+        call.interp.eval_file(source, Some(origin), call.host)
+    };
+    // Taken off before anything else can go wrong, so what runs after
+    // is not taken to be in this file.
+    if let Ok(cx) = call.host::<App>() {
+        cx.global_mut::<Script>().loading.pop();
+    }
+    Ok(result)
+}
+
+/// Run a plugin's file, at `path`: see [`run_loaded`].
+pub(crate) fn run_file(
+    call: &mut Call<'_>,
+    path: &Path,
+    source: &str,
+    origin: &str,
+    in_user: bool,
+) -> Result<Result<Value, Error>, Error> {
+    let fetch = app(call)?
+        .global::<Script>()
+        .loading
+        .iter()
+        .any(|loading| loading.fetch);
+    let loading = Loading {
+        from: Place::File(path.to_path_buf()),
+        fetch,
+    };
+    run_loaded(call, loading, source, origin, in_user)
+}
+
+/// The file being loaded, if one is.
+pub(crate) fn loading_file(cx: &App) -> Option<String> {
+    let loading = cx.global::<Script>().loading.last()?;
+    Some(loading.from.to_string())
+}
+
+/// Say `message` once the program is done, as the init file's problems
+/// are said.
+pub(crate) fn tell(cx: &mut App, message: String) {
+    cx.global_mut::<Script>().messages.push(message);
 }
 
 fn failed(message: impl Into<String>) -> Error {
@@ -2089,30 +2203,13 @@ fn define_functions(interp: &mut Interp) {
             Some(value) => return Err(failed(format!("load: {value} is not :fetch"))),
         };
         let cx = app(call)?;
-        let script = cx.global::<Script>();
-        let fetch = fetch || script.loading.iter().any(|loading| loading.fetch);
-        let from = match (given.strip_prefix("gh:"), script.loading.last()) {
-            (Some(spec), _) => Place::GitHub(GitHubFile::parse(spec).map_err(failed)?),
-            _ if Path::new(given).is_absolute() => Place::File(PathBuf::from(given)),
-            (
-                None,
-                Some(Loading {
-                    from: Place::GitHub(file),
-                    ..
-                }),
-            ) => Place::GitHub(file.beside(given).map_err(failed)?),
-            (
-                None,
-                Some(Loading {
-                    from: Place::File(file),
-                    ..
-                }),
-            ) => Place::File(file.parent().unwrap_or(Path::new("")).join(given)),
-            (None, None) => match crate::config_dir() {
-                Some(dir) => Place::File(dir.join(given)),
-                None => return Err(failed(format!("{given}: beside what?"))),
-            },
-        };
+        let fetch = fetch
+            || cx
+                .global::<Script>()
+                .loading
+                .iter()
+                .any(|loading| loading.fetch);
+        let from = place(given, cx)?;
         let path = match &from {
             Place::File(path) => path.clone(),
             Place::GitHub(file) => {
@@ -2136,19 +2233,13 @@ fn define_functions(interp: &mut Interp) {
                 .map_or_else(|_| name.clone(), |path| path.display().to_string()),
             Place::GitHub(_) => name.clone(),
         };
-        cx.global_mut::<Script>()
-            .loading
-            .push(Loading { from, fetch });
-        let result = call.interp.eval_file(&source, Some(&origin), call.host);
-        let script = call.host::<App>()?.global_mut::<Script>();
-        script.loading.pop();
-        match result {
+        match run_loaded(call, Loading { from, fetch }, &source, &origin, false)? {
             Ok(_) => Ok(Value::from(name)),
             // What goes wrong in the file stays there: the program that
             // loads it goes on, and so do the other files it loads. What
             // the file did before that stays done.
             Err(error) => {
-                script.messages.push(in_file(&name, &error));
+                tell(app(call)?, in_file(&name, &error));
                 Ok(Value::Nil)
             }
         }
