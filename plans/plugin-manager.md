@@ -337,7 +337,7 @@ repo 的說明和 star 數在搜尋時直接拿 GitHub 的（§5.1），不用�
   - 程式碼在 `crates/med/src/plugins/`（`mod.rs`、`spec.rs`）；文件先寫在 `docs/lisp.md` 的 Plugins 一節，M9 再搬到 `docs/plugins.md`。
   - 留到之後：A → B → A 的循環現在是 B 失敗、A 載入，D7 要整個循環都不載（M6）；入口檔讀不到或 `module` 表單有錯的插件被 `use` 兩次會有兩筆紀錄；還沒安裝的 `gh:` 插件也佔著名稱。
 - [x] **M4 `med-git` 和 store**：clone、fetch、rev-parse、每個 SHA 一個 worktree；`plugin.install`、lockfile 寫入；`use "gh:..."` 從 store 載入；宣告和 lockfile 不一致時提醒。
-- [ ] **M5 sync / update / rollback / enable / disable / remove / clean / eject**：更新兩步確認、log 和 diff；`state.json`。
+- [x] **M5 sync / update / rollback / enable / disable / remove / clean / eject**：更新兩步確認、log 和 diff；`state.json`。
 - [ ] **M6 依賴**：安裝時收集所有 `use` 再解析、隱含依賴寫進 lockfile；啟動時依 lockfile 深度優先載入、循環偵測；已載入的插件只跑 `:config`；`:med` 版本檢查。
 - [ ] **M7 examples 改成插件**：每個 example 加 `module` 表單；`med:` 縮寫和 `MED_EXAMPLES_DIR`；`examples/init.mlisp` 改用 `use`；`:install_default_config` 改寫；README 和文件更新。
 - [ ] **M8 `plugin.check`**：衝突、缺漏、不一致、錯誤、載入耗時。
