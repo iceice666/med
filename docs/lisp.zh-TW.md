@@ -378,6 +378,7 @@ GitHub 上的插件寫成 `gh:owner/repo`，`:ref` 指定 tag、分支或 commit
 - `:plugin.disable harpoon` 在這台電腦上停止載入一個插件，`:plugin.enable harpoon` 重新載入；init 檔不變。本機目錄的插件也適用。
 - `:plugin.remove harpoon` 把插件從 `plugins.lock` 拿掉並刪除它的檔案。init 檔裡的 `use` 留著，要自己刪。
 - `:plugin.clean` 把 init 檔上次執行時沒有 `use` 的插件從 `plugins.lock` 拿掉，並刪除沒有任何插件在用的 commit 的檔案（包括 `:plugin.rollback` 會換回去的那些）。如果 init 檔中途停了，或有插件沒載入，lockfile 保持不變：它們可能用到更多。
+- `:plugin.check` 在一個分頁裡一次列出啟動時只會說最後一則的事：init 檔是否中途停止、沒載入的插件和原因（錯誤、需要更新的 med、它需要的插件）、`:config` 失敗的、沒安裝的、`use` 和 `plugins.lock` 不一致的。另外列出、但不算成問題的：停用的插件和在哪裡停用、一個插件蓋掉另一個插件的鍵、指令、panel 或選項、插件建立但沒有以 module 名稱命名的指令和 panel（`harpoon` 的應該是 `harpoon.mark` 和 `harpoon`）、每個插件的載入耗時，以及 init 檔執行時說過的所有訊息。
 - `:plugin.eject harpoon` 把已安裝的插件複製到設定目錄的 `plugins/harpoon/`，在那裡修改；之後要把它的 `use` 改成那個目錄。
 - 插件的 `module` 表單可以寫它還需要什麼、需要哪個版本的 med：
 

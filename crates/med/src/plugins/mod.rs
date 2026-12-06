@@ -2,6 +2,7 @@
 //! file. Its entry file is run as `load` runs one, after what its
 //! `module` form says of it is read without running anything.
 
+mod check;
 mod commands;
 mod lock;
 mod spec;
@@ -32,6 +33,8 @@ pub(crate) struct Plugin {
     pub(crate) installed: bool,
     /// Not `:disabled`.
     pub(crate) enabled: bool,
+    /// Its `use` says `:disabled`.
+    pub(crate) disabled_by_use: bool,
     /// Its entry file ran to the end.
     pub(crate) loaded: bool,
     /// What went wrong in it.
@@ -110,6 +113,7 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
         sha: None,
         installed: false,
         enabled: !spec.disabled,
+        disabled_by_use: spec.disabled,
         loaded: false,
         error: None,
         load_ms: None,

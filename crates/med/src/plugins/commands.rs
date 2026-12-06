@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) const TAB: &str = "plugins";
 
 pub(crate) fn register(commands: &mut Commands) {
-    let commands_here: [(&str, &str, WorkspaceCommand); 9] = [
+    let commands_here: [(&str, &str, WorkspaceCommand); 10] = [
         (
             "plugin.install",
             "Install the plugins use names that are not installed (or the one named): first list the commits they would be at, then :plugin.install! installs those",
@@ -59,6 +59,11 @@ pub(crate) fn register(commands: &mut Commands) {
             "plugin.clean",
             "Take what no use names out of the lockfile, and delete the files of commits no plugin is at",
             clean,
+        ),
+        (
+            "plugin.check",
+            "List what is wrong with the plugins the init file used: not loaded, not installed, not as the lockfile says, over another's keys or commands; and how long each took to load",
+            check,
         ),
         (
             "plugin.eject",
@@ -1117,6 +1122,20 @@ fn clean_up(cx: &mut App) -> Result<String, String> {
         return Ok("Nothing to clean".to_string());
     }
     Ok(said.join("; "))
+}
+
+/// The scratch tab `plugin.check` lists what it found in.
+const CHECK_TAB: &str = "plugin check";
+
+fn check(ws: &mut Workspace, _: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
+    let report = super::check::report(cx);
+    ws.open_scratch(CHECK_TAB, Some(&report.text), None, window, cx);
+    let message = match report.problems {
+        0 => "No problem found with the plugins".to_string(),
+        1 => "1 thing to look at: listed".to_string(),
+        n => format!("{n} things to look at: listed"),
+    };
+    ws.set_message(message, cx);
 }
 
 fn eject(ws: &mut Workspace, args: &Args, _: &mut Window, cx: &mut Context<Workspace>) {

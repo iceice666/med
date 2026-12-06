@@ -645,6 +645,16 @@ directory in the repository:
   plugin is at (those `:plugin.rollback` would go back to too). If the
   init file stopped part way, or a plugin was not loaded, the lockfile
   is kept as it is: they may use more than was seen.
+- `:plugin.check` lists in a tab, all at once, what startup says only
+  the last of: whether the init file stopped part way, the plugins not
+  loaded and why (an error, a newer med, what they need), those whose
+  `:config` failed, those not installed, and where `use` and
+  `plugins.lock` do not agree. It also lists, without counting them as
+  problems: the plugins turned off, and where;
+  what one plugin binds, defines or sets over another's; the commands
+  and panels a plugin makes that are not named after its module, as
+  `harpoon.mark` and `harpoon` are for `harpoon`; how long each took to
+  load; and all that was said as the init file ran.
 - `:plugin.eject harpoon` copies a plugin as it is installed to
   `plugins/harpoon/` in the configuration directory, to change it
   there; its `use` is then to be changed to that directory.

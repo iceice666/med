@@ -3910,6 +3910,76 @@ fn med_plugins_are_installed_from_meds_repository(cx: &mut TestAppContext) {
     );
 }
 
+/// `plugin.check` lists, all at once, what startup says only the last
+/// of: what was not loaded or not installed, what one plugin did over
+/// another, names that are not their module's, and load times.
+#[gpui::test]
+fn plugin_check_lists_what_is_wrong(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(use \"plugins/a\")\n\
+             (use \"plugins/b\")\n\
+             (use \"plugins/broken\")\n\
+             (use \"plugins/off\" :disabled true)\n\
+             (use \"gh:someone/med-none\")\n\
+             (bind 'normal \"y\" \"a.go\")\n",
+        ),
+        (
+            "config/plugins/a/init.mlisp",
+            "(module a)\n\
+             (defcommand \"a.go\" \"Go\" (fn () nil))\n\
+             (bind 'normal \"y\" \"a.go\")\n\
+             (bind 'normal \"x\" \"a.go\")\n\
+             (defpanel 'elsewhere :at 'right :width 100 (fn (panel) (text \"a\")))\n",
+        ),
+        (
+            "config/plugins/b/init.mlisp",
+            "(module b)\n(bind 'normal \"x\" \"a.go\")\n",
+        ),
+        (
+            "config/plugins/broken/init.mlisp",
+            "(module broken)\n(car 5)\n",
+        ),
+        ("config/plugins/off/init.mlisp", "(module off)\n"),
+    ]);
+    let (ws, cx) = plugin_window(&project, cx);
+    let said = run_line(&ws, "plugin.check", cx);
+    let listed = text(&ws, cx);
+    assert!(said.ends_with("things to look at: listed"), "{said}");
+    assert!(listed.contains("\nNot loaded\n  "), "{listed}");
+    assert!(
+        listed.contains("broken/init.mlisp:2:1: expected a list"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("\nNot installed\n  gh:someone/med-none: :plugin.install\n"),
+        "{listed}"
+    );
+    // The init file's own binding over a plugin's is not said.
+    assert!(
+        listed.contains("\nOver another plugin\n  b over a: key x in normal\n"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("\nNot named after their module\n  a: panel elsewhere\n"),
+        "{listed}"
+    );
+    assert!(!listed.contains("a: command a.go"), "{listed}");
+    assert!(
+        listed.contains("\nTurned off\n  off: in the init file, with :disabled\n"),
+        "{listed}"
+    );
+    // Said once each, though only the last was shown.
+    assert!(
+        listed.contains("\nSaid when the init file ran\n  ")
+            && listed.contains("gh:someone/med-none is not installed"),
+        "{listed}"
+    );
+    assert!(listed.contains(" ms  a\n"), "{listed}");
+}
+
 /// What a plugin needs stays as it was installed: at the ref the init
 /// file gives it, and only as it was listed; on a computer that has none
 /// of them, `plugin.sync` brings back all from the lockfile at once.
@@ -4551,6 +4621,28 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             .collect()
     });
     assert_eq!(silent, Vec::<String>::new(), "commands with no description");
+
+    // med's own plugins, together, have nothing wrong with them; what
+    // keys binds over vim is only listed.
+    ws.update_in(cx, |ws, window, cx| {
+        ws.run_command(
+            "plugin.check",
+            &crate::commands::Args::default(),
+            window,
+            cx,
+        )
+    });
+    let said = ws.read_with(cx, |ws, _| ws.message.clone().unwrap_or_default());
+    assert_eq!(said, "No problem found with the plugins");
+    assert!(text(&ws, cx).contains("keys over vim: "));
+    ws.update_in(cx, |ws, window, cx| {
+        ws.run_command(
+            "workspace.close_tab",
+            &crate::commands::Args::default(),
+            window,
+            cx,
+        )
+    });
 
     // space e lists the file's directory, as oil.nvim, and the leader
     // keys work from the listing as they do from a file.

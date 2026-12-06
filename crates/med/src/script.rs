@@ -163,6 +163,12 @@ pub struct Script {
     /// What programs said with `message`, and what went wrong with the
     /// init file, until someone shows it.
     messages: Vec<String>,
+    /// What was said while the init file last ran, all of it: only the
+    /// last is shown then, and `plugin.check` lists the rest.
+    pub(crate) init_messages: Vec<String>,
+    /// An init file was run since everything was last reset: one may
+    /// have stopped part way only then.
+    init_ran: bool,
     /// The workspace the running program was started from, if any.
     origin: Option<Origin>,
     /// The running program is describing a panel that is being drawn: it
@@ -262,6 +268,14 @@ pub(crate) fn note_owner(call: &mut Call<'_>, thing: Thing) -> Result<(), Error>
     Ok(())
 }
 
+/// Every thing a program did, with who did it, the first first.
+pub(crate) fn all_owners(cx: &App) -> impl Iterator<Item = (&Thing, &[Source])> {
+    let owners = &cx.global::<Script>().owners;
+    owners
+        .iter()
+        .map(|(thing, sources)| (thing, sources.as_slice()))
+}
+
 /// Who did `thing`, the first first, the one that counts last.
 pub(crate) fn owners<'a>(thing: &Thing, cx: &'a App) -> &'a [Source] {
     cx.global::<Script>()
@@ -336,6 +350,8 @@ pub fn init(cx: &mut App) {
     cx.set_global(Script {
         interp: Some(new_interp()),
         messages: Vec::new(),
+        init_messages: Vec::new(),
+        init_ran: false,
         origin: None,
         drawing: false,
         hooks: HashMap::new(),
@@ -374,6 +390,8 @@ fn reset_all(cx: &mut App) {
     script.owners.clear();
     script.plugins.clear();
     script.init_finished = false;
+    script.init_ran = false;
+    script.init_messages.clear();
     let app_bindings = std::mem::take(&mut script.app_bindings);
     let options_before = script.options_before.take();
 
@@ -834,8 +852,12 @@ pub fn run_init(path: &Path, cx: &mut App) -> bool {
         return false;
     }
     cx.global_mut::<Script>().init_file = Some(path.to_path_buf());
+    let before = cx.global::<Script>().messages.len();
     let finished = load_file(path, cx);
-    cx.global_mut::<Script>().init_finished = finished;
+    let script = cx.global_mut::<Script>();
+    script.init_finished = finished;
+    script.init_ran = true;
+    script.init_messages = script.messages.get(before..).unwrap_or_default().to_vec();
     true
 }
 
@@ -843,6 +865,13 @@ pub fn run_init(path: &Path, cx: &mut App) -> bool {
 /// was given.
 pub(crate) fn init_finished(cx: &App) -> bool {
     cx.global::<Script>().init_finished
+}
+
+/// Whether an init file ran, since everything was last reset, and
+/// stopped part way.
+pub(crate) fn init_stopped(cx: &App) -> bool {
+    let script = cx.global::<Script>();
+    script.init_ran && !script.init_finished
 }
 
 /// Run `init.mlisp` from the configuration directory, and say which file
