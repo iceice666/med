@@ -45,14 +45,16 @@ cargo test --workspace
 
 ## 入門
 
-沒有初始化檔時，除了 `:` 以外沒有任何按鍵有綁定。執行 `:install_default_config` 會從 GitHub 下載 [`examples/`](examples)（取執行中版本的 tag；`:install_default_config main` 取最新的）到設定目錄並載入（加 `!` 會覆寫已存在的檔案）。這需要網路與 `curl`。或者從原始碼目錄載入範例：
+沒有初始化檔時，除了 `:` 以外沒有任何按鍵有綁定。執行 `:install_default_config` 會寫一個 init 檔，用 [`examples/`](examples) 裡的程式，每個都是一個插件（加 `!` 會覆寫已存在的檔案）；`:plugin.install` 列出它們，`:plugin.install!` 從 GitHub 安裝，取執行中版本的 tag（`:install_default_config main` 取最新的）。這需要網路、`curl` 與 `git`。或者自己寫：
 
 ```lisp
 ; ~/.config/med/init.mlisp
-(load "/path/to/med/examples/init.mlisp")   ; 全部載入，或挑選檔案：
-(load "/path/to/med/examples/vim.mlisp")
-(load "/path/to/med/examples/keys.mlisp")
+(use "med:init")   ; 全部載入，或挑選：
+(use "med:vim")
+(use "med:keys")
 ```
+
+設定 `MED_EXAMPLES_DIR=/path/to/med/examples` 時，`med:` 插件直接取自原始碼目錄，不安裝。
 
 | 檔案 | 加入的功能 |
 | --- | --- |

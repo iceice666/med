@@ -138,7 +138,19 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
             }
             dir
         }
-        Kind::GitHub { .. } => match installed(&spec, cx) {
+        // med's examples from a checkout of med's source, as they are.
+        Kind::Med(_) if let Some(examples) = examples_dir(cx) => {
+            if !examples.join(spec::entry_name(&spec.kind, None)).is_file() {
+                let message = format!(
+                    "{}: there is no such example in {}",
+                    spec.written,
+                    shown(&examples)
+                );
+                return Ok(failed(cx, plugin, message));
+            }
+            examples
+        }
+        Kind::GitHub { .. } | Kind::Med(_) => match installed(&spec, cx) {
             Ok((dir, sha)) => {
                 plugin.sha = Some(sha);
                 dir
@@ -150,14 +162,9 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
                 return Ok(Value::Nil);
             }
         },
-        Kind::Med(_) => {
-            script::tell(cx, format!("{} is not installed", spec.written));
-            cx.global_mut::<Script>().plugins.push(plugin);
-            return Ok(Value::Nil);
-        }
     };
     plugin.installed = true;
-    let entry = dir.join(spec.entry.as_deref().unwrap_or("init.mlisp"));
+    let entry = dir.join(spec::entry_name(&spec.kind, spec.entry.as_deref()));
     let source = match std::fs::read_to_string(&entry) {
         Ok(source) => source,
         Err(error) => return Ok(failed(cx, plugin, format!("{}: {error}", shown(&entry)))),
@@ -255,7 +262,7 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
     // What it needs, first, as `use` would load each: depth first.
     let requires = header.as_ref().map(|header| header.requires.clone());
     for needed in requires.unwrap_or_default() {
-        if let Err(why) = require(call, &needed) {
+        if let Err(why) = require(call, &needed, &spec) {
             let cx = app(call)?;
             let Some(plugin) = find(cx, &canonical) else {
                 return Ok(Value::Nil);
@@ -295,7 +302,7 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
 
 /// Load the plugin `needed` names for one that `:requires` it, as `use`
 /// would, unless it is loaded already. If it cannot be, why not.
-fn require(call: &mut Call<'_>, needed: &str) -> Result<(), String> {
+fn require(call: &mut Call<'_>, needed: &str, by: &Spec) -> Result<(), String> {
     // Used already from there, or as a copy of its own: one by the same
     // name, as one from a directory on this computer is while it is
     // worked on.
@@ -316,10 +323,8 @@ fn require(call: &mut Call<'_>, needed: &str) -> Result<(), String> {
     };
     let cx = app(call).map_err(|error| error.to_string())?;
     if used(cx).is_none() {
-        // At the ref it was installed for, as the lockfile says: what
-        // `use` would check it against.
         let mut args = vec![Value::from(needed)];
-        if let Some(git_ref) = locked_ref(needed, cx) {
+        if let Some(git_ref) = required_ref(needed, by, cx) {
             args.extend([Value::keyword("ref"), Value::from(git_ref.as_str())]);
         }
         use_plugin(call, &args).map_err(|error| error.message)?;
@@ -343,14 +348,23 @@ fn require(call: &mut Call<'_>, needed: &str) -> Result<(), String> {
     })
 }
 
-/// The ref the lockfile says the plugin from repository `source` was
-/// installed for, if it was from a repository and for one.
-fn locked_ref(source: &str, cx: &gpui::App) -> Option<String> {
-    if !matches!(spec::kind(source), Ok(Kind::GitHub { .. })) {
-        return None;
+/// The ref the plugin `source` names is used at for `by`, which needs
+/// it. One of med's examples another needs is at that one's ref, so that
+/// they are of one version, and go to the next together. One from GitHub
+/// is at the ref the lockfile says it was installed for: what `use`
+/// would check it against.
+fn required_ref(source: &str, by: &Spec, cx: &gpui::App) -> Option<String> {
+    match spec::kind(source) {
+        Ok(Kind::Med(_)) => match by.kind {
+            Kind::Med(_) => by.git_ref.clone(),
+            _ => None,
+        },
+        Ok(Kind::GitHub { .. }) => {
+            let lock = lock::read(&commands::lock_path(cx).ok()?).ok()?;
+            lock.get(source, None)?.git_ref.clone()
+        }
+        _ => None,
     }
-    let lock = lock::read(&commands::lock_path(cx).ok()?).ok()?;
-    lock.get(source, None)?.git_ref.clone()
 }
 
 /// What to say when `use` asks for another ref than `installed`.
@@ -437,8 +451,8 @@ fn installed(
     };
     let sha = entry.sha.clone();
     let repo_dir = store::repo_dir(&store, &spec.kind).ok_or_else(not_installed)?;
-    let at = store::worktree(&repo_dir, &sha);
-    if !store::checked_out(&repo_dir, &sha, spec.path.as_deref(), spec.entry.as_deref()) {
+    let (path, entry_file) = (spec.path.as_deref(), spec.entry.as_deref());
+    if !store::checked_out(&repo_dir, &sha, &spec.kind, path, entry_file) {
         let message = format!(
             "{} is installed at {}, but not on this computer: :plugin.sync",
             spec.written,
@@ -449,11 +463,14 @@ fn installed(
     if entry.git_ref != spec.git_ref {
         script::tell(cx, other_ref(spec, &entry.git_ref, Some(&sha)));
     }
-    let dir = match &spec.path {
-        Some(path) => at.join(path),
-        None => at,
-    };
-    Ok((dir, sha))
+    Ok((store::plugin_dir(&repo_dir, &sha, &spec.kind, path), sha))
+}
+
+/// Where `med:` plugins are taken from as they are, not installed: a
+/// checkout of med's source's `examples/`, as `MED_EXAMPLES_DIR` or the
+/// `med-examples-dir` option gives it.
+pub(crate) fn examples_dir(cx: &gpui::App) -> Option<PathBuf> {
+    cx.global::<crate::Settings>().examples_dir.clone()
 }
 
 fn shown(path: &Path) -> String {

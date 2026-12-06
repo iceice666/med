@@ -9,23 +9,24 @@ but `:`, which opens the command line for as long as nothing at all is
 bound in normal mode. A popup over the editor says so, and what to type;
 it steps aside while the command line is open, escape or a click beside
 it puts it away, and it goes once keys are bound. There,
-`:install_default_config` downloads every file of [`examples/`](../examples)
-from GitHub, at the tag of the version that is running (`v0.2.5` for
-0.2.5), writes them to the configuration directory and runs its
-`init.mlisp`. It needs the network and `curl`, and writes nothing unless
-every file came. It leaves files that are there already alone and says
+`:install_default_config` writes an `init.mlisp` to the configuration
+directory that uses the programs of [`examples/`](../examples), each a
+`med:` plugin, and the theme of `examples/themes/`; it runs it, and lists
+the plugins for `:plugin.install!` to install them from GitHub, at the tag
+of the version that is running (`v0.2.5` for 0.2.5). It needs the network,
+`curl` and `git`. It leaves files that are there already alone and says
 which, and `:install_default_config!` overwrites them. Given a ref, it
-takes the examples of that ref instead: `:install_default_config main`
-for the latest.
+uses the examples of that ref instead: `:install_default_config main` for
+the latest.
 
 The keys below are the ones of [`examples/vim.mlisp`](../examples/vim.mlisp)
 (vim's) and [`examples/keys.mlisp`](../examples/keys.mlisp) (the rest), which
-an init file loads, in that order:
+an init file uses, in that order:
 
 ```lisp
 ; ~/.config/med/init.mlisp
-(load "/path/to/med/examples/vim.mlisp")
-(load "/path/to/med/examples/keys.mlisp")
+(use "med:vim")
+(use "med:keys")
 ```
 
 Editing is vim: modes (`v`, `V` and the block of `ctrl-v`, with `I`, `A`
@@ -255,8 +256,8 @@ named command, and keys are bound to names in tables:
   (`gd`, the `space` leader keys), the keys of flash and the `⌘`
   shortcuts.
 - `med/src/defaults.rs`: the names ex commands go by (`:w` is
-  `workspace.save`), the one table that is built in, and the names of the
-  files of `examples/` that `:install_default_config` downloads.
+  `workspace.save`), the one table that is built in, and the examples
+  the init file `:install_default_config` writes uses.
 
 Keys are written in vim notation (`<C-w>`, `<Space>f`, `<CR>`). Any command
 can also be run by its full name, as in `:workspace.find_file`.
@@ -295,7 +296,7 @@ run at startup, or from the command line with `:eval`:
                                               ; semantic-tokens, indent-guides,
                                               ; sticky-scroll,
                                               ; git-gutter, undo-file, theme,
-                                              ; project-env
+                                              ; project-env, med-examples-dir
 ```
 
 The font of the editor and of the terminal:

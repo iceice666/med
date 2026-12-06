@@ -523,9 +523,20 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| match installed {
                 Ok(()) => {
                     script::run_init(&dir.join("init.mlisp"), cx);
-                    let message = script::take_message(cx).unwrap_or_else(|| {
-                        format!("Wrote the example configuration to {}", dir.display())
-                    });
+                    let wrote = format!("Wrote the example configuration to {}", dir.display());
+                    let missing = cx
+                        .global::<script::Script>()
+                        .plugins
+                        .iter()
+                        .any(|plugin| !plugin.installed);
+                    if missing {
+                        // Its plugins are not here yet: what would be
+                        // installed is listed, for `!` to install.
+                        script::take_message(cx);
+                        this.run_command("plugin.install", &Args::default(), window, cx);
+                        return;
+                    }
+                    let message = script::take_message(cx).unwrap_or(wrote);
                     this.set_message(message, cx);
                     // The panels it defined have a project to show.
                     script::run_hook("opened", Vec::new(), window, cx);
@@ -2577,7 +2588,7 @@ impl Workspace {
                             .font(crate::mono_font(cx))
                             .child(":install_default_config"),
                     )
-                    .child("It downloads the example configuration from GitHub, vim's keys and the rest, writes it there, and runs it."),
+                    .child("It writes an init file that uses med's examples, vim's keys and the rest, and runs it; :plugin.install! then installs them from GitHub."),
             )
             .child(
                 div()
@@ -3362,7 +3373,7 @@ pub(crate) fn register(commands: &mut Commands) {
     );
     commands.register(
         "workspace.install_default_config",
-        "Download the example configuration from GitHub, at this version's tag or the ref given, write it where the init file is looked for, and run it (! to overwrite)",
+        "Write an init file that uses med's examples, at this version's tag or the ref given, where the init file is looked for, run it, and list the plugins for :plugin.install! to install (! to overwrite)",
         W(|ws, args, window, cx| match crate::config_dir() {
             Some(dir) => {
                 let git_ref = Some(args.arg.trim())

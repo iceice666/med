@@ -1,28 +1,35 @@
-; An init file that has most of what is in this directory: the vim keys
-; and the editor's, directories as buffers to edit (as oil.nvim), the
-; picker, structural search and replace, the git screen, the keys that can come next, the signs on the
-; lines that say TODO, and the status and title bars. Put a line like this
-; in your own `init.mlisp`, with the path of your checkout:
+; Most of what is in this directory, as one plugin: the vim keys and the
+; editor's, directories as buffers to edit (as oil.nvim), the picker,
+; structural search and replace, the git screen, the keys that can come
+; next, the signs on the lines that say TODO, and the status and title
+; bars. Each is a plugin of its own, at the version of med that runs it:
+; have them all with this line in your own `init.mlisp`,
 ;
-;   (load "/path/to/med/examples/init.mlisp")
+;   (use "med:init")
 ;
-; or copy the files beside your `init.mlisp`, take what you want of them,
-; and change it: they are programs like any other you would write there.
-; The file tree in a sidebar (tree.mlisp), Emacs's dired (dired.mlisp) and
-; the feed reader (rss.mlisp) are here too, but not loaded: a (load ...)
-; of one after this line has it.
+; or a (use "med:vim") of each that you want, as the init file
+; `:install_default_config` writes does. This one needs all of them:
+; with one turned off, or taken out, it is not loaded. To change one,
+; `:plugin.eject picker` copies it beside your init file. The file tree
+; in a sidebar (med:tree), Emacs's dired (med:dired) and the feed reader
+; (med:rss) are here too, but not used: a (use ...) of one has it.
 
-(load "vim.mlisp")
-(load "keys.mlisp")
-(load "oil.mlisp")
-(load "picker.mlisp")
-(load "structural.mlisp")
-(load "git.mlisp")
-(load "which-key.mlisp")
-(load "todo.mlisp")
-(load "statusline.mlisp")
-(load "titlebar.mlisp")
+(module init
+  :description "Most of med's examples at once"
+  ; Each loaded before what follows, in this order: from GitHub, all of
+  ; them are listed and installed at once with this one.
+  :requires ("med:vim"
+             "med:keys"
+             "med:oil"
+             "med:picker"
+             "med:structural"
+             "med:git"
+             "med:todo"
+             "med:statusline"
+             "med:titlebar"
+             "med:which-key"))
 
 ; g ? in a listing shows all of its keys at once. Last, so that every key
 ; bound to them above is there.
+(import which-key :only (which-key-help-key))
 (which-key-help-key 'oil "g?")

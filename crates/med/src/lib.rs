@@ -129,6 +129,9 @@ pub struct Settings {
     /// Where plugins from repositories are kept: `plugins/store.rs`.
     /// `None` to keep none.
     pub plugins_dir: Option<PathBuf>,
+    /// Where `med:` plugins are taken from as they are, not installed:
+    /// `$MED_EXAMPLES_DIR`, or the `med-examples-dir` option.
+    pub examples_dir: Option<PathBuf>,
 }
 
 impl Settings {
@@ -346,6 +349,7 @@ pub fn init(cx: &mut App) {
         undo_dir: None,
         github_dir: None,
         plugins_dir: None,
+        examples_dir: None,
     });
     init_globals(cx);
     // With no window to ask about unsaved work, quitting just quits.
@@ -375,6 +379,15 @@ pub fn run() {
             settings.projects_file = state_dir().map(|dir| dir.join("projects"));
             settings.github_dir = state_dir().map(|dir| dir.join("github"));
             settings.plugins_dir = state_dir().map(|dir| dir.join("plugins"));
+            settings.examples_dir = std::env::var("MED_EXAMPLES_DIR")
+                .ok()
+                .filter(|dir| !dir.is_empty())
+                .map(
+                    |dir| match (dir.strip_prefix("~/"), std::env::var_os("HOME")) {
+                        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+                        _ => std::path::absolute(&dir).unwrap_or_else(|_| PathBuf::from(&dir)),
+                    },
+                );
             // The theme files, for the init file to name, and then watched:
             // a theme changed there is changed here. A directory that is not
             // there is not made.

@@ -1,7 +1,7 @@
 ; The status bar, as a layout of its own: the same bar the window draws
 ; when no program gives it one, to change as you like.
 ;
-;   (load "statusline.mlisp")
+;   (use "med:statusline")
 ;
 ; A panel at 'status is drawn in place of the window's status bar, and
 ; its `panel` says what that bar would show: `:mode`, `:path`, `:line`,
@@ -12,6 +12,10 @@
 ; Draw `:cmdline` somewhere: it is the command line being typed, and
 ; without it `:` is typed blind. `statusline-cmdline` draws it the way
 ; the window does, with its cursor.
+
+(module statusline
+  :description "A status bar"
+  :export (statusline-height))
 
 (def statusline-height 26)
 

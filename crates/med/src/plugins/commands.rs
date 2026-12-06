@@ -160,10 +160,7 @@ fn job_for(plugin: &Plugin, store: &Path, github: &str) -> Option<Job> {
         repo_dir: store::repo_dir(store, &plugin.kind)?,
         git_ref: plugin.git_ref.clone(),
         path: plugin.path.clone(),
-        entry: plugin
-            .entry_file
-            .clone()
-            .unwrap_or_else(|| "init.mlisp".to_string()),
+        entry: spec::entry_name(&plugin.kind, plugin.entry_file.as_deref()),
         sha: None,
         from: None,
         needed_by: None,
@@ -182,9 +179,13 @@ fn declared<'a>(name: &str, cx: &'a App) -> (Vec<&'a Plugin>, bool) {
             continue;
         }
         named = true;
-        if matches!(plugin.kind, Kind::GitHub { .. })
-            && seen.insert((plugin.source.clone(), plugin.path.clone()))
-        {
+        let fetched = match plugin.kind {
+            Kind::GitHub { .. } => true,
+            // Not while they are taken from a checkout of med's source.
+            Kind::Med(_) => crate::plugins::examples_dir(cx).is_none(),
+            Kind::Local(_) => false,
+        };
+        if fetched && seen.insert((plugin.source.clone(), plugin.path.clone())) {
             found.push(plugin);
         }
     }
@@ -292,7 +293,8 @@ fn wanted(name: &str, sync: bool, cx: &App) -> Result<(Vec<Wanted>, Vec<String>)
         let new = match lock.get(&plugin.source, plugin.path.as_deref()) {
             Some(entry) if entry.git_ref == plugin.git_ref => {
                 let entry_file = plugin.entry_file.as_deref();
-                if store::checked_out(&job.repo_dir, &entry.sha, job.path.as_deref(), entry_file) {
+                let (kind, path) = (&job.kind, job.path.as_deref());
+                if store::checked_out(&job.repo_dir, &entry.sha, kind, path, entry_file) {
                     continue;
                 }
                 // Installed elsewhere, as the lockfile says: only the
@@ -322,6 +324,7 @@ fn wanted(name: &str, sync: bool, cx: &App) -> Result<(Vec<Wanted>, Vec<String>)
             .iter()
             .map(|plugin| (plugin.source.clone(), plugin.path.clone()))
             .collect();
+        let local_examples = crate::plugins::examples_dir(cx).is_some();
         for entry in lock.plugins.iter().filter(|entry| entry.implicit) {
             if used.contains(&(entry.source.clone(), entry.path.clone())) {
                 continue;
@@ -329,7 +332,12 @@ fn wanted(name: &str, sync: bool, cx: &App) -> Result<(Vec<Wanted>, Vec<String>)
             let Some(mut job) = store::required(&entry.source, "", &store, &github) else {
                 continue;
             };
-            if store::checked_out(&job.repo_dir, &entry.sha, entry.path.as_deref(), None) {
+            // Taken from a checkout of med's source, not installed.
+            if local_examples && matches!(job.kind, Kind::Med(_)) {
+                continue;
+            }
+            let (kind, path) = (&job.kind, entry.path.as_deref());
+            if store::checked_out(&job.repo_dir, &entry.sha, kind, path, None) {
                 continue;
             }
             job.needed_by = None;
@@ -467,16 +475,15 @@ fn rollback_jobs(name: &str, cx: &App) -> Result<(Vec<Job>, Vec<String>), String
             .plugins
             .iter()
             .find(|plugin| plugin.source == entry.source && plugin.path == entry.path);
+        let entry_file = declared.and_then(|plugin| plugin.entry_file.as_deref());
         jobs.push(Job {
             source: entry.source.clone(),
             url,
             repo_dir,
+            entry: spec::entry_name(&kind, entry_file),
             kind,
             git_ref: previous.git_ref,
             path: entry.path.clone(),
-            entry: declared
-                .and_then(|plugin| plugin.entry_file.clone())
-                .unwrap_or_else(|| "init.mlisp".to_string()),
             sha: Some(previous.sha),
             from: None,
             needed_by: None,
@@ -559,23 +566,34 @@ fn fetch(
         Ok(known) => known,
         Err(error) => return ws.set_message(error, cx),
     };
+    let local_examples = crate::plugins::examples_dir(cx).is_some();
     let fetched = cx.background_spawn(async move {
         let mut queue: std::collections::VecDeque<Job> = jobs.into();
         let mut fetched = Vec::new();
         let mut missing = Vec::new();
+        // Each repository is fetched from once: med's examples share one.
+        let mut up_to_date = HashSet::new();
         while let Some(job) = queue.pop_front() {
-            let result = job.fetch(check_out);
+            let result = job.fetch(check_out, &mut up_to_date);
             if let Ok(done) = &result {
                 for needed in store::requires(&done.entry_text) {
-                    let Some(job) = store::required(&needed, &done.job.source, &store, &github)
+                    let Some(mut job) = store::required(&needed, &done.job.source, &store, &github)
                     else {
                         continue;
                     };
-                    // A copy of it in a directory is used already.
-                    if names.contains(&spec::plain_name(&job.kind, None))
+                    // A copy of it in a directory is used already, or
+                    // med's examples are taken from a checkout of its
+                    // source.
+                    let local = local_examples && matches!(job.kind, Kind::Med(_));
+                    if local
+                        || names.contains(&spec::plain_name(&job.kind, None))
                         || !sources.insert(needed.clone())
                     {
                         continue;
+                    }
+                    // One of med's examples another needs is at its ref.
+                    if matches!((&job.kind, &done.job.kind), (Kind::Med(_), Kind::Med(_))) {
+                        job.git_ref.clone_from(&done.job.git_ref);
                     }
                     if follow {
                         queue.push_back(job);
@@ -1123,10 +1141,7 @@ fn eject_plugin(name: &str, cx: &mut App) -> Result<String, String> {
     let (Some(sha), Some(repo_dir)) = (&plugin.sha, store::repo_dir(&store, &plugin.kind)) else {
         return Err(format!("{name} is on this computer already"));
     };
-    let mut from = store::worktree(&repo_dir, sha);
-    if let Some(path) = &plugin.path {
-        from = from.join(path);
-    }
+    let from = store::plugin_dir(&repo_dir, sha, &plugin.kind, plugin.path.as_deref());
     let config = crate::script::config_dir(cx)
         .ok_or("There is no configuration directory: set MED_CONFIG_DIR")?;
     let to = config.join("plugins").join(name);
@@ -1136,9 +1151,22 @@ fn eject_plugin(name: &str, cx: &mut App) -> Result<String, String> {
             crate::workspace::tilde(&to.display().to_string())
         ));
     }
-    store::copy_dir(&from, &to).map_err(|error| format!("{}: {error}", to.display()))?;
+    let copied = match &plugin.kind {
+        // One file of med's examples, which are all in one directory: it
+        // alone, as the directory's entry file.
+        Kind::Med(_) => std::fs::create_dir_all(&to).and_then(|()| {
+            let entry = spec::entry_name(&plugin.kind, None);
+            let copied = std::fs::copy(from.join(entry), to.join("init.mlisp"));
+            if copied.is_err() {
+                let _ = std::fs::remove_dir_all(&to);
+            }
+            copied.map(|_| ())
+        }),
+        _ => store::copy_dir(&from, &to),
+    };
+    copied.map_err(|error| format!("{}: {error}", to.display()))?;
     let mut new_use = format!("(use \"plugins/{name}\"");
-    if let Some(entry) = &plugin.entry_file {
+    if let (Some(entry), false) = (&plugin.entry_file, matches!(plugin.kind, Kind::Med(_))) {
         new_use.push_str(&format!(" :entry \"{entry}\""));
     }
     new_use.push(')');

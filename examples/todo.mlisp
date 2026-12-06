@@ -1,11 +1,15 @@
 ; Todo: a sign beside every line that says TODO, FIXME or NOTE, and keys
 ; to go from one to the next.
 ;
-;   (load "todo.mlisp")
+;   (use "med:todo")
 ;
 ; `]T` and `[T` go to the next and the previous one, around the ends of
 ; the file. It is a small program, and shows what one can do with the
 ; file being edited: read it, mark it, and be told when it changes.
+
+(module todo
+  :description "Signs on the lines that say TODO, FIXME or NOTE"
+  :export (todo-words todo-delay))
 
 ; What to look for, the sign a line that has it gets, and the color of
 ; the sign. The first that a line has is the one that counts.

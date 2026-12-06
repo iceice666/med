@@ -36,7 +36,8 @@
 //!                                      ; color-column, wrap, undo-file,
 //!                                      ; inlay-hints, semantic-tokens,
 //!                                      ; indent-guides, sticky-scroll,
-//!                                      ; git-gutter, theme, project-env
+//!                                      ; git-gutter, theme, project-env,
+//!                                      ; med-examples-dir
 //! (message "ready")                    ; shown in the status bar
 //! (theme-color 'red)                   ; "#f38ba8", of the theme in use
 //! (set-theme-color 'accent "#cba6f7")  ; over every theme; nil for its own
@@ -1690,10 +1691,19 @@ fn define_functions(interp: &mut Interp) {
                 let on = flag(value)?;
                 cx.global_mut::<VimGlobal>().0.auto_pairs = on;
             }
+            // A checkout of med's `examples/`, for `med:` plugins to be
+            // taken from as they are; nil to install them.
+            "med-examples-dir" => {
+                let dir = match value {
+                    Value::Nil => None,
+                    dir => Some(local_path(dir.as_str()?, cx)?),
+                };
+                cx.global_mut::<Settings>().examples_dir = dir;
+            }
             other => {
                 return Err(failed(format!(
                     "{other} is not an option \
-                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env)"
+                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
                 )));
             }
         }

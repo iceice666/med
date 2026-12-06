@@ -4,9 +4,9 @@
 //! is `examples/vim.mlisp`, and the keys that reach beyond the buffer, the
 //! ones of flash and the app shortcuts are `examples/keys.mlisp`. A panel's
 //! keys, and the keys that bring it up, are bound by the program that
-//! defines the panel. Those files are not in the binary: their names are,
-//! for `:install_default_config` to download them from GitHub, at the tag
-//! of this version, and write them where an init file is looked for.
+//! defines the panel. Those files are not in the binary: each is a `med:`
+//! plugin, installed from GitHub at the tag of this version, and
+//! `:install_default_config` writes an init file that uses them.
 
 use crate::VimGlobal;
 use crate::commands::Commands;
@@ -72,27 +72,58 @@ pub const EX_ARGS: &[(&str, ExArg)] = &[
     ("workspace.help", ExArg::Command),
 ];
 
-/// The configuration `:install_default_config` writes: every file of
-/// `examples/`, by its name there, `init.mlisp` loading the others, and
-/// the theme files of `examples/themes/`. Only the names are in the
-/// binary; the files are downloaded from [`REPOSITORY`].
-pub const DEFAULT_CONFIG: &[&str] = &[
-    "init.mlisp",
-    "vim.mlisp",
-    "keys.mlisp",
-    "oil.mlisp",
-    "tree.mlisp",
-    "picker.mlisp",
-    "structural.mlisp",
-    "git.mlisp",
-    "which-key.mlisp",
-    "todo.mlisp",
-    "dired.mlisp",
-    "statusline.mlisp",
-    "titlebar.mlisp",
-    "rss.mlisp",
-    "themes/catppuccin.json",
+/// The configuration `:install_default_config` writes: an init file
+/// that uses [`EXAMPLE_PLUGINS`], and the theme files of
+/// `examples/themes/`, downloaded from [`REPOSITORY`].
+pub const DEFAULT_CONFIG: &[&str] = &[INIT, "themes/catppuccin.json"];
+
+/// The init file of [`DEFAULT_CONFIG`]: written, not downloaded.
+const INIT: &str = "init.mlisp";
+
+/// The examples the init file `:install_default_config` writes uses, as
+/// `examples/init.mlisp` does, each a `med:` plugin.
+pub const EXAMPLE_PLUGINS: &[&str] = &[
+    "vim",
+    "keys",
+    "oil",
+    "picker",
+    "structural",
+    "git",
+    "todo",
+    "statusline",
+    "titlebar",
+    "which-key",
 ];
+
+/// The init file `:install_default_config` writes: [`EXAMPLE_PLUGINS`],
+/// at `git_ref` if it is not this version's tag. Nothing in it fails
+/// while one is not installed, or is taken out.
+pub fn default_init(git_ref: &str) -> String {
+    let at = if git_ref == release_ref() {
+        String::new()
+    } else {
+        format!(" :ref {git_ref:?}")
+    };
+    let mut text = String::from(
+        "; med's examples, each a plugin at the version of med that runs it:\n\
+         ; :plugin.install lists them, and :plugin.install! installs them.\n\
+         ; Take out what you do not want; :plugin.eject picker copies one\n\
+         ; here, to change. med:tree, med:dired and med:rss are there too.\n\n",
+    );
+    for name in EXAMPLE_PLUGINS {
+        if *name == "which-key" {
+            // Last, so that every key bound above is there: g ? in a
+            // listing shows all of its keys at once.
+            text.push_str(&format!(
+                "(use \"med:which-key\"{at}\n     \
+                 :config (fn () (which-key/which-key-help-key 'oil \"g?\")))\n"
+            ));
+        } else {
+            text.push_str(&format!("(use \"med:{name}\"{at})\n"));
+        }
+    }
+    text
+}
 
 /// The GitHub repository [`DEFAULT_CONFIG`] is downloaded from, the files
 /// in its `examples/`.
@@ -145,33 +176,43 @@ pub fn check_existing(dir: &Path, overwrite: bool) -> Result<(), InstallError> {
     }
 }
 
-/// The text of every file of [`DEFAULT_CONFIG`], in its order. They are
-/// downloaded all at once, with `curl`, and it is all of them or an error.
-/// This waits on the network: keep it off the main thread.
+/// The text of every file of [`DEFAULT_CONFIG`], in its order. Those not
+/// written here are downloaded all at once, with `curl`, and it is all of
+/// them or an error. This waits on the network: keep it off the main
+/// thread.
 pub fn fetch(source: &Source) -> Result<Vec<(&'static str, String)>, InstallError> {
-    match source {
-        Source::GitHub(git_ref) => download(git_ref),
+    let (git_ref, downloaded) = match source {
+        Source::GitHub(git_ref) => (git_ref.clone(), download(git_ref)?),
         #[cfg(test)]
-        Source::Dir(from) => DEFAULT_CONFIG
-            .iter()
-            .map(|name| {
-                let path = from.join(name);
-                std::fs::read_to_string(&path)
-                    .map(|text| (*name, text))
-                    .map_err(|error| InstallError::Io(path, error))
-            })
-            .collect(),
-    }
+        Source::Dir(from) => (
+            release_ref(),
+            downloaded()
+                .map(|name| {
+                    let path = from.join(name);
+                    std::fs::read_to_string(&path)
+                        .map(|text| (name, text))
+                        .map_err(|error| InstallError::Io(path, error))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+    };
+    let mut files = vec![(INIT, default_init(&git_ref))];
+    files.extend(downloaded);
+    Ok(files)
+}
+
+/// The files of [`DEFAULT_CONFIG`] that are downloaded.
+fn downloaded() -> impl Iterator<Item = &'static str> {
+    DEFAULT_CONFIG.iter().copied().filter(|name| *name != INIT)
 }
 
 /// Every file of [`DEFAULT_CONFIG`] from [`REPOSITORY`] at `git_ref`, one
 /// `curl` each, at the same time, by way of a directory of their own.
 fn download(git_ref: &str) -> Result<Vec<(&'static str, String)>, InstallError> {
-    let files = DEFAULT_CONFIG
-        .iter()
+    let files = downloaded()
         .map(|name| {
             GitHubFile::parse(&format!("{REPOSITORY}/examples/{name}@{git_ref}"))
-                .map(|file| (*name, file))
+                .map(|file| (name, file))
                 .map_err(InstallError::Download)
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -321,25 +362,28 @@ mod tests {
         });
     }
 
-    /// Every file of `examples/` is installed, and runs from where it is
-    /// written without an error.
+    /// The init file written uses the examples, as `examples/init.mlisp`
+    /// does, and runs from where it is written without an error; the
+    /// theme files of `examples/` are written beside it.
     #[gpui::test]
     fn installs_the_examples(cx: &mut gpui::TestAppContext) {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-        let files = |dir: &str, ext: &str| -> Vec<String> {
-            std::fs::read_dir(examples.join(dir))
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                .filter(|name| name.ends_with(ext))
-                .map(|name| Path::new(dir).join(name).to_string_lossy().into_owned())
-                .collect()
-        };
-        let mut names = files("", ".mlisp");
-        names.extend(files("themes", ".json"));
-        names.sort();
-        let mut installed: Vec<&str> = DEFAULT_CONFIG.to_vec();
-        installed.sort();
-        assert_eq!(names, installed);
+        let mut themes: Vec<String> = std::fs::read_dir(examples.join("themes"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .map(|name| format!("themes/{name}"))
+            .collect();
+        themes.sort();
+        assert_eq!(themes, DEFAULT_CONFIG[1..]);
+        let init = std::fs::read_to_string(examples.join("init.mlisp")).unwrap();
+        let header = med_lisp::Header::read(&init).unwrap().unwrap();
+        let required: Vec<&str> = header
+            .requires
+            .iter()
+            .filter_map(|source| source.strip_prefix("med:"))
+            .collect();
+        assert_eq!(required, EXAMPLE_PLUGINS);
+        assert!(default_init("main").contains("(use \"med:vim\" :ref \"main\")\n"));
 
         let dir = std::env::temp_dir().join(format!("med-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -354,34 +398,38 @@ mod tests {
         }
         std::fs::remove_file(config.join("init.lisp")).unwrap();
         install_default_config(&config, &source, false).unwrap();
-        for name in DEFAULT_CONFIG {
-            assert_eq!(
-                std::fs::read_to_string(config.join(name)).unwrap(),
-                std::fs::read_to_string(examples.join(name)).unwrap()
-            );
-        }
+        assert_eq!(
+            std::fs::read_to_string(config.join("init.mlisp")).unwrap(),
+            default_init(&release_ref())
+        );
+        assert_eq!(
+            std::fs::read_to_string(config.join(DEFAULT_CONFIG[1])).unwrap(),
+            std::fs::read_to_string(examples.join(DEFAULT_CONFIG[1])).unwrap()
+        );
 
         // What is there already is kept, unless it is to be overwritten;
         // what is not one of them is kept either way.
-        std::fs::write(config.join("keys.mlisp"), "; mine\n").unwrap();
+        std::fs::write(config.join("init.mlisp"), "; mine\n").unwrap();
         std::fs::write(config.join("notes.mlisp"), "; mine\n").unwrap();
         match install_default_config(&config, &source, false) {
             Err(InstallError::Exists(there)) => assert_eq!(there.len(), DEFAULT_CONFIG.len()),
             other => panic!("{other:?}"),
         }
         assert_eq!(
-            std::fs::read_to_string(config.join("keys.mlisp")).unwrap(),
+            std::fs::read_to_string(config.join("init.mlisp")).unwrap(),
             "; mine\n"
         );
         install_default_config(&config, &source, true).unwrap();
         assert_ne!(
-            std::fs::read_to_string(config.join("keys.mlisp")).unwrap(),
+            std::fs::read_to_string(config.join("init.mlisp")).unwrap(),
             "; mine\n"
         );
         assert!(config.join("notes.mlisp").is_file());
 
+        // med's examples as they are in `examples/`, not installed.
         cx.update(|cx| {
             crate::init(cx);
+            cx.global_mut::<crate::Settings>().examples_dir = Some(examples.clone());
             assert!(no_keys_hint(cx).is_some());
             assert!(crate::script::run_init(&config.join("init.mlisp"), cx));
             assert_eq!(crate::script::take_message(cx), None);
@@ -397,13 +445,16 @@ mod tests {
         assert_eq!(release_ref(), concat!("v", env!("CARGO_PKG_VERSION")));
         let file = GitHubFile::parse(&format!(
             "{REPOSITORY}/examples/{}@{}",
-            DEFAULT_CONFIG[0],
+            DEFAULT_CONFIG[1],
             release_ref()
         ))
         .unwrap();
         assert_eq!(
             file.to_string(),
-            format!("gh:iceice666/med/examples/init.mlisp@{}", release_ref())
+            format!(
+                "gh:iceice666/med/examples/themes/catppuccin.json@{}",
+                release_ref()
+            )
         );
 
         let dir = std::env::temp_dir().join(format!("med-install-bad-{}", std::process::id()));

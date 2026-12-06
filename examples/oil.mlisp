@@ -1,6 +1,6 @@
 ; Oil: a directory as a buffer to edit, as in oil.nvim.
 ;
-;   (load "oil.mlisp")
+;   (use "med:oil")
 ;
 ; space - lists the directory of the file being edited, in a tab called
 ; oil:///that/directory/, the cursor on the file's line: a name to a
@@ -47,6 +47,10 @@
 ; Going to another file or directory closes the listing it is gone from,
 ; as oil.nvim's buffer gives its window up, unless it has changes not yet
 ; written: those stay in their tab, to be written with the next :w.
+
+(module oil
+  :description "Directories as buffers to edit, as oil.nvim"
+  :export (oil-show-hidden oil-delete-forever oil-hidden?))
 
 (def oil-show-hidden false)       ; g .: what `oil-hidden?` says is hidden, too
 (def oil-delete-forever false)    ; true to skip the trash

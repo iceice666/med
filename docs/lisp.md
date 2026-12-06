@@ -671,6 +671,14 @@ directory in the repository:
   init file as well calls only that `use`'s `:config`, once it is
   loaded, and its `:ref` is the one kept from then on. Names from it
   are had with `(import picker)`.
+- `med:name` is one of med's own [examples](examples.md):
+  `examples/name.mlisp` of med's repository, at the tag of the med that
+  runs it (`v0.3.0`), unless `:ref` gives another. They share one clone
+  and one checkout. After med is upgraded, the examples of the version
+  before are loaded, and that is said, until `:plugin.sync`. With
+  `MED_EXAMPLES_DIR`, or `(set-option 'med-examples-dir
+  "~/code/med/examples")` before them, they are taken from that
+  directory as they are, never installed: for working on the examples.
 - What is this computer's alone (the plugins turned off, the commits
   to go back to) is in `$MED_STATE_DIR/plugins/state.json`.
 - Repositories are cloned with `git` (so private ones work as they do

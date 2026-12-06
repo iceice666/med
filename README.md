@@ -86,18 +86,21 @@ turns this off.
 ## Getting started
 
 With no init file, no key is bound except `:`. Run
-`:install_default_config` to download [`examples/`](examples) from GitHub
-(at the tag of the running version; `:install_default_config main` for the
-latest) into the config directory and load it (`!` overwrites existing
-files). It needs the network and `curl`. Or load the examples from a
-checkout:
+`:install_default_config` to write an init file that uses the programs of
+[`examples/`](examples), each a plugin (`!` overwrites existing files);
+`:plugin.install` lists them and `:plugin.install!` installs them from
+GitHub, at the tag of the running version (`:install_default_config main`
+for the latest). It needs the network, `curl` and `git`. Or use them yourself:
 
 ```lisp
 ; ~/.config/med/init.mlisp
-(load "/path/to/med/examples/init.mlisp")   ; everything, or pick files:
-(load "/path/to/med/examples/vim.mlisp")
-(load "/path/to/med/examples/keys.mlisp")
+(use "med:init")   ; everything, or pick ones:
+(use "med:vim")
+(use "med:keys")
 ```
+
+With `MED_EXAMPLES_DIR=/path/to/med/examples`, `med:` plugins are taken
+from a checkout as they are, not installed.
 
 | File | What it adds |
 | --- | --- |

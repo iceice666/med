@@ -1,7 +1,7 @@
 ; Dired: a directory as text, as in Emacs, with wdired to rename files
 ; by editing their names.
 ;
-;   (load "dired.mlisp")
+;   (use "med:dired")
 ;
 ; space - lists the directory of the file being edited, in a tab of its
 ; own: a name to a line, a directory's with / after it, and after each
@@ -56,6 +56,10 @@
 ; the lines must stay as many as the files, and no name may be one that
 ; is there already, another line's included, so that two files trade
 ; names in two goes. C-c C-k gives the changes up.
+
+(module dired
+  :description "Emacs's dired: a directory as a buffer of its listing"
+  :export (dired-delete-forever dired-dwim-target dired-reuse-tab))
 
 (def dired-delete-forever false)   ; D and x: true to skip the trash
 (def dired-dwim-target false)      ; C R S H: true to offer the next pane's listing

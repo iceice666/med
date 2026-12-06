@@ -28,9 +28,17 @@ pub(crate) fn github_url(cx: &gpui::App) -> String {
 /// The directory a repository's plugins are kept in, if they come from
 /// one.
 pub(crate) fn repo_dir(store: &Path, kind: &Kind) -> Option<PathBuf> {
+    let (owner, repo) = github_repo(kind)?;
+    Some(store.join("github.com").join(owner).join(repo))
+}
+
+/// The GitHub repository a plugin comes from, as owner and name: med's
+/// examples are all from med's.
+fn github_repo(kind: &Kind) -> Option<(&str, &str)> {
     match kind {
-        Kind::GitHub { owner, repo } => Some(store.join("github.com").join(owner).join(repo)),
-        Kind::Local(_) | Kind::Med(_) => None,
+        Kind::GitHub { owner, repo } => Some((owner, repo)),
+        Kind::Med(_) => crate::defaults::REPOSITORY.split_once('/'),
+        Kind::Local(_) => None,
     }
 }
 
@@ -41,10 +49,8 @@ pub(crate) fn worktree(repo_dir: &Path, sha: &str) -> PathBuf {
 
 /// Where to clone a repository from.
 pub(crate) fn url(kind: &Kind, github: &str) -> Option<String> {
-    match kind {
-        Kind::GitHub { owner, repo } => Some(format!("{github}/{owner}/{repo}.git")),
-        Kind::Local(_) | Kind::Med(_) => None,
-    }
+    let (owner, repo) = github_repo(kind)?;
+    Some(format!("{github}/{owner}/{repo}.git"))
 }
 
 /// A plugin to fetch, as `use` gave it.
@@ -77,10 +83,10 @@ pub(crate) fn required(needed: &str, by: &str, store: &Path, github: &str) -> Op
         source: needed.to_string(),
         url: url(&kind, github)?,
         repo_dir: repo_dir(store, &kind)?,
-        kind,
-        git_ref: None,
+        git_ref: super::spec::default_ref(&kind),
         path: None,
-        entry: "init.mlisp".to_string(),
+        entry: super::spec::entry_name(&kind, None),
+        kind,
         sha: None,
         from: None,
         needed_by: Some(by.to_string()),
@@ -118,16 +124,31 @@ pub(crate) struct Changes {
 impl Job {
     /// The entry file, from the top of the repository.
     pub(crate) fn entry_path(&self) -> String {
-        match &self.path {
+        match super::spec::dir_in_repo(&self.kind, self.path.as_deref()) {
             Some(path) => format!("{}/{}", path.trim_end_matches('/'), self.entry),
             None => self.entry.clone(),
+        }
+    }
+
+    /// What is the plugin's, to say what changed in: one of med's
+    /// examples is one file, others their directory.
+    fn own_path(&self) -> Option<String> {
+        match self.kind {
+            Kind::Med(_) => Some(self.entry_path()),
+            _ => self.path.clone(),
         }
     }
 
     /// Clone the repository or bring it up to date, and find the commit
     /// the plugin is to be at. Its files are only checked out if
     /// `check_out`. This blocks, and may use the network.
-    pub(crate) fn fetch(self, check_out: bool) -> Result<Fetched, String> {
+    /// `up_to_date` has the repositories fetched from already, this time:
+    /// they are not again.
+    pub(crate) fn fetch(
+        self,
+        check_out: bool,
+        up_to_date: &mut std::collections::HashSet<PathBuf>,
+    ) -> Result<Fetched, String> {
         let git_dir = self.repo_dir.join("git");
         let fail = |error: anyhow::Error| format!("{}: {error}", self.source);
         let (repo, fresh) = if git_dir.join("HEAD").is_file() {
@@ -137,10 +158,21 @@ impl Job {
             let _ = std::fs::remove_dir_all(&git_dir);
             (Repo::clone_bare(&self.url, &git_dir).map_err(fail)?, true)
         };
+        if fresh {
+            up_to_date.insert(self.repo_dir.clone());
+        }
+        let fresh = fresh || up_to_date.contains(&self.repo_dir);
+        let mut fetch_all = || {
+            repo.fetch_all().map_err(fail)?;
+            up_to_date.insert(self.repo_dir.clone());
+            Ok::<(), String>(())
+        };
         let sha = match &self.sha {
             Some(sha) => {
                 if !repo.has_commit(sha) {
-                    repo.fetch_all().map_err(fail)?;
+                    if !fresh {
+                        fetch_all()?;
+                    }
                     if !repo.has_commit(sha) {
                         return Err(format!("{}: there is no commit {sha}", self.source));
                     }
@@ -149,7 +181,7 @@ impl Job {
             }
             None => {
                 if !fresh {
-                    repo.fetch_all().map_err(fail)?;
+                    fetch_all()?;
                 }
                 repo.resolve(self.git_ref.as_deref()).map_err(fail)?
             }
@@ -164,7 +196,8 @@ impl Job {
         })?;
         let changes = match &self.from {
             Some(from) if *from != sha => {
-                let path = self.path.as_deref();
+                let path = self.own_path();
+                let path = path.as_deref();
                 Some(Changes {
                     log: repo.log_between(from, &sha, path).map_err(fail)?,
                     diff: repo.diff_between(from, &sha, path).map_err(fail)?,
@@ -299,14 +332,22 @@ pub(crate) fn short(sha: &str) -> &str {
 pub(crate) fn checked_out(
     repo_dir: &Path,
     sha: &str,
+    kind: &Kind,
     path: Option<&str>,
     entry: Option<&str>,
 ) -> bool {
-    let mut dir = worktree(repo_dir, sha);
-    if let Some(path) = path {
-        dir = dir.join(path);
+    plugin_dir(repo_dir, sha, kind, path)
+        .join(super::spec::entry_name(kind, entry))
+        .is_file()
+}
+
+/// The directory a plugin is in, checked out at `sha`.
+pub(crate) fn plugin_dir(repo_dir: &Path, sha: &str, kind: &Kind, path: Option<&str>) -> PathBuf {
+    let at = worktree(repo_dir, sha);
+    match super::spec::dir_in_repo(kind, path) {
+        Some(path) => at.join(path),
+        None => at,
     }
-    dir.join(entry.unwrap_or("init.mlisp")).is_file()
 }
 
 #[cfg(test)]

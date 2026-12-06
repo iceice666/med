@@ -1,6 +1,6 @@
 ; The file tree: a sidebar that lists the project's files.
 ;
-;   (load "tree.mlisp")
+;   (use "med:tree")
 ;
 ; The tree is put away until it is asked for. space e, or ⌘⇧E, puts it
 ; up and goes to it, and from the tree puts it away again; ⌘B shows and
@@ -11,6 +11,9 @@
 ;
 ; Everything here is an ordinary program: what the tree shows is kept in
 ; the names below, the commands change them, and the layout draws them.
+
+(module tree
+  :description "The file tree in a sidebar")
 
 (def tree-root nil)      ; the project's directory
 (def tree-open nil)      ; the directories that are unfolded, by path

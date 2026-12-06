@@ -1,7 +1,7 @@
 ; Structural search and replace: a popup to find code by its shape, as
 ; IntelliJ IDEA does, and to make what is found something else.
 ;
-;   (load "structural.mlisp")
+;   (use "med:structural")
 ;
 ; space R, or ⌘⇧R, puts it up for the language of the file being edited,
 ; with what is selected, if anything is, as the pattern. A pattern is
@@ -15,6 +15,10 @@
 ; made. ctrl-n and ctrl-p (or the arrows) move, ctrl-t checks or unchecks
 ; a match, ctrl-u all of them, ctrl-r makes the checked ones their
 ; replacement, enter goes to the match, escape puts the popup away.
+
+(module structural
+  :description "Structural search and replace"
+  :export (structural-limit))
 
 (def structural-pattern "")      ; what is looked for
 (def structural-replacement "")  ; and what it is to be made; "" for none

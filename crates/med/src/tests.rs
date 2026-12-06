@@ -102,10 +102,44 @@ fn open<'a>(
     open_with(&[], project, files, cx)
 }
 
+/// An example's program without its `module` form, line for line: run in
+/// `user`, as a program in the init file is, so that a test can look at
+/// what it keeps by the names it has there. Each is loaded as a plugin,
+/// in its module, by `the_examples_load_together`.
+fn program(source: &str) -> String {
+    let Some(start) = source.find("\n(module ").map(|at| at + 1) else {
+        return source.to_string();
+    };
+    let mut depth = 0;
+    let mut in_text = false;
+    let mut end = start;
+    for (at, char) in source[start..].char_indices() {
+        match char {
+            '"' => in_text = !in_text,
+            '(' if !in_text => depth += 1,
+            ')' if !in_text => {
+                depth -= 1;
+                if depth == 0 {
+                    end = start + at + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let lines = "\n".repeat(source[start..end].matches('\n').count());
+    format!("{}{lines}{}", &source[..start], &source[end..])
+}
+
+/// `examples/`, for `med:` plugins to be taken from as they are.
+fn examples_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples")
+}
+
 /// The keys of `examples/`, which every test types: med binds none.
 fn bind_example_keys(cx: &mut gpui::App) {
-    for program in [VIM, KEYS] {
-        if let Err(error) = crate::script::eval(program, cx) {
+    for program in [VIM, KEYS].map(program) {
+        if let Err(error) = crate::script::eval(&program, cx) {
             panic!("{error}");
         }
     }
@@ -137,8 +171,8 @@ fn open_window<'a>(
         if keys {
             bind_example_keys(cx);
         }
-        for program in programs {
-            if let Err(error) = crate::script::eval(program, cx) {
+        for program in programs.iter().map(|source| program(source)) {
+            if let Err(error) = crate::script::eval(&program, cx) {
                 panic!("{error}");
             }
         }
@@ -967,7 +1001,7 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(set-option 'font-sise 12)", cx),
-        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env)"
+        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
     );
     assert_eq!(
         eval("(set-option 'font-size 0)", cx),
@@ -3750,6 +3784,132 @@ fn plugins_need_other_plugins(cx: &mut TestAppContext) {
     assert_eq!(implicit, ["cycb"]);
 }
 
+/// `med:` plugins are med's examples, from its repository at the tag of
+/// this version: one clone, and one checkout, for all of them.
+#[gpui::test]
+fn med_plugins_are_installed_from_meds_repository(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(use \"med:hello\")\n(use \"med:other\")\n",
+        ),
+    ]);
+    let med = project.path("remotes/iceice666/med.git");
+    plugin_repo(
+        &med,
+        &[
+            (
+                "examples/hello.mlisp",
+                "(module hello :requires (\"med:base\") :export (x))\n(def x base/y)\n",
+            ),
+            (
+                "examples/base.mlisp",
+                "(module base :export (y))\n(def y 1)\n",
+            ),
+            ("examples/other.mlisp", "(module other)\n"),
+            ("README.md", "med\n"),
+        ],
+    );
+    let tag = crate::defaults::release_ref();
+    git_in(&med, &["tag", &tag]);
+    commit_files(
+        &med,
+        &[(
+            "examples/base.mlisp",
+            "(module base :export (y))\n(def y 2)\n",
+        )],
+        "after the release",
+    );
+    let (ws, cx) = plugin_window(&project, cx);
+    run_line(&ws, "plugin.install", cx);
+    let listed = text(&ws, cx);
+    assert!(listed.contains("hello\n  med:hello\n"), "{listed}");
+    assert!(
+        listed.contains("base\n  med:base, which med:hello needs\n"),
+        "{listed}"
+    );
+    let said = run_line(&ws, "plugin.install!", cx);
+    assert!(said.starts_with("Installed hello other base"), "{said}");
+    // At the tag, not the commit after it.
+    assert_eq!(lisp("hello/x", cx), "1");
+    let lock = fs::read_to_string(project.path("config/plugins.lock")).unwrap();
+    assert_eq!(
+        lock.matches(&format!("\"ref\": \"{tag}\"")).count(),
+        3,
+        "{lock}"
+    );
+    assert!(!lock.contains("\"path\""), "{lock}");
+    let store = project.path("state/plugins/github.com/iceice666/med");
+    let checkouts = || fs::read_dir(store.join("worktrees")).unwrap().count();
+    assert_eq!(checkouts(), 1);
+
+    // Taken away, it leaves the checkout the others are in.
+    let init = project.path("config/init.mlisp");
+    fs::write(&init, "(use \"med:hello\")\n").unwrap();
+    run_line(&ws, "workspace.reload_init", cx);
+    let said = run_line(&ws, "plugin.remove other", cx);
+    assert!(said.starts_with("Removed other"), "{said}");
+    assert_eq!(checkouts(), 1);
+    assert_eq!(lisp("hello/x", cx), "1");
+
+    // Copied out, it is the one file.
+    let said = run_line(&ws, "plugin.eject hello", cx);
+    assert!(said.ends_with("(use \"plugins/hello\")"), "{said}");
+    let copied: Vec<_> = fs::read_dir(project.path("config/plugins/hello"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(copied, ["init.mlisp"]);
+
+    // A newer med uses the examples of its own version: until they are
+    // synced, the ones installed, and that is said; what they need goes
+    // to the new version with them.
+    let lock_path = project.path("config/plugins.lock");
+    let lock = fs::read_to_string(&lock_path).unwrap();
+    fs::write(&lock_path, lock.replace(&tag, "v0.0.1")).unwrap();
+    let said = run_line(&ws, "workspace.reload_init", cx);
+    assert!(
+        said.contains(&format!("use asks for {tag}, but v0.0.1")),
+        "{said}"
+    );
+    let said = run_line(&ws, "plugin.sync", cx);
+    assert!(said.starts_with("Synced hello base"), "{said}");
+    assert_eq!(lisp("hello/x", cx), "1");
+    let lock = fs::read_to_string(&lock_path).unwrap();
+    assert!(!lock.contains("v0.0.1"), "{lock}");
+
+    // One file of med's, as it is: no :path.
+    let said = cx
+        .update(|_, cx| crate::script::eval("(use \"med:hello\" :path \"x\")", cx))
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("with no :path"), "{said}");
+
+    // From a checkout of med's examples, as they are, with nothing
+    // fetched: here one that has no such example.
+    let none = project.path("none");
+    fs::create_dir_all(&none).unwrap();
+    let said = cx.update(|_, cx| {
+        let set = format!(
+            "(set-option 'med-examples-dir {:?})",
+            none.display().to_string()
+        );
+        crate::script::eval(&set, cx).unwrap();
+        crate::script::eval("(use \"med:hello\")", cx).unwrap();
+        crate::script::take_message(cx).unwrap_or_default()
+    });
+    assert!(
+        said.contains("med:hello: there is no such example in"),
+        "{said}"
+    );
+    let said = run_line(&ws, "plugin.install", cx);
+    assert!(
+        said.starts_with("Every plugin from a repository is installed"),
+        "{said}"
+    );
+}
+
 /// What a plugin needs stays as it was installed: at the ref the init
 /// file gives it, and only as it was listed; on a computer that has none
 /// of them, `plugin.sync` brings back all from the lockfile at once.
@@ -4274,6 +4434,7 @@ fn the_popup_goes_once_keys_are_bound(cx: &mut TestAppContext) {
     };
     assert!(shown(&ws, cx));
     let config = project.path("config");
+    cx.update(|_, cx| cx.global_mut::<crate::Settings>().examples_dir = Some(examples_dir()));
     ws.update_in(cx, |ws, window, cx| {
         ws.install_default_config(&config, examples(), false, window, cx)
     });
@@ -4303,7 +4464,9 @@ fn installs_keys_into_an_editor_that_has_none(cx: &mut TestAppContext) {
     let said = ws.read_with(cx, |ws, _| ws.message.clone()).unwrap();
     assert!(said.contains("written"), "{said}");
 
+    // med's examples as they are here, not installed.
     let config = project.path("config");
+    cx.update(|_, cx| cx.global_mut::<crate::Settings>().examples_dir = Some(examples_dir()));
     ws.update_in(cx, |ws, window, cx| {
         ws.install_default_config(&config, examples(), false, window, cx)
     });
@@ -4317,14 +4480,14 @@ fn installs_keys_into_an_editor_that_has_none(cx: &mut TestAppContext) {
     assert_eq!(text(&ws, cx), "one\n");
 
     // A second time, nothing is overwritten unless asked.
-    fs::write(config.join("keys.mlisp"), "; mine\n").unwrap();
+    fs::write(config.join("init.mlisp"), "; mine\n").unwrap();
     ws.update_in(cx, |ws, window, cx| {
         ws.install_default_config(&config, examples(), false, window, cx)
     });
     let said = ws.read_with(cx, |ws, _| ws.message.clone()).unwrap();
     assert!(said.contains(":install_default_config!"), "{said}");
     assert_eq!(
-        fs::read_to_string(config.join("keys.mlisp")).unwrap(),
+        fs::read_to_string(config.join("init.mlisp")).unwrap(),
         "; mine\n"
     );
 }
@@ -4332,10 +4495,17 @@ fn installs_keys_into_an_editor_that_has_none(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_examples_load_together(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
-    let init = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/init.mlisp");
+    let config = Project::new(&[(
+        "init.mlisp",
+        "(use \"med:tree\")\n(use \"med:dired\")\n(use \"med:rss\")\n(use \"med:init\")\n",
+    )]);
+    // Each a plugin in its own module, as it is installed; the ones
+    // med:init leaves out first, for its space e to be oil's.
+    let init = config.path("init.mlisp");
     let said = cx.update(|cx| {
         crate::init(cx);
         cx.global_mut::<crate::Settings>().lsp = false;
+        cx.global_mut::<crate::Settings>().examples_dir = Some(examples_dir());
         assert!(crate::script::run_init(&init, cx));
         crate::script::take_message(cx)
     });
@@ -4354,15 +4524,19 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
     assert_eq!(
         panels(cx),
         [
+            "tree",
+            "dired-prompt",
+            "newsticker",
+            // What med:init `:requires`, in that order.
             "oil-confirm",
             "picker",
             "structural",
             "git",
             "git-prompt",
-            "which-key",
             "statusline",
             "titlebar",
-            "titlebar-branches"
+            "titlebar-branches",
+            "which-key"
         ]
     );
 
@@ -4431,15 +4605,19 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
     assert_eq!(
         panels(cx),
         [
+            "tree",
+            "dired-prompt",
+            "newsticker",
+            // What med:init `:requires`, in that order.
             "oil-confirm",
             "picker",
             "structural",
             "git",
             "git-prompt",
-            "which-key",
             "statusline",
             "titlebar",
-            "titlebar-branches"
+            "titlebar-branches",
+            "which-key"
         ]
     );
     cx.simulate_keystrokes("space e");
@@ -4452,7 +4630,7 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(shown("git", cx));
     // This is no repository, and the screen says so rather than fail.
-    assert!(wait_for(cx, |cx| lisp("git-repo", cx) == "false"));
+    assert!(wait_for(cx, |cx| lisp("(in-module git) git-repo", cx) == "false"));
     cx.simulate_keystrokes("q");
     cx.run_until_parked();
     assert!(!shown("git", cx));
@@ -6661,8 +6839,8 @@ fn programs_draw_the_status_and_title_bars(cx: &mut TestAppContext) {
     assert_eq!(eval("seen", cx), r#""a.txt — med""#);
 
     // The examples draw both bars without failing.
-    for program in [STATUSLINE, TITLEBAR] {
-        eval(program, cx);
+    for source in [STATUSLINE, TITLEBAR] {
+        eval(&program(source), cx);
     }
     cx.simulate_keystrokes(":");
     cx.run_until_parked();
@@ -7804,7 +7982,7 @@ fn an_oil_listing_from_before_the_init_file_ran_again_changes_nothing(cx: &mut T
     cx.update(|_, cx| {
         crate::script::run_init(&project.path("nope.mlisp"), cx);
         bind_example_keys(cx);
-        crate::script::eval(OIL, cx).unwrap();
+        crate::script::eval(&program(OIL), cx).unwrap();
     });
     cx.simulate_keystrokes("g g c c");
     cx.simulate_input("c.txt");
@@ -8336,7 +8514,7 @@ fn open_projects(
         settings.lsp = false;
         settings.projects_file = Some(list);
         bind_example_keys(cx);
-        crate::script::eval(TREE, cx).unwrap();
+        crate::script::eval(&program(TREE), cx).unwrap();
     });
     for project in projects {
         cx.update(|cx| crate::open_project(project.0.clone(), cx));
@@ -8510,7 +8688,7 @@ fn a_click_on_the_title_switches_project(cx: &mut TestAppContext) {
     assert_eq!(ws_a.read_with(cx, |ws, _| ws.root().to_path_buf()), a.0);
     let directory = ws_a.read_with(cx, |ws, _| ws.directory());
     assert!(directory.ends_with(&*a.0.file_name().unwrap().to_string_lossy()));
-    lisp(PICKER, cx);
+    lisp(&program(PICKER), cx);
     assert!(!shown("picker", cx));
 
     // The middle of the bar, where the directory is.
@@ -8526,7 +8704,7 @@ fn a_click_on_the_title_switches_project(cx: &mut TestAppContext) {
     let vars = ws_a.read_with(cx, |ws, cx| ws.bar_vars(cx));
     let (_, value) = vars.iter().find(|(name, _)| *name == "directory").unwrap();
     assert_eq!(value.to_string(), format!("{directory:?}"));
-    lisp(TITLEBAR, cx);
+    lisp(&program(TITLEBAR), cx);
     cx.run_until_parked();
     assert!(!shown("picker", cx));
     cx.simulate_click(point(px(width - 30.), px(TITLE / 2.)), Modifiers::none());

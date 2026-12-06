@@ -1,7 +1,7 @@
 ; The git screen, after lazygit: numbered panels on the left, a preview
 ; of what is selected on the right, a key for each thing to do.
 ;
-;   (load "git.mlisp")
+;   (use "med:git")
 ;
 ; space g, or ⌘⇧G, opens and closes it. In it: 1-5 or tab go to a panel,
 ; j k move, J K scroll the preview, R reads the repository again, p pulls,
@@ -12,6 +12,10 @@
 ;
 ; Git is slow enough to be asked off the main thread, so everything that
 ; reads the repository gives a function to be called with the answer.
+
+(module git
+  :description "A git screen: status, files, branches, commits and stashes"
+  :export (git-log-limit))
 
 (def git-sections '(status files branches commits stash))
 (def git-section 'files)   ; the panel the keys go to

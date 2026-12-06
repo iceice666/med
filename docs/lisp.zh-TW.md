@@ -388,6 +388,7 @@ GitHub 上的插件寫成 `gh:owner/repo`，`:ref` 指定 tag、分支或 commit
   ```
 
   `use` 先載入它 `:requires` 的插件（和 `use` 一樣，用 `plugins.lock` 裡的 ref），已經載入的、或已經有同名插件載入的（例如目錄裡的副本）就不再載入；其中有一個載入不了，這個插件也不載入。所以互相需要、形成循環的插件都不會載入。需要更新版本 med 的插件完全不會執行。`:requires` 裡的目錄是從 init 檔找起，不是從插件。`:plugin.install`（和 `:plugin.update`）在列出要做的事時，也會抓取插件需要的插件，列出是誰需要它，並在 `plugins.lock` 裡標成 `"implicit"`；只會安裝列出過的。`:plugin.sync` 會說出插件需要、卻還沒安裝的插件，並在什麼都沒有的電腦上把 `"implicit"` 的插件也裝回來。init 檔自己也 `use` 它的話，等它載入之後只會呼叫那個 `use` 的 `:config`，之後保留的是那個 `use` 的 `:ref`。要用它的名稱，寫 `(import picker)`。
+- `med:name` 是 med 自己的[範例](examples.zh-TW.md)：med repo 裡的 `examples/name.mlisp`，取執行中 med 版本的 tag（`v0.3.0`），除非 `:ref` 指定別的。它們共用一個 clone 和一個 checkout。升級 med 之後，會載入舊版本的範例並提醒，直到 `:plugin.sync`。設定 `MED_EXAMPLES_DIR`，或在它們之前 `(set-option 'med-examples-dir "~/code/med/examples")`，就直接從那個目錄載入，不安裝：方便修改範例本身。
 - 只屬於這台電腦的東西（停用的插件、可以換回去的 commit）放在 `$MED_STATE_DIR/plugins/state.json`。
 - repo 用 `git` clone（所以私有 repo 和平常用 git 一樣能用），放在 `$MED_STATE_DIR/plugins/github.com/<owner>/<repo>/git`，每個 commit 的 checkout 放在旁邊的 `worktrees/<sha>`。
 

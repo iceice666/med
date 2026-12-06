@@ -1,7 +1,7 @@
 ; The title bar, as a layout of its own: what is being edited in the
 ; middle, and the project's directory and its branch at the right.
 ;
-;   (load "titlebar.mlisp")
+;   (use "med:titlebar")
 ;
 ; A panel at 'title is drawn in the window's title bar, which can still
 ; be dragged to move the window and double-clicked to zoom it. On macOS
@@ -13,6 +13,10 @@
 ; own title bar does: the picker's list of them (picker.mlisp), or else a
 ; directory to choose. A click on the branch lists the project's branches,
 ; and a click on one checks it out; so does the command `titlebar.branches`.
+
+(module titlebar
+  :description "A title bar with the project and its branch"
+  :export (titlebar-row titlebar-rows))
 
 (defpanel 'titlebar :at 'title
   (fn (panel)

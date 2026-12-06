@@ -6,20 +6,23 @@ English | [繁體中文](examples.zh-TW.md)
 
 An editor with no init file is the editor alone, without even its keys.
 The directory editor, the file tree, the picker, the git screen and the list of keys that can
-come next are programs in [`examples/`](../examples), and an init file
-loads the ones it wants:
+come next are programs in [`examples/`](../examples), each a plugin, and
+an init file uses the ones it wants:
 
 ```lisp
 ; ~/.config/med/init.mlisp
-(load "/path/to/med/examples/init.mlisp")   ; all of them, keys too, or one by one:
-(load "/path/to/med/examples/vim.mlisp")
-(load "/path/to/med/examples/keys.mlisp")
-(load "/path/to/med/examples/oil.mlisp")
+(use "med:init")   ; all of them, keys too, or one by one:
+(use "med:vim")
+(use "med:keys")
+(use "med:oil")
 ```
 
-A path that does not start at the top is looked for beside the file that
-loads it, so the files can also be copied next to `init.mlisp` and changed
-there. Each brings its commands and its keys:
+`med:oil` is `examples/oil.mlisp` at the tag of the med that runs it;
+`:plugin.install` installs it (see [Plugins](lisp.md#plugins)), and
+`:plugin.eject oil` copies it beside `init.mlisp`, to be changed there.
+Each is a module: what it lets be set is set by the module's name, after
+its `use`, as `(set! oil/oil-delete-forever true)`. Each brings its
+commands and its keys:
 
 | File | Key | Action |
 | --- | --- | --- |
@@ -52,10 +55,10 @@ With `which-key.mlisp`, a command that is half typed (`g`, `space`, `d g`)
 lists what can follow at the bottom of the window once nothing has been
 typed for 300 ms (`which-key-delay`), in an editor and in a panel alike,
 and escape gives up on the command. A key that only starts longer
-bindings is listed by how many they are, or by a name: `(which-key-name
+bindings is listed by how many they are, or by a name: `(which-key/which-key-name
 "<Space>g" "git")`. It sets `key-timeout` to `nil`: `space` no longer
 moves right by itself after a second, but waits for the next key.
-`(which-key-help-key 'tree "?")` makes `?` in a table of keys list
+`(which-key/which-key-help-key 'tree "?")` makes `?` in a table of keys list
 all of them straight away, and the key typed then does what it does
 there; `init.mlisp` does so with `g ?` for oil's listings, after their
 keys are bound, as a key bound later is not on the list.
@@ -83,7 +86,7 @@ text to edit with vim's keys like any other, and `:w` does to the disk
 what the edits ask for, once a popup has listed it all and `y` has said
 yes: a name changed moves its file (with a `/` in it, into a directory
 below or above, made if need be), a line taken out puts its file in the
-trash (or with `(set! oil-delete-forever true)` does away with it), and
+trash (or with `(set! oil/oil-delete-forever true)` does away with it), and
 a line put in makes an empty file, or a directory if it ends in `/`.
 Each line is known to be the file it was put up as while it is edited,
 as oil.nvim knows it by a number hidden on the line: a line cut with
@@ -117,7 +120,7 @@ runs a shell command (`*` alone in it for all the files, `?` for each),
 and `=` diffs; `+` makes a directory, and `c` an empty file. What asks for a name, or for a y,
 asks in a popup. `s` lists newest first, `(` hides the details, `g r`
 reads the disk again, `q` closes the listing. With `(set!
-dired-dwim-target true)`, as in Emacs, `C`, `R`, `S` and `H` offer the
+dired/dired-dwim-target true)`, as in Emacs, `C`, `R`, `S` and `H` offer the
 directory of the listing in the next pane, so that two listings side by
 side copy and move between them; every listing up reads the disk again
 after. A listing is in one pane: in a new one (`ctrl-w v`), `space -`
@@ -126,7 +129,7 @@ lists the project's root, taking it from the pane that had it, and
 directory. Going down and up from a listing lists the other directory in
 the same tab, so that there are not a tab of each; not while names are
 being edited and not yet written, nor when that directory has a tab
-already. A file opens in a tab of its own. `(set! dired-reuse-tab false)`
+already. A file opens in a tab of its own. `(set! dired/dired-reuse-tab false)`
 gives each directory a tab of its own again.
 
 `i` (or `C-x C-q`) edits the names, as wdired. Change a name and `:w`

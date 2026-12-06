@@ -1,7 +1,7 @@
 ; Which key: once a command is half typed and nothing follows for a
 ; moment, the keys that can come next, at the bottom of the window.
 ;
-;   (load "which-key.mlisp")
+;   (use "med:which-key")
 ;
 ; It works wherever keys are looked up in tables: in an editor (after
 ; `g`, `z`, the space of a leader key) and in a panel that has the
@@ -10,12 +10,21 @@
 ; A key that only starts longer bindings is listed as a group, by the
 ; name it was given, or else by how many keys follow it:
 ;
-;   (which-key-name "<Space>g" "git")
+;   (which-key/which-key-name "<Space>g" "git")
 ;
 ; A key can also ask for the list straight away, with every key of a
 ; table on it: `?` in the tree, and in a listing of dired.
 ;
-;   (which-key-help-key 'tree "?")
+;   (which-key/which-key-help-key 'tree "?")
+
+(module which-key
+  :description "The keys that can come next"
+  :export (which-key-delay
+            which-key-columns
+            which-key-row
+            which-key-after-operator
+            which-key-name
+            which-key-help-key))
 
 (def which-key-delay 300)        ; how long to wait before showing, in ms
 (def which-key-columns 4)        ; how many columns the keys are laid out in

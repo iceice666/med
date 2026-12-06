@@ -81,6 +81,12 @@ pub(crate) fn parse(args: &[Value]) -> Result<Spec, Error> {
                 )));
             }
             "ref" => spec.git_ref = Some(text()?),
+            "path" | "entry" if matches!(spec.kind, Kind::Med(_)) => {
+                return Err(wrong(format!(
+                    "use: {} is one file of med's examples, with no :{option}",
+                    spec.written
+                )));
+            }
             // A directory here is the user's own, as the init file is.
             "path" | "entry" if matches!(spec.kind, Kind::Local(_)) => {
                 let text = Some(text()?);
@@ -101,7 +107,38 @@ pub(crate) fn parse(args: &[Value]) -> Result<Spec, Error> {
             }
         }
     }
+    if spec.git_ref.is_none() {
+        spec.git_ref = default_ref(&spec.kind);
+    }
     Ok(spec)
+}
+
+/// The ref a plugin is installed for when `use` gives none: for med's
+/// examples, the tag of this version, so they are the ones it was made
+/// with; for others, the repository's default branch.
+pub(crate) fn default_ref(kind: &Kind) -> Option<String> {
+    match kind {
+        Kind::Med(_) => Some(crate::defaults::release_ref()),
+        Kind::Local(_) | Kind::GitHub { .. } => None,
+    }
+}
+
+/// The directory in its repository a plugin is in: for med's examples,
+/// `examples`, else what `:path` gives.
+pub(crate) fn dir_in_repo(kind: &Kind, path: Option<&str>) -> Option<String> {
+    match kind {
+        Kind::Med(_) => Some("examples".to_string()),
+        Kind::Local(_) | Kind::GitHub { .. } => path.map(str::to_string),
+    }
+}
+
+/// The file of a plugin that is run: for med's examples, the one by its
+/// name, else what `:entry` gives, or `init.mlisp`.
+pub(crate) fn entry_name(kind: &Kind, entry: Option<&str>) -> String {
+    match kind {
+        Kind::Med(name) => format!("{name}.mlisp"),
+        Kind::Local(_) | Kind::GitHub { .. } => entry.unwrap_or("init.mlisp").to_string(),
+    }
 }
 
 /// Where `written` says a plugin is.
@@ -118,7 +155,7 @@ pub(crate) fn kind(written: &str) -> Result<Kind, Error> {
         };
     }
     if let Some(name) = written.strip_prefix("med:") {
-        if name.is_empty() || name.contains('/') {
+        if !is_github_name(name) {
             return Err(wrong(format!("use: {written} is not med:name")));
         }
         return Ok(Kind::Med(name.to_string()));
