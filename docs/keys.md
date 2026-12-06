@@ -391,7 +391,8 @@ for `run`, which runs a command by any name the command line knows it by.
 
 `:user.note today` opens `notes/today.md`. Besides `command-arg`, the rest
 of the command line, there are `command-bang` (was there a `!`) and
-`command-count` (the count typed before the key, or `nil`).
+`command-count` (the count typed before the key, or `nil`), which `run`
+takes as a third argument: `(run "motion.down" "" 3)`.
 `(current-file)` and `(project-root)` say where the editor is. A command
 cannot take the name of one of the editor's own.
 

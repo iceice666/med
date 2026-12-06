@@ -4131,7 +4131,11 @@ fn plugins_put_off_are_loaded_when_needed(cx: &mut TestAppContext) {
         ("b.zig", "const b = 1;\n"),
         (
             "config/init.mlisp",
-            "(use \"plugins/rss\" :on-command \"rss.open\")\n\
+            "(def configured nil)\n\
+             (use \"plugins/rss\" :on-command \"rss.open\")\n\
+             (use \"plugins/rss\" :on-command \"rss.other\"\n\
+             \x20 :config (fn () (set! configured 'second)))\n\
+             (use \"plugins/later\" :on-command \"later.go\")\n\
              (use \"plugins/big\" :on-key '(normal \"Q\"))\n\
              (use \"plugins/zig\" :on-language \"zig\")\n\
              (use \"plugins/lib\" :on-command \"lib.never\")\n\
@@ -4141,6 +4145,8 @@ fn plugins_put_off_are_loaded_when_needed(cx: &mut TestAppContext) {
              (defn run (line) 'mine)\n",
         ),
         ("config/plugins/bad/init.mlisp", "(module bad)\n"),
+        ("config/plugins/later/init.mlisp", "(module later)\n"),
+        ("config/plugins/zag/init.mlisp", "(module zag)\n"),
         ("config/plugins/worse/init.mlisp", "(module worse)\n"),
         (
             "config/plugins/rss/init.mlisp",
@@ -4152,7 +4158,8 @@ fn plugins_put_off_are_loaded_when_needed(cx: &mut TestAppContext) {
             "config/plugins/big/init.mlisp",
             "(module big :export (pressed))\n\
              (def pressed 0)\n\
-             (defcommand \"big.go\" \"Go\" (fn () (set! pressed (+ pressed 1))))\n\
+             (defcommand \"big.go\" \"Go\"\n\
+             \x20 (fn () (set! pressed (+ pressed (if command-count command-count 1)))))\n\
              (bind 'normal \"Q\" \"big.go\")\n",
         ),
         (
@@ -4208,7 +4215,7 @@ fn plugins_put_off_are_loaded_when_needed(cx: &mut TestAppContext) {
     assert!(said.contains('2'), "{said}");
     let listed = text(&ws, cx);
     assert!(
-        listed.contains("\nPut off until they are needed\n  rss: until :rss.open\n"),
+        listed.contains("\nPut off until they are needed\n  rss: until :rss.open, :rss.other\n"),
         "{listed}"
     );
     assert!(listed.contains("  big: until Q in normal\n"), "{listed}");
@@ -4229,15 +4236,19 @@ fn plugins_put_off_are_loaded_when_needed(cx: &mut TestAppContext) {
     assert_eq!(lisp("rss/opened", cx), "\"feeds\"");
     run_line(&ws, "rss.open again", cx);
     assert_eq!(lisp("rss/opened", cx), "\"again\"");
+    // The second use's :config, once it is loaded.
+    assert_eq!(lisp("configured", cx), "second");
 
-    // Its keys, typed again.
-    cx.simulate_keystrokes("shift-q");
+    // Its keys, typed again, with the count typed before them; what
+    // stood in for them is then taken away.
+    cx.simulate_keystrokes("2 shift-q");
     cx.run_until_parked();
     assert_eq!(state("big", cx), "(true false)");
-    assert_eq!(lisp("big/pressed", cx), "1");
+    assert_eq!(lisp("big/pressed", cx), "2");
     cx.simulate_keystrokes("shift-q");
     cx.run_until_parked();
-    assert_eq!(lisp("big/pressed", cx), "2");
+    assert_eq!(lisp("big/pressed", cx), "3");
+    assert_eq!(lisp("(plugin-owner 'command \"big.load\")", cx), "nil");
 
     // A file of its language, which it is told of.
     let zig = project.path("b.zig");
@@ -4245,11 +4256,21 @@ fn plugins_put_off_are_loaded_when_needed(cx: &mut TestAppContext) {
     assert_eq!(state("zig", cx), "(true false)");
     assert_eq!(lisp("zig/entered", cx), format!("\"{}\"", zig.display()));
 
-    // Run again, the init file puts each off again, but the one whose
-    // file is up.
+    // Used with a file of its language up: loaded at once.
+    let zag = project.path("config/plugins/zag");
+    eval_from(
+        &ws,
+        &format!("(use \"{}\" :on-language \"zig\")", zag.display()),
+        cx,
+    );
+    assert_eq!(state("zag", cx), "(true false)");
+
+    // Run again, the init file loads at once what was loaded, and puts
+    // off again what was not needed.
     run_line(&ws, "plugin.reload", cx);
-    assert_eq!(state("rss", cx), "(false true)");
-    assert_eq!(state("zig", cx), "(true false)");
+    assert_eq!(state("rss", cx), "(true false)");
+    assert_eq!(state("big", cx), "(true false)");
+    assert_eq!(state("later", cx), "(false true)");
 }
 
 /// What GitHub found, kept in state.json a few minutes, answers a search

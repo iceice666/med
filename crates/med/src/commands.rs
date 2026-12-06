@@ -65,6 +65,11 @@ impl Commands {
         );
     }
 
+    /// Forget a command.
+    pub fn remove(&mut self, name: &str) {
+        self.commands.remove(name);
+    }
+
     /// Forget the commands programs defined with `defcommand`.
     pub fn remove_scripts(&mut self) {
         self.commands

@@ -93,7 +93,7 @@ use gpui::{
 use med_lisp::{Arity, Call, Error, ErrorKind, Interp, Value};
 use med_vim::{Awaiting, Bound, MapMode, NextKey, PendingKeys, format_keys, parse_keys};
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -209,6 +209,11 @@ pub struct Script {
     /// was entered: kept to be known while a workspace is being changed,
     /// when it cannot be read.
     languages_up: HashMap<gpui::EntityId, String>,
+    /// The plugins that were loaded when everything was last reset: a
+    /// plugin needed then is loaded at once, not put off again.
+    loaded_before: HashSet<String>,
+    /// While the init file runs: how many things were said before it.
+    init_said_from: Option<usize>,
 }
 
 impl Global for Script {}
@@ -373,6 +378,8 @@ pub fn init(cx: &mut App) {
         init_finished: false,
         search: Arc::default(),
         languages_up: HashMap::new(),
+        loaded_before: HashSet::new(),
+        init_said_from: None,
     });
 }
 
@@ -394,6 +401,10 @@ fn reset_all(cx: &mut App) {
     script.timers.clear();
     script.app_keys.clear();
     script.owners.clear();
+    script.loaded_before = (script.plugins.iter())
+        .filter(|plugin| plugin.loaded)
+        .map(|plugin| plugin.name.clone())
+        .collect();
     script.plugins.clear();
     script.init_finished = false;
     script.init_ran = false;
@@ -859,8 +870,10 @@ pub fn run_init(path: &Path, cx: &mut App) -> bool {
     }
     cx.global_mut::<Script>().init_file = Some(path.to_path_buf());
     let before = cx.global::<Script>().messages.len();
+    cx.global_mut::<Script>().init_said_from = Some(before);
     let finished = load_file(path, cx);
     let script = cx.global_mut::<Script>();
+    script.init_said_from = None;
     script.init_finished = finished;
     script.init_ran = true;
     script.init_messages = script.messages.get(before..).unwrap_or_default().to_vec();
@@ -1066,6 +1079,13 @@ pub(crate) fn hook_functions(hook: &str, cx: &App) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Take `functions` out of what is called on `hook`.
+pub(crate) fn remove_hooks(hook: &str, functions: &[Value], cx: &mut App) {
+    if let Some(added) = cx.global_mut::<Script>().hooks.get_mut(hook) {
+        added.retain(|function| !functions.contains(function));
+    }
+}
+
 /// How many have been said to do `thing`: see [`set_owner`].
 pub(crate) fn owner_count(thing: &Thing, cx: &App) -> usize {
     cx.global::<Script>().owners.get(thing).map_or(0, Vec::len)
@@ -1098,12 +1118,77 @@ pub(crate) fn active_language(cx: &App) -> Option<String> {
 
 /// Say that the tab up in `workspace` is of `language`, or that there is
 /// none: see [`languages_up`].
-pub(crate) fn set_language_up(workspace: gpui::EntityId, language: Option<String>, cx: &mut App) {
+pub(crate) fn set_language_up(workspace: gpui::EntityId, language: Option<&str>, cx: &mut App) {
+    let up = &cx.global::<Script>().languages_up;
+    if up.get(&workspace).map(String::as_str) == language {
+        return;
+    }
     let up = &mut cx.global_mut::<Script>().languages_up;
     match language {
-        Some(language) => up.insert(workspace, language),
+        Some(language) => up.insert(workspace, language.to_string()),
         None => up.remove(&workspace),
     };
+}
+
+/// Whether the plugin called `name` was loaded when everything was last
+/// reset, before the init file ran again.
+pub(crate) fn was_loaded(name: &str, cx: &App) -> bool {
+    cx.global::<Script>().loaded_before.contains(name)
+}
+
+/// How many things programs have said, to be given to
+/// [`forget_said_again`].
+pub(crate) fn said_count(cx: &App) -> usize {
+    cx.global::<Script>().messages.len()
+}
+
+/// Of what was said since there were `before` things said, forget what
+/// the init file said already, as it ran or, while it runs, so far: what
+/// is done again, as a plugin put off is used then, need not say it
+/// twice.
+pub(crate) fn forget_said_again(before: usize, cx: &mut App) {
+    let script = cx.global_mut::<Script>();
+    let before = before.min(script.messages.len());
+    let new = script.messages.split_off(before);
+    let init = match script.init_said_from {
+        Some(from) => script.messages.get(from..).unwrap_or_default(),
+        None => &script.init_messages,
+    };
+    let kept: Vec<String> = new
+        .into_iter()
+        .filter(|said| !init.contains(said))
+        .collect();
+    script.messages.extend(kept);
+}
+
+/// The command `keys` run in `table`, as `bind` names the table and the
+/// keys: `None` if they run none, or the table is not there.
+pub(crate) fn bound_command(table: &Value, keys: &str, cx: &App) -> Option<String> {
+    let keymap = &cx.global::<VimGlobal>().0.keymap;
+    match self::table(table, cx).ok()? {
+        Table::Mode(mode) => keymap.command(mode, keys).map(str::to_string),
+        Table::Buffer(table, mode) => keymap
+            .command_in(Some(&table), mode, keys)
+            .map(str::to_string),
+        Table::Panel(panel) => cx
+            .global::<PanelKeymaps>()
+            .command(&panel, keys)
+            .map(str::to_string),
+        Table::App => cx.global::<Script>().app_keys.get(keys).cloned(),
+    }
+}
+
+/// Forget that `source` did `thing`, if it was the last said to.
+pub(crate) fn forget_owner(thing: &Thing, source: &Source, cx: &mut App) {
+    let owners = &mut cx.global_mut::<Script>().owners;
+    if let Some(sources) = owners.get_mut(thing) {
+        if sources.last() == Some(source) {
+            sources.pop();
+        }
+        if sources.is_empty() {
+            owners.remove(thing);
+        }
+    }
 }
 
 /// The languages of the tabs up, as they were when each was entered: in
@@ -1998,17 +2083,28 @@ fn define_functions(interp: &mut Interp) {
         Ok(Value::from(command))
     });
 
-    // (run command [argument]): the command by any name the command line
-    // knows it by, a `!` included. It has run when this returns.
-    interp.define_native("run", Arity::between(1, 2), |call, args| {
+    // (run command [argument [count]]): the command by any name the
+    // command line knows it by, a `!` included, as if `count` had been
+    // typed before its key. It has run when this returns.
+    interp.define_native("run", Arity::between(1, 3), |call, args| {
         let line = args[0].as_str()?;
         let (given, bang) = match line.strip_suffix('!') {
             Some(given) => (given, true),
             None => (line, false),
         };
+        let count = match args.get(2) {
+            None | Some(Value::Nil) => None,
+            Some(count) => match count.as_int()? {
+                count @ 1.. => Some(count as usize),
+                _ => return Err(failed(format!("{count} is no count"))),
+            },
+        };
         let invocation = Args {
-            count: None,
-            arg: args.get(1).map(Value::display).unwrap_or_default(),
+            count,
+            arg: match args.get(1) {
+                None | Some(Value::Nil) => String::new(),
+                Some(arg) => arg.display(),
+            },
             bang,
         };
         let cx = app(call)?;

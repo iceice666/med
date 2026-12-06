@@ -203,7 +203,7 @@ flash.nvim 的其他功能也使用同樣的標記：
   (fn () (run "workspace.edit" (str "notes/" command-arg ".md"))))
 ```
 
-`:user.note today` 會開啟 `notes/today.md`。除了代表命令列其餘部分的 `command-arg`，還有 `command-bang`（是否有 `!`）和 `command-count`（按鍵前輸入的次數，或 `nil`）。`(current-file)` 和 `(project-root)` 告訴你編輯器目前的位置。命令不能使用編輯器內建命令的名稱。
+`:user.note today` 會開啟 `notes/today.md`。除了代表命令列其餘部分的 `command-arg`，還有 `command-bang`（是否有 `!`）和 `command-count`（按鍵前輸入的次數，或 `nil`），`run` 的第三個參數就是它：`(run "motion.down" "" 3)`。`(current-file)` 和 `(project-root)` 告訴你編輯器目前的位置。命令不能使用編輯器內建命令的名稱。
 
 一個本身就有綁定、同時也是較長綁定開頭的按鍵（例如會向右移動的 `space`），會等待一秒讓你輸入其餘部分，然後才執行。`(set-option 'key-timeout 300)` 可設定另一個等待時間，單位為毫秒；設為 `nil` 則會一直等到下一個按鍵，不論多久。
 

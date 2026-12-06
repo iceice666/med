@@ -415,7 +415,16 @@ impl Keymap {
     /// The command `keys` are bound to; `None` for unbound keys and for
     /// keys bound to other keys.
     pub fn command(&self, mode: MapMode, keys: &str) -> Option<&str> {
-        match self.maps[mode as usize].get(&parse_keys(keys))? {
+        self.command_in(None, mode, keys)
+    }
+
+    /// [`Keymap::command`] in a buffers' table, or the mode's own.
+    pub fn command_in(&self, table: Option<&str>, mode: MapMode, keys: &str) -> Option<&str> {
+        let map = match table {
+            None => &self.maps[mode as usize],
+            Some(name) => &self.tables.get(name)?[mode as usize],
+        };
+        match map.get(&parse_keys(keys))? {
             Action::Builtin(builtin) => command::name(*builtin),
             Action::Host(name) => Some(name),
             Action::Keys(_) => None,

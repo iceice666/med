@@ -66,9 +66,14 @@ pub(crate) struct PutOff {
     /// The file that used it: what it names is found from there.
     from: Option<PathBuf>,
     pub(crate) lazy: spec::Lazy,
-    /// Its module form `:requires` others, which are not used until it
-    /// is loaded.
+    /// It uses others, which are not used until it is loaded: its module
+    /// form `:requires` them, or one of its files says `(use`.
     needs: bool,
+    /// What later uses of it gave `:config`, to be called once it is
+    /// loaded, with the file each was used from.
+    configs: Vec<(Option<PathBuf>, Value)>,
+    /// What stands in for it.
+    made: Made,
 }
 
 impl Plugin {
@@ -129,11 +134,12 @@ pub(crate) fn define_functions(interp: &mut Interp) {
     interp.define_native("plugin-load", Arity::between(1, 2), |call, args| {
         let name = args[0].as_str()?.to_string();
         let entered = args.get(1).cloned();
-        let before = script::hook_functions("buffer-entered", app(call)?).len();
+        let before = script::hook_functions("buffer-entered", app(call)?);
         let loaded = load_put_off(call, &name)?;
         if loaded && let Some(path) = entered {
-            let added = script::hook_functions("buffer-entered", app(call)?);
-            for function in added.iter().skip(before) {
+            let now = script::hook_functions("buffer-entered", app(call)?);
+            let added = now.iter().filter(|function| !before.contains(function));
+            for function in added {
                 if let Err(error) =
                     call.interp
                         .call(function, std::slice::from_ref(&path), call.host)
@@ -254,9 +260,11 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
     }
     let canonical = std::fs::canonicalize(&entry).unwrap_or_else(|_| entry.clone());
     plugin.entry = Some(canonical.clone());
-    // Put off, unless a file of its language is up already.
+    // Put off, unless a file of its language is up already, or it was
+    // needed before the init file was run again.
     let up = script::languages_up(cx);
     let put_off = !spec.lazy.is_empty()
+        && !script::was_loaded(&plugin.name, cx)
         && !up
             .iter()
             .any(|language| spec.lazy.languages.contains(language));
@@ -273,6 +281,9 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
                 ErrorKind::Raised,
                 format!("use: {} is being loaded already", spec.written),
             ));
+        }
+        if earlier.put_off.is_some() {
+            return used_again_put_off(call, args, &spec, at, put_off, header.is_some());
         }
         if earlier.loaded {
             if spec.disabled {
@@ -319,7 +330,7 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
     if put_off {
         // What can be wrong, a key table there is not, is found before
         // any of it is done.
-        let stand_ins = match stand_in_program(&plugin.name, &spec.lazy, cx) {
+        let stand_ins = match stand_in_program(&plugin.name, &spec.lazy, 0, cx) {
             Ok(stand_ins) => stand_ins,
             Err(error) => {
                 let message = format!("{}: {error}", spec.written);
@@ -332,7 +343,10 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
             lazy: spec.lazy.clone(),
             needs: header
                 .as_ref()
-                .is_some_and(|header| !header.requires.is_empty()),
+                .is_some_and(|header| !header.requires.is_empty())
+                || uses_others(&canonical, &spec.kind),
+            configs: Vec::new(),
+            made: Made::default(),
         });
         let module = match header {
             Some(_) => plugin.name.clone(),
@@ -341,14 +355,23 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
         cx.global_mut::<Script>().plugins.push(plugin);
         // A name `defcommand` will not take: what was made stays, but
         // the plugin is not put off, and the init file goes on.
-        if let Err(error) = stand_in(call, stand_ins, &canonical, module) {
-            let cx = app(call)?;
-            let message = format!("{}: {error}", spec.written);
-            if let Some(plugin) = find(cx, &canonical) {
+        let made = stand_in(call, stand_ins, &canonical, module);
+        let cx = app(call)?;
+        let Some(plugin) = find(cx, &canonical) else {
+            return Ok(Value::Nil);
+        };
+        match made {
+            Ok(made) => {
+                if let Some(put_off) = &mut plugin.put_off {
+                    put_off.made = made;
+                }
+            }
+            Err(error) => {
+                let message = format!("{}: {error}", spec.written);
                 plugin.put_off = None;
                 plugin.error = Some(message.clone());
+                script::tell(cx, message);
             }
-            script::tell(cx, message);
         }
         return Ok(Value::Nil);
     }
@@ -582,6 +605,135 @@ fn shown(path: &Path) -> String {
     crate::workspace::tilde(&path.display().to_string())
 }
 
+/// `use` of a plugin put off by a `use` before (at `at` in the list):
+/// wanted now (`put_off` is false), it is loaded now, and then as used
+/// again; else what this one puts it off until stands in for it too, and
+/// its `:config` is called once it is loaded, after the first's.
+fn used_again_put_off(
+    call: &mut Call<'_>,
+    args: &[Value],
+    spec: &Spec,
+    at: usize,
+    put_off: bool,
+    has_module: bool,
+) -> Result<Value, Error> {
+    let cx = app(call)?;
+    let earlier = &cx.global::<Script>().plugins[at];
+    let (name, entry) = (earlier.name.clone(), earlier.entry.clone());
+    if spec.disabled {
+        let message = format!(
+            "{}: it is put off already, by a use before: :disabled does nothing",
+            spec.written
+        );
+        script::tell(cx, message);
+        return Ok(Value::Nil);
+    }
+    if !put_off {
+        if !load_put_off(call, &name)? {
+            return Ok(Value::Nil);
+        }
+        // Used again as it is loaded: what was said as it was is not
+        // said again.
+        let said = script::said_count(app(call)?);
+        let used = use_plugin(call, args);
+        script::forget_said_again(said, app(call)?);
+        return used;
+    }
+    let keys_before = (earlier.put_off.as_ref()).map_or(0, |put_off| put_off.lazy.keys.len());
+    let stand_ins = match stand_in_program(&name, &spec.lazy, keys_before, cx) {
+        Ok(stand_ins) => stand_ins,
+        Err(error) => {
+            script::tell(cx, format!("{}: {error}", spec.written));
+            return Ok(Value::Nil);
+        }
+    };
+    let Some(entry) = entry else {
+        return Ok(Value::Nil);
+    };
+    let module = match has_module {
+        true => name.clone(),
+        false => "user".to_string(),
+    };
+    let made = stand_in(call, stand_ins, &entry, module);
+    let cx = app(call)?;
+    let from = script::loading_path(cx);
+    let plugins = &mut cx.global_mut::<Script>().plugins;
+    let Some(put_off) = plugins
+        .iter_mut()
+        .find(|plugin| plugin.name == name)
+        .and_then(|plugin| plugin.put_off.as_mut())
+    else {
+        return Ok(Value::Nil);
+    };
+    put_off
+        .configs
+        .extend(spec.config.clone().map(|config| (from, config)));
+    let lazy = &mut put_off.lazy;
+    lazy.commands.extend(spec.lazy.commands.iter().cloned());
+    lazy.languages.extend(spec.lazy.languages.iter().cloned());
+    lazy.keys.extend(spec.lazy.keys.iter().cloned());
+    match made {
+        Ok(made) => {
+            put_off.made.keys.extend(made.keys);
+            put_off.made.hooks.extend(made.hooks);
+        }
+        Err(error) => script::tell(cx, format!("{}: {error}", spec.written)),
+    }
+    Ok(Value::Nil)
+}
+
+/// How deep in a plugin's directories its files are read for `use`.
+const USES_DEPTH: usize = 4;
+
+/// Whether the plugin, its entry file `entry`, may use other plugins,
+/// which are not known until it is loaded: whether a form in one of its
+/// files is a `(use ...)`. Of med's examples, which share a directory,
+/// only its own file is read; of another, the files in its directory, as
+/// deep as [`USES_DEPTH`], links not followed.
+fn uses_others(entry: &Path, kind: &Kind) -> bool {
+    match (kind, entry.parent()) {
+        (Kind::Med(_), _) | (_, None) => file_uses(entry),
+        (_, Some(dir)) => dir_uses(dir, USES_DEPTH),
+    }
+}
+
+fn dir_uses(dir: &Path, depth: usize) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            return false;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => depth > 0 && dir_uses(&path, depth - 1),
+            Ok(kind) if kind.is_file() => {
+                path.extension()
+                    .is_some_and(|extension| extension == "mlisp")
+                    && file_uses(&path)
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Whether a form in the file is a `(use ...)`, at any depth: what is
+/// in a comment or text is not.
+fn file_uses(path: &Path) -> bool {
+    fn uses(value: &Value) -> bool {
+        let Value::Pair(pair) = value else {
+            return false;
+        };
+        matches!(&pair.car, Value::Symbol(head) if &*head.name() == "use") || value.iter().any(uses)
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    // A file that cannot be read as forms may say anything.
+    med_lisp::read(&text).map_or(true, |forms| forms.iter().any(uses))
+}
+
 /// What `use` was given, without what the plugin is put off until.
 fn without_lazy(args: &[Value]) -> Vec<Value> {
     let mut kept = args[..1.min(args.len())].to_vec();
@@ -601,18 +753,40 @@ fn without_lazy(args: &[Value]) -> Vec<Value> {
 struct StandIns {
     program: String,
     things: Vec<Thing>,
+    /// For each of the keys: the command bound to them, the table, and
+    /// the keys.
+    keys: Vec<(String, Value, String)>,
+}
+
+/// What stands in for a plugin put off, to be taken away once it is
+/// loaded, if nothing else needs it then.
+#[derive(Default)]
+pub(crate) struct Made {
+    /// Where it was made, as `:help` says it was.
+    source: Option<script::Source>,
+    /// For each of the keys: the command bound to them, its function,
+    /// the table and the keys.
+    keys: Vec<(String, Value, Value, String)>,
+    /// What was added to buffer-entered.
+    hooks: Vec<Value>,
 }
 
 /// Stand in for a plugin put off until it is needed: a command of each
 /// name it is put off until, which loads it and runs its own; a command
 /// bound to each of the keys, which loads it and types them again, in an
 /// editor's modes; and a function added to buffer-entered, which loads
-/// it once a file of one of the languages is entered.
+/// it once a file of one of the languages is entered. `keys_before` is
+/// how many keys stand in for it already, from a `use` before.
 ///
 /// The names the program calls are core's (`core/run`), so the init file
 /// or a plugin that defines its own `run` does not change it. A key
 /// table there is not is found here, before any of it is done.
-fn stand_in_program(name: &str, lazy: &spec::Lazy, cx: &gpui::App) -> Result<StandIns, Error> {
+fn stand_in_program(
+    name: &str,
+    lazy: &spec::Lazy,
+    keys_before: usize,
+    cx: &gpui::App,
+) -> Result<StandIns, Error> {
     let quoted = |text: &str| Value::from(text).to_string();
     let plugin = quoted(name);
     // Said when it is wanted again after it failed to load.
@@ -622,6 +796,7 @@ fn stand_in_program(name: &str, lazy: &spec::Lazy, cx: &gpui::App) -> Result<Sta
     );
     let mut program = String::new();
     let mut things = Vec::new();
+    let mut keys_made = Vec::new();
     for command in &lazy.commands {
         let named = quoted(command);
         let missing = quoted(&format!("{name} is loaded, but has no command {command}"));
@@ -630,7 +805,7 @@ fn stand_in_program(name: &str, lazy: &spec::Lazy, cx: &gpui::App) -> Result<Sta
              \x20 (fn ()\n\
              \x20   (cond ((core/plugin-load {plugin})\n\
              \x20          (core/run (if core/command-bang (core/str {named} \"!\") {named})\n\
-             \x20                    core/command-arg))\n\
+             \x20                    core/command-arg core/command-count))\n\
              \x20         ((core/get (core/plugin-info {plugin}) :loaded)\n\
              \x20          (core/message {missing}))\n\
              \x20         {failed})))\n",
@@ -639,14 +814,18 @@ fn stand_in_program(name: &str, lazy: &spec::Lazy, cx: &gpui::App) -> Result<Sta
         things.push(Thing::Command(command.clone()));
     }
     for (at, (table, keys)) in lazy.keys.iter().enumerate() {
-        let command = match lazy.keys.len() {
-            1 => format!("{name}.load"),
-            _ => format!("{name}.load_{}", at + 1),
+        let command = match (keys_before, lazy.keys.len()) {
+            (0, 1) => format!("{name}.load"),
+            _ => format!("{name}.load_{}", keys_before + at + 1),
         };
         let mode = matches!(table, Value::Symbol(table)
             if script::MODES.iter().any(|(mode, _)| *mode == &*table.name()));
+        // Typed again, with the count typed before them.
         let again = match mode {
-            true => format!("(core/feed-keys {})", quoted(keys)),
+            true => format!(
+                "(core/feed-keys (if core/command-count (core/str core/command-count {keys}) {keys}))",
+                keys = quoted(keys)
+            ),
             false => "nil".to_string(),
         };
         program.push_str(&format!(
@@ -659,7 +838,8 @@ fn stand_in_program(name: &str, lazy: &spec::Lazy, cx: &gpui::App) -> Result<Sta
             quoted(&command),
         ));
         things.push(script::key_thing(table, &Value::from(keys.as_str()), cx)?);
-        things.push(Thing::Command(command));
+        things.push(Thing::Command(command.clone()));
+        keys_made.push((command, table.clone(), keys.clone()));
     }
     if !lazy.languages.is_empty() {
         let languages: Vec<String> = lazy.languages.iter().map(|l| quoted(l)).collect();
@@ -671,21 +851,28 @@ fn stand_in_program(name: &str, lazy: &spec::Lazy, cx: &gpui::App) -> Result<Sta
             languages.join(" ")
         ));
     }
-    Ok(StandIns { program, things })
+    Ok(StandIns {
+        program,
+        things,
+        keys: keys_made,
+    })
 }
 
 /// Run what [`stand_in_program`] made, and say what it did is the
 /// plugin's: `module` is the one its file is in, `user` if it has none.
+/// What it made is given back, to be taken away once the plugin is
+/// loaded.
 fn stand_in(
     call: &mut Call<'_>,
     stand_ins: StandIns,
     entry: &Path,
     module: String,
-) -> Result<(), Error> {
+) -> Result<Made, Error> {
     let cx = app(call)?;
     let before: Vec<usize> = (stand_ins.things.iter())
         .map(|thing| script::owner_count(thing, cx))
         .collect();
+    let hooks_before = script::hook_functions("buffer-entered", cx);
     call.interp
         .eval_user_file(&stand_ins.program, None, call.host)?;
     let cx = app(call)?;
@@ -696,28 +883,107 @@ fn stand_in(
     for (thing, before) in stand_ins.things.into_iter().zip(before) {
         script::set_owner(thing, before, source.clone(), cx);
     }
-    Ok(())
+    let commands = cx.global::<crate::commands::Commands>();
+    let keys = (stand_ins.keys.into_iter())
+        .filter_map(|(command, table, keys)| match commands.handler(&command) {
+            Some(crate::commands::Handler::Script(function)) => {
+                Some((command, function, table, keys))
+            }
+            _ => None,
+        })
+        .collect();
+    let hooks = script::hook_functions("buffer-entered", cx)
+        .into_iter()
+        .filter(|function| !hooks_before.contains(function))
+        .collect();
+    Ok(Made {
+        source: Some(source),
+        keys,
+        hooks,
+    })
+}
+
+/// Take away what stood in for a plugin, now it is loaded: what was
+/// added to buffer-entered, and each command bound to keys the plugin
+/// bound to its own. A command the plugin is put off until stays, as
+/// the plugin's own is run in its place, or it says there is none.
+fn take_away(made: Made, cx: &mut gpui::App) {
+    let Made {
+        source,
+        keys,
+        hooks,
+    } = made;
+    for (command, function, table, keys) in keys {
+        let bound = script::bound_command(&table, &keys, cx);
+        let ours = matches!(
+            cx.global::<crate::commands::Commands>().handler(&command),
+            Some(crate::commands::Handler::Script(now)) if now == function
+        );
+        if !ours || bound.as_deref() == Some(command.as_str()) {
+            continue;
+        }
+        cx.global_mut::<crate::commands::Commands>()
+            .remove(&command);
+        if let Some(source) = &source {
+            script::forget_owner(&Thing::Command(command), source, cx);
+        }
+    }
+    script::remove_hooks("buffer-entered", &hooks, cx);
 }
 
 /// Load the plugin called `name` that `use` put off, now, as `use` would
-/// have then. Whether it was loaded.
+/// have then, and where it was in the list of plugins. Whether it was
+/// loaded.
 fn load_put_off(call: &mut Call<'_>, name: &str) -> Result<bool, Error> {
     let cx = app(call)?;
     let plugins = &mut cx.global_mut::<Script>().plugins;
-    let Some(put_off) = plugins
-        .iter_mut()
-        .find(|plugin| plugin.name == name)
-        .and_then(|plugin| plugin.put_off.take())
+    let Some(at) = plugins
+        .iter()
+        .position(|plugin| plugin.name == name && plugin.put_off.is_some())
     else {
         return Ok(false);
     };
-    let PutOff { args, from, .. } = put_off;
-    script::as_if_loading(call, from, |call| use_plugin(call, &args))??;
+    // `use` makes it again, as it would have then.
+    let mut earlier = plugins.remove(at);
+    let Some(put_off) = earlier.put_off.take() else {
+        return Ok(false);
+    };
+    let said = script::said_count(cx);
+    let PutOff {
+        args,
+        from,
+        configs,
+        made,
+        ..
+    } = put_off;
+    let used = script::as_if_loading(call, from, |call| use_plugin(call, &args))?;
     let cx = app(call)?;
-    let plugins = &cx.global::<Script>().plugins;
-    Ok(plugins
-        .iter()
-        .any(|plugin| plugin.name == name && plugin.loaded))
+    let plugins = &mut cx.global_mut::<Script>().plugins;
+    let Some(now) = plugins.iter().rposition(|plugin| plugin.name == name) else {
+        // `use` went wrong before it kept the plugin: kept as it was.
+        let message = match &used {
+            Err(error) => error.message.clone(),
+            Ok(_) => format!("{name} could not be loaded"),
+        };
+        earlier.error = Some(message);
+        plugins.insert(at.min(plugins.len()), earlier);
+        return used.map(|_| false);
+    };
+    let plugin = plugins.remove(now);
+    let entry = plugin.entry.clone();
+    let loaded = plugin.loaded;
+    plugins.insert(at.min(plugins.len()), plugin);
+    script::forget_said_again(said, cx);
+    if loaded {
+        take_away(made, cx);
+        // What later uses of it gave `:config`, in their order.
+        if let Some(entry) = entry {
+            for (from, config) in configs {
+                script::as_if_loading(call, from, |call| configure(call, &entry, Some(config)))?;
+            }
+        }
+    }
+    used.map(|_| loaded)
 }
 
 /// For `import`, and for a function kept from before a reload: a plugin
@@ -735,4 +1001,43 @@ pub(crate) fn load_for_import(call: &mut Call<'_>, name: med_lisp::Symbol) -> Re
         load_put_off(call, &name)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_that_uses_others_is_known_by_its_forms() {
+        let dir = std::env::temp_dir().join(format!("med-plugin-uses-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |path: &str, text: &str| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let local = Kind::Local("x".into());
+        // Said in a comment, or in text, it is not.
+        write(
+            "a/init.mlisp",
+            "; (use \"med:dired\")\n(def x \"(use y)\")\n",
+        );
+        assert!(!uses_others(&dir.join("a/init.mlisp"), &local));
+        // A form, however deep, in any file of it.
+        write("a/more/deep.mlisp", "(when true (use \"gh:b/c\"))\n");
+        assert!(uses_others(&dir.join("a/init.mlisp"), &local));
+        // Of med's examples, only its own file.
+        write("ex/one.mlisp", "(module one)\n");
+        write("ex/two.mlisp", "(use \"med:one\")\n");
+        let med = Kind::Med("one".into());
+        assert!(!uses_others(&dir.join("ex/one.mlisp"), &med));
+        // A link to a directory above is not followed.
+        #[cfg(unix)]
+        {
+            write("loop/init.mlisp", "(module l)\n");
+            std::os::unix::fs::symlink(&dir, dir.join("loop/up")).unwrap();
+            assert!(!uses_others(&dir.join("loop/init.mlisp"), &local));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

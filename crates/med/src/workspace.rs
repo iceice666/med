@@ -857,6 +857,8 @@ impl Workspace {
             };
             (now, read.path.clone(), read.language_name().to_string())
         };
+        // As it is now: a file saved under another name may be of another.
+        script::set_language_up(cx.entity_id(), Some(&language), cx);
         if self.seen.as_ref() == Some(&now) {
             return;
         }
@@ -877,7 +879,6 @@ impl Workspace {
         };
         let mode_now = med_lisp::Value::symbol(crate::buffer_api::mode_name(now.mode));
         if same.is_none() {
-            script::set_language_up(cx.entity_id(), Some(language), cx);
             let path = path.map_or(med_lisp::Value::Nil, |path| {
                 med_lisp::Value::from(path.display().to_string())
             });

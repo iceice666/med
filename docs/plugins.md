@@ -166,10 +166,15 @@ it until then.
 - What the init file does after the `use` is done before the plugin
   is loaded, and the plugin then does what it does over it: to bind
   its keys another way, or set its options, do it in `:config`.
-- A reload puts it off again. In a tab it made, a function it gave the
-  tab (what `:w` does there, say) loads it again when it is called, if
-  the plugin has a `module` form; the keys of the plugin's own key
-  tables do nothing until it is loaded again.
+- Once it is loaded, a reload loads it again at once, so what it made
+  goes on working; one not needed yet is put off again.
+- Used again, it stands in for what that `use` puts it off until too,
+  and its `:config` is called after the first's; a `use` that does not
+  put it off loads it then.
+- The `big.load` commands, and what waits for a file of its language,
+  are taken away once it is loaded, unless it bound nothing else to
+  the keys. A count typed before the keys, or the command, is passed
+  on.
 
 ## The plugins screen
 
