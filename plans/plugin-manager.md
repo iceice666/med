@@ -342,7 +342,7 @@ repo 的說明和 star 數在搜尋時直接拿 GitHub 的（§5.1），不用�
 - [x] **M7 examples 改成插件**：每個 example 加 `module` 表單；`med:` 縮寫和 `MED_EXAMPLES_DIR`；`examples/init.mlisp` 改用 `use`；`:install_default_config` 改寫；README 和文件更新。
 - [x] **M8 `plugin.check`**：衝突、缺漏、不一致、錯誤、載入耗時。
 - [x] **M9 管理畫面和搜尋**：`examples/plugins.mlisp`、§5 其餘函式、GitHub topic 搜尋；`docs/plugins.md`、`docs/plugins.zh-TW.md`。
-- [ ] **M10 延遲載入**：`:on-command`、`:on-language`、`:on-key`。
+- [x] **M10 延遲載入**：`:on-command`、`:on-language`、`:on-key`。
 
 ## 11. 決定紀錄與待決定的問題
 
