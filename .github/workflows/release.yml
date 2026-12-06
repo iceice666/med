@@ -122,6 +122,19 @@ jobs:
           cargo install cargo-about --locked --features cli
       - name: Build
         run: cargo build -p med --release
+      # cargo-packager keeps the AppRun it downloads with mode 0764 and
+      # copies it into the AppDir as it is; appimagetool refuses an AppRun
+      # others cannot run. Fetched here, from where cargo-packager 0.11
+      # fetches it, it is runnable by all, and cargo-packager uses it.
+      - name: Fetch AppRun
+        if: runner.os == 'Linux'
+        run: |
+          arch="$(uname -m)"
+          dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/AppRun-$arch" \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$arch"
+          chmod 755 "$dir/AppRun-$arch"
       # A relative --out-dir is taken from crates/med, so give a full path.
       # The AppImage tools run unpacked, needing no FUSE on the runner.
       - name: Package
