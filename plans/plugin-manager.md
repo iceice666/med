@@ -327,7 +327,9 @@ repo 的說明和 star 數在搜尋時直接拿 GitHub 的（§5.1），不用�
 - [x] **M0 完整重載**：`reset_all` 清掉 §2.1 表裡的全域狀態，換新 `Interp`；重入時延後重載；回呼帶世代編號；`workspace.reload_init` 改用它（`plugin.reload` 這個名稱等 M3 有插件時再加）；測試。這一步不需要任何插件概念就有價值（改了 init 檔重載會正確）。
   - 每個 tab 自己的東西（鍵表、`:w` 回呼、tab 自己的選項、decoration）**保留**，否則開著的 oil、dired 會失去鍵和 `:w`。舊的 closure 在新 interpreter 裡會找到重新定義的名稱，所以照樣能用。停用插件後要清掉它的 decoration 和 tab 選項，等 M2 有 ownership 再做。
 - [x] **M1 module 系統**（`med-lisp`）：D9 的全部規則、`in-module`；`docs/lisp.md` 的 module 一節。只動 `med-lisp` 和 host 定義 `core` 的地方。
-- [ ] **M2 錯誤隔離 + ownership**：每個插件各自 catch 錯誤；`Script` 記目前的來源；`defcommand`、`bind`、`defpanel`、`add-hook`、`set-option` 記 owner；`:help` 顯示來源。
+- [x] **M2 錯誤隔離 + ownership**：每個插件各自 catch 錯誤；`Script` 記目前的來源；`defcommand`、`bind`、`defpanel`、`add-hook`、`set-option` 記 owner；`:help` 顯示來源。
+  - 隔離做在 `load`：被載入檔案裡的錯誤變成訊息、`load` 回傳 `nil`，載入它的檔案繼續跑；找不到或讀不到的檔案仍然是錯誤。`take_message` 只顯示最後一則，多個錯誤要等 M8 `plugin.check` 一次列出。
+  - owner 記在 `Script.owners`（檔案 + module，同一來源連續做不重複記），`reset_all` 清空。`:help` 顯示「Defined in X, over Y」和每個鍵的「bound in」。
 - [ ] **M3 `use` 本機目錄**：`use` 解析、從 `module` 表單讀 metadata、只支援本機路徑；`:disabled`、`:config`、`:path`、`:entry`；`(plugins)`、`(modules)`。
 - [ ] **M4 `med-git` 和 store**：clone、fetch、rev-parse、每個 SHA 一個 worktree；`plugin.install`、lockfile 寫入；`use "gh:..."` 從 store 載入；宣告和 lockfile 不一致時提醒。
 - [ ] **M5 sync / update / rollback / enable / disable / remove / clean / eject**：更新兩步確認、log 和 diff；`state.json`。
