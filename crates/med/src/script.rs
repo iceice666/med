@@ -205,6 +205,10 @@ pub struct Script {
     init_finished: bool,
     /// Set to stop the search that is under way: a new one takes over.
     pub(crate) search: Arc<AtomicBool>,
+    /// The language of the tab up in each workspace, as it was when it
+    /// was entered: kept to be known while a workspace is being changed,
+    /// when it cannot be read.
+    languages_up: HashMap<gpui::EntityId, String>,
 }
 
 impl Global for Script {}
@@ -340,6 +344,7 @@ fn new_interp() -> Interp {
     crate::buffer_api::define_functions(&mut interp);
     crate::lsp_config::define_functions(&mut interp);
     crate::plugins::define_functions(&mut interp);
+    interp.set_module_loader(Some(crate::plugins::load_for_import));
     for (name, value) in INVOCATION.iter().zip(invocation(&Args::default())) {
         interp.define(name, value);
     }
@@ -367,6 +372,7 @@ pub fn init(cx: &mut App) {
         plugins: Vec::new(),
         init_finished: false,
         search: Arc::default(),
+        languages_up: HashMap::new(),
     });
 }
 
@@ -1019,6 +1025,102 @@ fn run_loaded(
         cx.global_mut::<Script>().loading.pop();
     }
     Ok(result)
+}
+
+/// The file on this computer being loaded, if one is.
+pub(crate) fn loading_path(cx: &App) -> Option<PathBuf> {
+    match &cx.global::<Script>().loading.last()?.from {
+        Place::File(path) => Some(path.clone()),
+        Place::GitHub(_) => None,
+    }
+}
+
+/// Do `then` as if the file `path` were being loaded: what it names is
+/// found from there, as it would be had it been done then.
+pub(crate) fn as_if_loading<T>(
+    call: &mut Call<'_>,
+    path: Option<PathBuf>,
+    then: impl FnOnce(&mut Call<'_>) -> T,
+) -> Result<T, Error> {
+    let Some(path) = path else {
+        return Ok(then(call));
+    };
+    let loading = Loading {
+        from: Place::File(path),
+        fetch: false,
+    };
+    app(call)?.global_mut::<Script>().loading.push(loading);
+    let result = then(call);
+    if let Ok(cx) = call.host::<App>() {
+        cx.global_mut::<Script>().loading.pop();
+    }
+    Ok(result)
+}
+
+/// The functions added to `hook`, the first first.
+pub(crate) fn hook_functions(hook: &str, cx: &App) -> Vec<Value> {
+    cx.global::<Script>()
+        .hooks
+        .get(hook)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// How many have been said to do `thing`: see [`set_owner`].
+pub(crate) fn owner_count(thing: &Thing, cx: &App) -> usize {
+    cx.global::<Script>().owners.get(thing).map_or(0, Vec::len)
+}
+
+/// Say that `source` did `thing` last, for what is done for another, as
+/// a plugin's stand-ins are: in place of who was said to since there
+/// were `before` of them, as [`owner_count`] gave.
+pub(crate) fn set_owner(thing: Thing, before: usize, source: Source, cx: &mut App) {
+    let owners = cx.global_mut::<Script>().owners.entry(thing).or_default();
+    owners.truncate(before);
+    owners.push(source);
+}
+
+/// The language of the tab up in the window the program was started
+/// from, as the status bar names it.
+pub(crate) fn active_language(cx: &App) -> Option<String> {
+    let origin = origin(cx)?;
+    let read = |workspace: &Workspace, cx: &App| {
+        Some(
+            workspace
+                .active_editor()?
+                .read(cx)
+                .language_name()
+                .to_string(),
+        )
+    };
+    origin.workspace.read_with(cx, read).ok().flatten()
+}
+
+/// Say that the tab up in `workspace` is of `language`, or that there is
+/// none: see [`languages_up`].
+pub(crate) fn set_language_up(workspace: gpui::EntityId, language: Option<String>, cx: &mut App) {
+    let up = &mut cx.global_mut::<Script>().languages_up;
+    match language {
+        Some(language) => up.insert(workspace, language),
+        None => up.remove(&workspace),
+    };
+}
+
+/// The languages of the tabs up, as they were when each was entered: in
+/// the window the program was started from, or, for the init file, which
+/// no window starts, in every window.
+pub(crate) fn languages_up(cx: &App) -> Vec<String> {
+    let up = &cx.global::<Script>().languages_up;
+    let workspaces: Vec<gpui::EntityId> = match origin_id(cx) {
+        Some(origin) => vec![origin],
+        None => (crate::workspace::all(cx).iter())
+            .map(|(_, workspace)| workspace.entity_id())
+            .collect(),
+    };
+    workspaces
+        .iter()
+        .filter_map(|workspace| up.get(workspace).cloned())
+        .collect()
 }
 
 /// Run a plugin's file, at `path`: see [`run_loaded`].
@@ -1848,13 +1950,7 @@ fn define_functions(interp: &mut Interp) {
     // (buffer-language): the language of the tab up, as the status bar
     // names it ("rust", "markdown", "text" for none); nil for no tab.
     interp.define_native("buffer-language", 0, |call, _| {
-        let cx = app(call)?;
-        let language = origin(cx).and_then(|origin| {
-            let read = |workspace: &Workspace, cx: &App| {
-                Some(workspace.active_editor()?.read(cx).language_name())
-            };
-            origin.workspace.read_with(cx, read).ok().flatten()
-        });
+        let language = active_language(app(call)?);
         Ok(language.map_or(Value::Nil, Value::from))
     });
 

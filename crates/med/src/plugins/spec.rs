@@ -29,9 +29,27 @@ pub(crate) struct Spec {
     pub(crate) disabled: bool,
     /// `:config`: a function to call once it is loaded.
     pub(crate) config: Option<Value>,
+    /// What it is loaded on, if not at once.
+    pub(crate) lazy: Lazy,
 }
 
-const OPTIONS: &str = "ref path entry disabled config";
+/// What a plugin `use` puts off is loaded on, the first time: a command
+/// run (`:on-command`), a file of a language entered (`:on-language`),
+/// keys typed (`:on-key`, each a table and keys, as `bind` takes them).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Lazy {
+    pub(crate) commands: Vec<String>,
+    pub(crate) languages: Vec<String>,
+    pub(crate) keys: Vec<(Value, String)>,
+}
+
+impl Lazy {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.commands.is_empty() && self.languages.is_empty() && self.keys.is_empty()
+    }
+}
+
+const OPTIONS: &str = "ref path entry disabled config on-command on-language on-key";
 
 /// What `(use source :option value ...)` asks for.
 pub(crate) fn parse(args: &[Value]) -> Result<Spec, Error> {
@@ -55,6 +73,7 @@ pub(crate) fn parse(args: &[Value]) -> Result<Spec, Error> {
         entry: None,
         disabled: false,
         config: None,
+        lazy: Lazy::default(),
     };
     let mut options = args[1..].iter();
     while let Some(option) = options.next() {
@@ -102,6 +121,9 @@ pub(crate) fn parse(args: &[Value]) -> Result<Spec, Error> {
                 return Err(wrong(format!("use: :config is a function, not {value}")));
             }
             "config" => spec.config = Some(value.clone()),
+            "on-command" => spec.lazy.commands.extend(names(value, &option)?),
+            "on-language" => spec.lazy.languages.extend(names(value, &option)?),
+            "on-key" => spec.lazy.keys.extend(keys(value)?),
             other => {
                 return Err(wrong(format!("use: :{other} is not an option ({OPTIONS})")));
             }
@@ -111,6 +133,44 @@ pub(crate) fn parse(args: &[Value]) -> Result<Spec, Error> {
         spec.git_ref = default_ref(&spec.kind);
     }
     Ok(spec)
+}
+
+/// A name, as text or a symbol, or a list of them.
+fn names(value: &Value, option: &str) -> Result<Vec<String>, Error> {
+    let one = |value: &Value| match value {
+        Value::Symbol(name) => Ok(name.name().to_string()),
+        Value::Str(_) if !value.as_str()?.is_empty() => Ok(value.as_str()?.to_string()),
+        other => Err(wrong(format!(
+            "use: :{option} is a name, or a list of names, not {other}"
+        ))),
+    };
+    match value {
+        Value::Pair(_) => value.to_vec()?.iter().map(one).collect(),
+        one_value => Ok(vec![one(one_value)?]),
+    }
+}
+
+/// Keys, as `'(normal "<Space>B")`, or a list of them.
+fn keys(value: &Value) -> Result<Vec<(Value, String)>, Error> {
+    let bad = || {
+        wrong(format!(
+            "use: :on-key is a table and keys, as '(normal \"<Space>B\"), or a list of them, not {value}"
+        ))
+    };
+    let one = |value: &Value| match value.to_vec().ok().as_deref() {
+        Some([table @ Value::Symbol(_), keys])
+            if keys.as_str().is_ok_and(|keys| !keys.is_empty()) =>
+        {
+            Ok((table.clone(), keys.as_str()?.to_string()))
+        }
+        _ => Err(bad()),
+    };
+    let all = value.to_vec().map_err(|_| bad())?;
+    match all.first() {
+        Some(Value::Pair(_)) => all.iter().map(one).collect(),
+        Some(_) => Ok(vec![one(value)?]),
+        None => Err(bad()),
+    }
 }
 
 /// The ref a plugin is installed for when `use` gives none: for med's
@@ -254,6 +314,22 @@ mod tests {
         let spec = parse(&read(r#""~/code" :path "../other""#)).unwrap();
         assert_eq!(spec.path.as_deref(), Some("../other"));
 
+        let spec = parse(&read(
+            r#""~/rss" :on-command ("rss.open" rss.toggle) :on-language zig
+               :on-key (normal "<Space>B") :on-key ((normal "x") (visual "y"))"#,
+        ))
+        .unwrap();
+        assert_eq!(spec.lazy.commands, ["rss.open", "rss.toggle"]);
+        assert_eq!(spec.lazy.languages, ["zig"]);
+        let keys: Vec<String> = spec
+            .lazy
+            .keys
+            .iter()
+            .map(|(table, keys)| format!("{table} {keys}"))
+            .collect();
+        assert_eq!(keys, ["normal <Space>B", "normal x", "visual y"]);
+        assert!(parse(&read(r#""~/rss""#)).unwrap().lazy.is_empty());
+
         let spec = parse(&read(r#""med:picker""#)).unwrap();
         assert_eq!(spec.kind, Kind::Med("picker".into()));
         let spec = parse(&read(r#""~/code/med-mine""#)).unwrap();
@@ -298,7 +374,15 @@ mod tests {
             (r#""~/mine" :entry zen"#, "use: :entry is text, not zen"),
             (
                 r#""~/mine" :on-key 5"#,
-                "use: :on-key is not an option (ref path entry disabled config)",
+                "use: :on-key is a table and keys, as '(normal \"<Space>B\"), or a list of them, not 5",
+            ),
+            (
+                r#""~/mine" :on-command 5"#,
+                "use: :on-command is a name, or a list of names, not 5",
+            ),
+            (
+                r#""~/mine" :lazy true"#,
+                "use: :lazy is not an option (ref path entry disabled config on-command on-language on-key)",
             ),
             (
                 r#""~/mine" "zen""#,

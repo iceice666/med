@@ -68,6 +68,7 @@
 (defn plugins-status (plugin)
   (cond ((not (get plugin :installed)) "not installed")
         ((not (get plugin :enabled)) "off")
+        ((get plugin :put-off) "put off")
         ((get plugin :error) (if (get plugin :loaded) "config failed" "failed"))
         ((get plugin :loaded) "loaded")
         (true "not loaded")))

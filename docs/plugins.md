@@ -136,6 +136,41 @@ directory in the repository:
   for git) into `$MED_STATE_DIR/plugins/github.com/<owner>/<repo>/git`,
   and each commit is checked out beside it, in `worktrees/<sha>`.
 
+## Loading a plugin when it is needed
+
+With many plugins, one can be put off until it is needed: `use` then
+checks it is there, but runs nothing in it, and something stands in for
+it until then.
+
+```lisp
+(use "gh:someone/med-rss" :on-command "rss.open")    ; when :rss.open is run
+(use "gh:someone/med-zig" :on-language "zig")        ; when a zig file is entered
+(use "gh:someone/med-big" :on-key '(normal "<Space>B")) ; when the keys are typed
+```
+
+- `:on-command` stands in for the command (or each in a list): run, it
+  loads the plugin, then runs the plugin's own, with what was given it.
+- `:on-key` binds the keys (a table and keys as `bind` takes them,
+  quoted, or a list of such) to a command that loads the plugin,
+  `big.load` (`big.load_1`, `big.load_2` for several); in an editor's
+  mode the keys are then typed again, for what the plugin bound them
+  to.
+- `:on-language` loads it once a file of the language (as the status
+  bar names it) is entered, or at once if one is up; what the plugin
+  adds to `buffer-entered` is told of that file.
+- A plugin put off is loaded too when another `:requires` it, or
+  `import`s its module.
+- What stands in for it is its own: `:help` and `plugin-owner` say so.
+  `:plugin.check` lists the plugins put off, and what for. `use` gives
+  `nil` for one put off, and its `:config` is called once it is loaded.
+- What the init file does after the `use` is done before the plugin
+  is loaded, and the plugin then does what it does over it: to bind
+  its keys another way, or set its options, do it in `:config`.
+- A reload puts it off again. In a tab it made, a function it gave the
+  tab (what `:w` does there, say) loads it again when it is called, if
+  the plugin has a `module` form; the keys of the plugin's own key
+  tables do nothing until it is loaded again.
+
 ## The plugins screen
 
 `med:plugins` (one of med's examples, in the init file
@@ -176,8 +211,9 @@ asked.
 A screen of one's own can be made with what `med:plugins` uses:
 
 - `(plugins)`: what `use` was given since the init file last ran, each
-  as `(:name :source :ref :sha :installed :enabled :loaded :error
-  :load-ms)`.
+  as `(:name :source :ref :sha :installed :enabled :loaded :put-off
+  :error :load-ms)`, `:put-off` true for one not loaded until it is
+  needed.
 - `(plugin-info name)`: all of that for one plugin, with what its
   `module` form says (`:description :requires :med`), its `:entry`
   file, the names it `:exports`, and what it `:did`: each a command,
@@ -202,6 +238,10 @@ A screen of one's own can be made with what `med:plugins` uses:
 - `(plugin-add source)`: opens the init file and puts `(use source)` at
   its end, not saved; `source` is `"gh:owner/repo"` or `"owner/repo"`.
   `false` if the init file uses it already.
+- `(plugin-load name)` loads the plugin called `name` that `use` put
+  off, now, and gives whether this loaded it: `false` if it was not put
+  off (one loaded before, say), or did not load. Given a file's path too, what the plugin adds
+  to `buffer-entered` is told of that file, as if it were entered.
 - `(modules)` gives the names of the modules there are, and
   `(module-exports name)` what one exports (`nil` if there is no such
   module).

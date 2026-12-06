@@ -3252,10 +3252,10 @@ fn plugins_are_used_from_directories(cx: &mut TestAppContext) {
     assert_eq!(
         lisp("(car (plugins))", cx),
         "(:name \"harpoon\" :source \"plugins/harpoon\" :ref nil :sha nil :installed true \
-         :enabled true :loaded true :error nil :load-ms 0)"
+         :enabled true :loaded true :put-off false :error nil :load-ms 0)"
             .replace(
                 ":load-ms 0",
-                &format!(":load-ms {}", lisp("(nth 17 (car (plugins)))", cx))
+                &format!(":load-ms {}", lisp("(nth 19 (car (plugins)))", cx))
             )
     );
     assert_eq!(lisp("(nth 5 (nth 7 (plugins)))", cx), "\"v1\"");
@@ -4118,6 +4118,138 @@ fn programs_are_told_of_the_plugins(cx: &mut TestAppContext) {
     );
     assert_eq!(run_line(&ws, "plugin.update!", cx), "Updated zen");
     assert_eq!(lisp("zen/width", cx), "100");
+}
+
+/// A plugin put off until it is needed is loaded then: on its command,
+/// which runs once it is; on its keys, which are typed again; on a file
+/// of its language, which it is told of; on an import of its module.
+/// Until then, what stands in for it is its own.
+#[gpui::test]
+fn plugins_put_off_are_loaded_when_needed(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        ("b.zig", "const b = 1;\n"),
+        (
+            "config/init.mlisp",
+            "(use \"plugins/rss\" :on-command \"rss.open\")\n\
+             (use \"plugins/big\" :on-key '(normal \"Q\"))\n\
+             (use \"plugins/zig\" :on-language \"zig\")\n\
+             (use \"plugins/lib\" :on-command \"lib.never\")\n\
+             (use \"plugins/app\")\n\
+             (use \"plugins/bad\" :on-key '(nowhere \"Z\"))\n\
+             (use \"plugins/worse\" :on-command \"write\")\n\
+             (defn run (line) 'mine)\n",
+        ),
+        ("config/plugins/bad/init.mlisp", "(module bad)\n"),
+        ("config/plugins/worse/init.mlisp", "(module worse)\n"),
+        (
+            "config/plugins/rss/init.mlisp",
+            "(module rss :export (opened))\n\
+             (def opened nil)\n\
+             (defcommand \"rss.open\" \"Open\" (fn () (set! opened command-arg)))\n",
+        ),
+        (
+            "config/plugins/big/init.mlisp",
+            "(module big :export (pressed))\n\
+             (def pressed 0)\n\
+             (defcommand \"big.go\" \"Go\" (fn () (set! pressed (+ pressed 1))))\n\
+             (bind 'normal \"Q\" \"big.go\")\n",
+        ),
+        (
+            "config/plugins/zig/init.mlisp",
+            "(module zig :export (entered))\n\
+             (def entered nil)\n\
+             (add-hook 'buffer-entered (fn (path) (set! entered path)))\n",
+        ),
+        (
+            "config/plugins/lib/init.mlisp",
+            "(module lib :export (v))\n(def v 7)\n",
+        ),
+        (
+            "config/plugins/app/init.mlisp",
+            "(module app :export (got))\n(import lib :only (v))\n(def got v)\n",
+        ),
+    ]);
+    let (ws, cx) = plugin_window(&project, cx);
+    let state = |name: &str, cx: &mut VisualTestContext| {
+        lisp(
+            &format!(
+                "(list (get (plugin-info \"{name}\") :loaded) (get (plugin-info \"{name}\") :put-off))"
+            ),
+            cx,
+        )
+    };
+    assert_eq!(state("rss", cx), "(false true)");
+    assert_eq!(state("big", cx), "(false true)");
+    assert_eq!(state("zig", cx), "(false true)");
+    // Imported by another as the init file ran.
+    assert_eq!(state("lib", cx), "(true false)");
+    assert_eq!(lisp("app/got", cx), "7");
+    // What stands in for it is its own.
+    assert_eq!(
+        lisp("(get (plugin-owner 'command \"rss.open\") :plugin)", cx),
+        "\"rss\""
+    );
+    assert_eq!(
+        lisp("(get (plugin-owner 'key '(normal \"Q\")) :plugin)", cx),
+        "\"big\""
+    );
+    // Keys put in a table there is not: said, and the init file goes on.
+    assert_eq!(state("bad", cx), "(false false)");
+    assert!(
+        lisp("(get (plugin-info \"bad\") :error)", cx).contains("nowhere"),
+        "{}",
+        lisp("(get (plugin-info \"bad\") :error)", cx)
+    );
+    // A command the editor has: said too.
+    assert_eq!(state("worse", cx), "(false false)");
+    assert_eq!(lisp("(run \"x\")", cx), "mine");
+    let said = run_line(&ws, "plugin.check", cx);
+    assert!(said.contains('2'), "{said}");
+    let listed = text(&ws, cx);
+    assert!(
+        listed.contains("\nPut off until they are needed\n  rss: until :rss.open\n"),
+        "{listed}"
+    );
+    assert!(listed.contains("  big: until Q in normal\n"), "{listed}");
+    assert!(listed.contains("  zig: until a zig file\n"), "{listed}");
+    ws.update_in(cx, |ws, window, cx| {
+        ws.run_command(
+            "workspace.close_tab",
+            &crate::commands::Args::default(),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    // Its command, run once it is loaded.
+    run_line(&ws, "rss.open feeds", cx);
+    assert_eq!(state("rss", cx), "(true false)");
+    assert_eq!(lisp("rss/opened", cx), "\"feeds\"");
+    run_line(&ws, "rss.open again", cx);
+    assert_eq!(lisp("rss/opened", cx), "\"again\"");
+
+    // Its keys, typed again.
+    cx.simulate_keystrokes("shift-q");
+    cx.run_until_parked();
+    assert_eq!(state("big", cx), "(true false)");
+    assert_eq!(lisp("big/pressed", cx), "1");
+    cx.simulate_keystrokes("shift-q");
+    cx.run_until_parked();
+    assert_eq!(lisp("big/pressed", cx), "2");
+
+    // A file of its language, which it is told of.
+    let zig = project.path("b.zig");
+    eval_from(&ws, &format!("(open-file \"{}\")", zig.display()), cx);
+    assert_eq!(state("zig", cx), "(true false)");
+    assert_eq!(lisp("zig/entered", cx), format!("\"{}\"", zig.display()));
+
+    // Run again, the init file puts each off again, but the one whose
+    // file is up.
+    run_line(&ws, "plugin.reload", cx);
+    assert_eq!(state("rss", cx), "(false true)");
+    assert_eq!(state("zig", cx), "(true false)");
 }
 
 /// What GitHub found, kept in state.json a few minutes, answers a search

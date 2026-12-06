@@ -65,6 +65,7 @@ pub(crate) fn report(cx: &App) -> Report {
     section("Not installed", missing(plugins), true);
     section("Lockfile", lockfile(plugins, cx), true);
     section("Turned off", turned_off(plugins, cx), false);
+    section("Put off until they are needed", put_off(plugins), false);
     section("Over another plugin", conflicts(plugins, cx), false);
     section("Not named after their module", names(plugins, cx), false);
     section("Load times", load_times(plugins), false);
@@ -104,6 +105,29 @@ fn missing(plugins: &[Plugin]) -> Vec<String> {
         .map(|plugin| match plugin.kind {
             Kind::Local(_) => format!("{}: there is no such directory", plugin.source),
             _ => format!("{}: :plugin.install", plugin.source),
+        })
+        .collect()
+}
+
+/// The plugins put off until they are needed, and what for.
+fn put_off(plugins: &[Plugin]) -> Vec<String> {
+    plugins
+        .iter()
+        .filter_map(|plugin| {
+            let lazy = &plugin.put_off.as_ref()?.lazy;
+            let mut until: Vec<String> = Vec::new();
+            until.extend(lazy.commands.iter().map(|command| format!(":{command}")));
+            until.extend(
+                lazy.languages
+                    .iter()
+                    .map(|language| format!("a {language} file")),
+            );
+            until.extend(
+                lazy.keys
+                    .iter()
+                    .map(|(table, keys)| format!("{keys} in {table}")),
+            );
+            Some(format!("{}: until {}", plugin.name, until.join(", ")))
         })
         .collect()
 }
@@ -170,7 +194,7 @@ fn lockfile(plugins: &[Plugin], cx: &App) -> Vec<String> {
     }
     // What the init file did not use is known only as `plugin.clean`
     // knows it: when it ran to its end, and every plugin was loaded.
-    let seen_all = crate::script::init_finished(cx) && plugins.iter().all(|plugin| plugin.loaded);
+    let seen_all = crate::script::init_finished(cx) && plugins.iter().all(Plugin::seen);
     if seen_all {
         for entry in &lock.plugins {
             let used = plugins

@@ -280,7 +280,16 @@ pub struct Interp {
     steps: u64,
     max_depth: usize,
     depth: usize,
+    /// What the host does when `import`, or a function made by another
+    /// interpreter, names a module there is not yet.
+    module_loader: Option<ModuleLoader>,
 }
+
+/// A function of the host that may load the module `import` names, or a
+/// function kept from an interpreter run before was written in, when there
+/// is none of that name yet: as a plugin put off until it is needed is.
+/// What goes wrong in it is the `import`'s error, or the call's.
+pub type ModuleLoader = fn(&mut Call<'_>, Symbol) -> Result<()>;
 
 impl Default for Interp {
     fn default() -> Self {
@@ -301,6 +310,7 @@ impl Interp {
             steps: 0,
             max_depth: 400,
             depth: 0,
+            module_loader: None,
         };
         crate::builtins::install(&mut interp);
         interp
@@ -311,6 +321,12 @@ impl Interp {
     /// [`Interp::eval_str`] or [`Interp::call`] by the host.
     pub fn set_step_limit(&mut self, limit: Option<u64>) {
         self.step_limit = limit;
+    }
+
+    /// What to do when `import`, or a function made by another
+    /// interpreter, names a module there is not yet.
+    pub fn set_module_loader(&mut self, loader: Option<ModuleLoader>) {
+        self.module_loader = loader;
     }
 
     /// How deep calls that are not in tail position may nest. Each level
@@ -463,6 +479,32 @@ impl Interp {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// Have the host load the module `name`, if there is none of that
+    /// name yet and the host can: see [`ModuleLoader`].
+    fn load_module(&mut self, name: Symbol, host: &mut dyn Any) -> Result<()> {
+        if self.by_name.contains_key(&name) {
+            return Ok(());
+        }
+        let Some(loader) = self.module_loader else {
+            return Ok(());
+        };
+        let current = self.current;
+        let loaded = loader(&mut Call { interp: self, host }, name);
+        self.current = current;
+        loaded
+    }
+
+    /// [`Interp::module_for`], for a function about to be called: a
+    /// function kept from an interpreter run before, whose module is not
+    /// loaded yet in this one, has the host load it first.
+    fn module_to_call(&mut self, lambda: &Lambda, host: &mut dyn Any) -> Result<ModuleId> {
+        if let Ok(module) = self.module_for(lambda) {
+            return Ok(module);
+        }
+        self.load_module(lambda.module_name, host)?;
+        self.module_for(lambda)
     }
 
     /// Where the module `lambda` was written in is now: where it was, or
@@ -761,7 +803,7 @@ impl Interp {
         match &function {
             Value::Native(native) => Ok(Step::Done(self.run_native(native, &args, env, host)?)),
             Value::Fn(lambda) => {
-                let scope = Some(lambda.bind(args, self.module_for(lambda)?)?);
+                let scope = Some(lambda.bind(args, self.module_to_call(lambda, host)?)?);
                 self.body(&lambda.body, &scope, host)
             }
             other => Err(Error::new(
@@ -785,7 +827,7 @@ impl Interp {
                 (native.run)(&mut call, &args)
             }
             Value::Fn(lambda) => {
-                let scope = Some(lambda.bind(args, self.module_for(lambda)?)?);
+                let scope = Some(lambda.bind(args, self.module_to_call(lambda, host)?)?);
                 let mut value = Value::Nil;
                 for form in lambda.body.iter() {
                     value = self.eval_in(form, &scope, host)?;
@@ -1037,6 +1079,7 @@ impl Interp {
             // module's names, as `alias/name` or as they are.
             Form::Import => {
                 let name = name_of(rest.next(), "import")?;
+                self.load_module(name, host)?;
                 let from = self.module_named(name, "import")?;
                 let here = self.module_of(env);
                 let mut alias = None;

@@ -16,7 +16,7 @@ pub(crate) use commands::register;
 #[cfg(test)]
 pub(crate) use store::GitHub;
 
-use crate::script::{self, Script, app};
+use crate::script::{self, Script, Thing, app};
 use med_lisp::{Arity, Call, Error, ErrorKind, Header, Interp, Value};
 use spec::{Kind, Spec};
 use std::path::{Path, PathBuf};
@@ -54,9 +54,30 @@ pub(crate) struct Plugin {
     entry_file: Option<String>,
     /// Used only because another plugin `:requires` it.
     pub(crate) implicit: bool,
+    /// What `use` put off until it is needed, while it is.
+    pub(crate) put_off: Option<PutOff>,
+}
+
+/// A plugin `use` put off until it is needed (`:on-command`,
+/// `:on-language`, `:on-key`), as it is to be loaded then.
+pub(crate) struct PutOff {
+    /// What `use` was given, but for what it is put off until.
+    args: Vec<Value>,
+    /// The file that used it: what it names is found from there.
+    from: Option<PathBuf>,
+    pub(crate) lazy: spec::Lazy,
+    /// Its module form `:requires` others, which are not used until it
+    /// is loaded.
+    needs: bool,
 }
 
 impl Plugin {
+    /// All it uses is known: it is loaded, or put off but needs nothing
+    /// else.
+    pub(crate) fn seen(&self) -> bool {
+        self.loaded || self.put_off.as_ref().is_some_and(|put_off| !put_off.needs)
+    }
+
     fn to_value(&self) -> Value {
         let text = |text: &Option<String>| text.as_deref().map_or(Value::Nil, Value::from);
         let fields = [
@@ -67,6 +88,7 @@ impl Plugin {
             ("installed", Value::from(self.installed)),
             ("enabled", Value::from(self.enabled)),
             ("loaded", Value::from(self.loaded)),
+            ("put-off", Value::from(self.put_off.is_some())),
             ("error", text(&self.error)),
             (
                 "load-ms",
@@ -91,7 +113,8 @@ pub(crate) fn define_functions(interp: &mut Interp) {
     interp.define_native("use", Arity::at_least(1), use_plugin);
 
     // (plugins): what `use` was given, as
-    // ((:name :source :ref :sha :installed :enabled :loaded :error :load-ms) ...).
+    // ((:name :source :ref :sha :installed :enabled :loaded :put-off
+    // :error :load-ms) ...).
     interp.define_native("plugins", 0, |call, _| {
         let cx = call.host::<gpui::App>()?;
         let plugins = &cx.global::<Script>().plugins;
@@ -99,6 +122,28 @@ pub(crate) fn define_functions(interp: &mut Interp) {
     });
 
     lisp::define_functions(interp);
+
+    // (plugin-load name [path]): load a plugin `use` put off until it is
+    // needed, now. Whether it was loaded now. Given the path of a file
+    // just entered, what the plugin adds to buffer-entered is told of it.
+    interp.define_native("plugin-load", Arity::between(1, 2), |call, args| {
+        let name = args[0].as_str()?.to_string();
+        let entered = args.get(1).cloned();
+        let before = script::hook_functions("buffer-entered", app(call)?).len();
+        let loaded = load_put_off(call, &name)?;
+        if loaded && let Some(path) = entered {
+            let added = script::hook_functions("buffer-entered", app(call)?);
+            for function in added.iter().skip(before) {
+                if let Err(error) =
+                    call.interp
+                        .call(function, std::slice::from_ref(&path), call.host)
+                {
+                    script::tell(app(call)?, format!("{name}: buffer-entered: {error}"));
+                }
+            }
+        }
+        Ok(Value::from(loaded))
+    });
 
     // (modules): the names of the modules there are, `user` first.
     interp.define_native("modules", 0, |call, _| {
@@ -127,6 +172,7 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
         path: spec.path.clone(),
         entry_file: spec.entry.clone(),
         implicit: false,
+        put_off: None,
     };
     let cx = app(call)?;
     let dir = match &spec.kind {
@@ -208,7 +254,13 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
     }
     let canonical = std::fs::canonicalize(&entry).unwrap_or_else(|_| entry.clone());
     plugin.entry = Some(canonical.clone());
-
+    // Put off, unless a file of its language is up already.
+    let up = script::languages_up(cx);
+    let put_off = !spec.lazy.is_empty()
+        && !up
+            .iter()
+            .any(|language| spec.lazy.languages.contains(language));
+    let used_from = script::loading_path(cx);
     let plugins = &mut cx.global_mut::<Script>().plugins;
     // Used again: once it is loaded, only what is to be done then.
     if let Some(at) = plugins
@@ -262,6 +314,42 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
     }
     if !plugin.enabled {
         plugins.push(plugin);
+        return Ok(Value::Nil);
+    }
+    if put_off {
+        // What can be wrong, a key table there is not, is found before
+        // any of it is done.
+        let stand_ins = match stand_in_program(&plugin.name, &spec.lazy, cx) {
+            Ok(stand_ins) => stand_ins,
+            Err(error) => {
+                let message = format!("{}: {error}", spec.written);
+                return Ok(failed(cx, plugin, message));
+            }
+        };
+        plugin.put_off = Some(PutOff {
+            args: without_lazy(args),
+            from: used_from,
+            lazy: spec.lazy.clone(),
+            needs: header
+                .as_ref()
+                .is_some_and(|header| !header.requires.is_empty()),
+        });
+        let module = match header {
+            Some(_) => plugin.name.clone(),
+            None => "user".to_string(),
+        };
+        cx.global_mut::<Script>().plugins.push(plugin);
+        // A name `defcommand` will not take: what was made stays, but
+        // the plugin is not put off, and the init file goes on.
+        if let Err(error) = stand_in(call, stand_ins, &canonical, module) {
+            let cx = app(call)?;
+            let message = format!("{}: {error}", spec.written);
+            if let Some(plugin) = find(cx, &canonical) {
+                plugin.put_off = None;
+                plugin.error = Some(message.clone());
+            }
+            script::tell(cx, message);
+        }
         return Ok(Value::Nil);
     }
     plugin.running = true;
@@ -342,9 +430,18 @@ fn require(call: &mut Call<'_>, needed: &str, by: &Spec) -> Result<(), String> {
         }
     }
     let cx = app(call).map_err(|error| error.to_string())?;
-    let Some(at) = used(cx) else {
+    let Some(mut at) = used(cx) else {
         return Err("which is not there".to_string());
     };
+    // Put off until it is needed: it is now.
+    let plugin = &cx.global::<Script>().plugins[at];
+    if plugin.put_off.is_some() {
+        let name = plugin.name.clone();
+        load_put_off(call, &name).map_err(|error| error.message)?;
+        let cx = app(call).map_err(|error| error.to_string())?;
+        at = used(cx).ok_or("which is not there")?;
+    }
+    let cx = app(call).map_err(|error| error.to_string())?;
     let plugin = &cx.global::<Script>().plugins[at];
     Err(match plugin {
         _ if plugin.loaded => return Ok(()),
@@ -483,4 +580,159 @@ pub(crate) fn examples_dir(cx: &gpui::App) -> Option<PathBuf> {
 
 fn shown(path: &Path) -> String {
     crate::workspace::tilde(&path.display().to_string())
+}
+
+/// What `use` was given, without what the plugin is put off until.
+fn without_lazy(args: &[Value]) -> Vec<Value> {
+    let mut kept = args[..1.min(args.len())].to_vec();
+    for pair in args.get(1..).unwrap_or_default().chunks(2) {
+        let lazy = matches!(&pair[0], Value::Keyword(option)
+            if matches!(&*option.name(), "on-command" | "on-language" | "on-key"));
+        if !lazy {
+            kept.extend(pair.iter().cloned());
+        }
+    }
+    kept
+}
+
+/// What stands in for a plugin put off until it is needed: the program
+/// that makes it, and what that program does, for `:help` to say is the
+/// plugin's. See [`stand_in_program`].
+struct StandIns {
+    program: String,
+    things: Vec<Thing>,
+}
+
+/// Stand in for a plugin put off until it is needed: a command of each
+/// name it is put off until, which loads it and runs its own; a command
+/// bound to each of the keys, which loads it and types them again, in an
+/// editor's modes; and a function added to buffer-entered, which loads
+/// it once a file of one of the languages is entered.
+///
+/// The names the program calls are core's (`core/run`), so the init file
+/// or a plugin that defines its own `run` does not change it. A key
+/// table there is not is found here, before any of it is done.
+fn stand_in_program(name: &str, lazy: &spec::Lazy, cx: &gpui::App) -> Result<StandIns, Error> {
+    let quoted = |text: &str| Value::from(text).to_string();
+    let plugin = quoted(name);
+    // Said when it is wanted again after it failed to load.
+    let failed = format!(
+        "((core/get (core/plugin-info {plugin}) :error)\n\
+         \x20  (core/message (core/get (core/plugin-info {plugin}) :error)))"
+    );
+    let mut program = String::new();
+    let mut things = Vec::new();
+    for command in &lazy.commands {
+        let named = quoted(command);
+        let missing = quoted(&format!("{name} is loaded, but has no command {command}"));
+        program.push_str(&format!(
+            "(core/defcommand {named} {}\n\
+             \x20 (fn ()\n\
+             \x20   (cond ((core/plugin-load {plugin})\n\
+             \x20          (core/run (if core/command-bang (core/str {named} \"!\") {named})\n\
+             \x20                    core/command-arg))\n\
+             \x20         ((core/get (core/plugin-info {plugin}) :loaded)\n\
+             \x20          (core/message {missing}))\n\
+             \x20         {failed})))\n",
+            quoted(&format!("Load the plugin {name}, then run {command}")),
+        ));
+        things.push(Thing::Command(command.clone()));
+    }
+    for (at, (table, keys)) in lazy.keys.iter().enumerate() {
+        let command = match lazy.keys.len() {
+            1 => format!("{name}.load"),
+            _ => format!("{name}.load_{}", at + 1),
+        };
+        let mode = matches!(table, Value::Symbol(table)
+            if script::MODES.iter().any(|(mode, _)| *mode == &*table.name()));
+        let again = match mode {
+            true => format!("(core/feed-keys {})", quoted(keys)),
+            false => "nil".to_string(),
+        };
+        program.push_str(&format!(
+            "(core/defcommand {} {}\n\
+             \x20 (fn () (cond ((core/plugin-load {plugin}) {again}) {failed})))\n\
+             (core/bind '{table} {} {})\n",
+            quoted(&command),
+            quoted(&format!("Load the plugin {name}, then go on with {keys}")),
+            quoted(keys),
+            quoted(&command),
+        ));
+        things.push(script::key_thing(table, &Value::from(keys.as_str()), cx)?);
+        things.push(Thing::Command(command));
+    }
+    if !lazy.languages.is_empty() {
+        let languages: Vec<String> = lazy.languages.iter().map(|l| quoted(l)).collect();
+        program.push_str(&format!(
+            "(core/add-hook 'buffer-entered\n\
+             \x20 (fn (path)\n\
+             \x20   (when (core/member? (core/buffer-language) (core/list {}))\n\
+             \x20     (core/plugin-load {plugin} path))))\n",
+            languages.join(" ")
+        ));
+    }
+    Ok(StandIns { program, things })
+}
+
+/// Run what [`stand_in_program`] made, and say what it did is the
+/// plugin's: `module` is the one its file is in, `user` if it has none.
+fn stand_in(
+    call: &mut Call<'_>,
+    stand_ins: StandIns,
+    entry: &Path,
+    module: String,
+) -> Result<(), Error> {
+    let cx = app(call)?;
+    let before: Vec<usize> = (stand_ins.things.iter())
+        .map(|thing| script::owner_count(thing, cx))
+        .collect();
+    call.interp
+        .eval_user_file(&stand_ins.program, None, call.host)?;
+    let cx = app(call)?;
+    let source = script::Source {
+        file: Some(entry.display().to_string()),
+        module,
+    };
+    for (thing, before) in stand_ins.things.into_iter().zip(before) {
+        script::set_owner(thing, before, source.clone(), cx);
+    }
+    Ok(())
+}
+
+/// Load the plugin called `name` that `use` put off, now, as `use` would
+/// have then. Whether it was loaded.
+fn load_put_off(call: &mut Call<'_>, name: &str) -> Result<bool, Error> {
+    let cx = app(call)?;
+    let plugins = &mut cx.global_mut::<Script>().plugins;
+    let Some(put_off) = plugins
+        .iter_mut()
+        .find(|plugin| plugin.name == name)
+        .and_then(|plugin| plugin.put_off.take())
+    else {
+        return Ok(false);
+    };
+    let PutOff { args, from, .. } = put_off;
+    script::as_if_loading(call, from, |call| use_plugin(call, &args))??;
+    let cx = app(call)?;
+    let plugins = &cx.global::<Script>().plugins;
+    Ok(plugins
+        .iter()
+        .any(|plugin| plugin.name == name && plugin.loaded))
+}
+
+/// For `import`, and for a function kept from before a reload: a plugin
+/// put off until it is needed is loaded, when its module is wanted.
+pub(crate) fn load_for_import(call: &mut Call<'_>, name: med_lisp::Symbol) -> Result<(), Error> {
+    let name = name.name().to_string();
+    // Read first, as a layout may: only loading needs to change the app.
+    let cx = call.host::<gpui::App>()?;
+    let waiting = cx
+        .global::<Script>()
+        .plugins
+        .iter()
+        .any(|plugin| plugin.name == name && plugin.put_off.is_some());
+    if waiting {
+        load_put_off(call, &name)?;
+    }
+    Ok(())
 }

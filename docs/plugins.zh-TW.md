@@ -55,6 +55,24 @@ GitHub 上的插件寫成 `gh:owner/repo`，`:ref` 指定 tag、分支或 commit
 - 只屬於這台電腦的東西（停用的插件、可以換回去的 commit、最近搜尋找到的）放在 `$MED_STATE_DIR/plugins/state.json`。
 - repo 用 `git` clone（所以私有 repo 和平常用 git 一樣能用），放在 `$MED_STATE_DIR/plugins/github.com/<owner>/<repo>/git`，每個 commit 的 checkout 放在旁邊的 `worktrees/<sha>`。
 
+## 需要時才載入插件
+
+插件很多時，可以把一個插件延到需要時才載入：`use` 這時只檢查它在不在，不執行它的任何程式，在那之前先放一個替身。
+
+```lisp
+(use "gh:someone/med-rss" :on-command "rss.open")    ; 執行 :rss.open 時
+(use "gh:someone/med-zig" :on-language "zig")        ; 進入 zig 檔時
+(use "gh:someone/med-big" :on-key '(normal "<Space>B")) ; 按下這些鍵時
+```
+
+- `:on-command` 先替這個指令（或串列裡的每個指令）放一個替身：執行時載入插件，再用同樣的參數執行插件自己的指令。
+- `:on-key` 把這些鍵（和 `bind` 一樣的按鍵表和按鍵，要加引號，或是這樣的串列）綁到一個載入插件的指令 `big.load`（好幾組鍵時是 `big.load_1`、`big.load_2`）；在編輯器的模式裡，之後會再按一次這些鍵，交給插件綁定的指令。
+- `:on-language` 在進入那個語言（狀態列顯示的名稱）的檔案時載入它，如果已經開著這種檔案就立刻載入；插件加到 `buffer-entered` 的函式會收到那個檔案。
+- 別的插件 `:requires` 它，或 `import` 它的 module 時，也會載入它。
+- 替身算是這個插件的：`:help` 和 `plugin-owner` 會這樣說。`:plugin.check` 會列出延後載入的插件和在等什麼。延後載入時 `use` 回傳 `nil`，`:config` 等它載入之後才呼叫。
+- init 檔在 `use` 之後做的事，會在插件載入之前就做完，插件載入時再蓋過去：想換掉它綁的鍵或設定它的選項，請寫在 `:config` 裡。
+- 重新載入後它又會延到需要時才載入。在它做出的分頁裡，插件給分頁的函式（例如 `:w` 在那裡做的事）被呼叫時會再載入它，前提是插件有 `module` 表單；插件自己的按鍵表裡的鍵，要等它再次載入後才有作用。
+
 ## 插件畫面
 
 `med:plugins`（med 的範例之一，`:install_default_config` 寫的 init 檔裡有它）用一個自己的畫面顯示插件：`space P` 或 `:plugins.open`。`tab` 在兩個分頁之間切換，`escape` 關掉（`q` 也可以，但在搜尋分頁裡 `q` 是打字）。
@@ -70,10 +88,11 @@ GitHub 上的 repo 帶有 topic `med-plugin` 才會被找到：想讓別人找�
 
 想自己做一個畫面，可以用 `med:plugins` 用的這些函式：
 
-- `(plugins)`：init 檔上次執行以來 `use` 收到的插件，每個寫成 `(:name :source :ref :sha :installed :enabled :loaded :error :load-ms)`。
+- `(plugins)`：init 檔上次執行以來 `use` 收到的插件，每個寫成 `(:name :source :ref :sha :installed :enabled :loaded :put-off :error :load-ms)`，`:put-off` 為 true 表示延到需要時才載入、還沒載入。
 - `(plugin-info name)`：一個插件的上述資料，加上它 `module` 表單寫的（`:description :requires :med`）、`:entry` 入口檔、`:exports` 的名稱，和它 `:did` 了什麼：每個是一個指令、鍵、panel、hook 或選項，寫成 `(:kind command :name "harpoon.mark" :counts true)`（鍵是 `:table` 和 `:keys`），之後被別人做了同樣的事的話 `:counts` 是 false。沒有這個名稱的插件時回傳 `nil`。
 - `(plugin-owner kind name)`：最後定義某個指令、panel 或選項，或綁定某個鍵的是誰：`(:plugin :module :file)`，不是插件做的（例如 init 檔自己）時 `:plugin` 是 `nil`。kind 是 `'command`、`'panel`、`'option` 或 `'key`；鍵的寫法和 `bind` 相同，例如 `'(normal "<Space>g")`。沒有程式做過的話回傳 `nil`。
 - `(plugin-updates function)`：在背景抓取從 repo 安裝的插件，用一個 `(:name :source :from :to :log)` 的串列（沒有改變的 `:log` 是 `nil`；抓取失敗的寫成 `(:name :source :error)`）和 `nil` 呼叫函式，或是用 `nil` 和出了什麼錯呼叫。它只是告知：`:plugin.update!` 只會換到 `:plugin.update` 列出過的。
 - `(plugin-search query function)`：照上面說的找 repo，用 `(:repo :description :stars :updated :url)` 的串列和 `nil` 呼叫函式，或是用 `nil` 和出了什麼錯呼叫。和 `grep` 一樣，只回答最後一次的搜尋。
 - `(plugin-add source)`：打開 init 檔並在最後加上 `(use source)`，但不存檔；`source` 是 `"gh:owner/repo"` 或 `"owner/repo"`。init 檔已經用了它的話回傳 `false`。
+- `(plugin-load name)`：立刻載入 `use` 延後的插件 `name`，回傳這次是否載入了它：沒有被延後（例如之前已經載入）或載入失敗時回傳 `false`。再給一個檔案路徑的話，插件加到 `buffer-entered` 的函式會收到那個檔案，就像剛進入它一樣。
 - `(modules)` 回傳目前所有 module 的名稱，`(module-exports name)` 回傳某個 module export 的名稱（沒有這個 module 時回傳 `nil`）。

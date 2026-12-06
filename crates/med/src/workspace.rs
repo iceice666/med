@@ -844,9 +844,10 @@ impl Workspace {
     fn editor_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else {
             self.seen = None;
+            script::set_language_up(cx.entity_id(), None, cx);
             return;
         };
-        let (now, path) = {
+        let (now, path, language) = {
             let read = editor.read(cx);
             let now = Seen {
                 editor: editor.entity_id(),
@@ -854,7 +855,7 @@ impl Workspace {
                 cursor: read.vim.cursor,
                 mode: read.vim.mode,
             };
-            (now, read.path.clone())
+            (now, read.path.clone(), read.language_name().to_string())
         };
         if self.seen.as_ref() == Some(&now) {
             return;
@@ -876,6 +877,7 @@ impl Workspace {
         };
         let mode_now = med_lisp::Value::symbol(crate::buffer_api::mode_name(now.mode));
         if same.is_none() {
+            script::set_language_up(cx.entity_id(), Some(language), cx);
             let path = path.map_or(med_lisp::Value::Nil, |path| {
                 med_lisp::Value::from(path.display().to_string())
             });

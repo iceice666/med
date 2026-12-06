@@ -1078,10 +1078,14 @@ fn clean_up(cx: &mut App) -> Result<String, String> {
     // not use known to be unused: one stopped part way, or a plugin that
     // was not loaded, may use more.
     let plugins = &cx.global::<Script>().plugins;
-    let unseen = match plugins.iter().find(|plugin| !plugin.loaded) {
+    let unseen = match plugins.iter().find(|plugin| !plugin.seen()) {
         _ if !crate::script::init_finished(cx) => {
             Some("the init file did not run to its end".to_string())
         }
+        Some(plugin) if plugin.put_off.is_some() => Some(format!(
+            "{} is put off until it is needed, and what it needs is not known until then",
+            plugin.name
+        )),
         Some(plugin) => Some(format!("{} was not loaded", plugin.name)),
         None => None,
     };

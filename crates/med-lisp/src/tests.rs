@@ -736,6 +736,20 @@ fn a_function_finds_its_module_by_name_in_another_interpreter() {
     let mut without = Interp::new();
     let error = without.call(&get, &[], &mut ()).unwrap_err();
     assert_eq!(error.message, "module a is not loaded any more");
+
+    // Not declared yet, the host may load it first, as it may on import.
+    let mut later = Interp::new();
+    later.set_module_loader(Some(|call, name| {
+        if &*name.name() == "a" {
+            call.interp.eval_user_file(
+                "(module a :export (get))\n(def secret 'loaded)\n(defn get () secret)",
+                Some("a.mlisp"),
+                call.host,
+            )?;
+        }
+        Ok(())
+    }));
+    assert_eq!(later.call(&get, &[], &mut ()), Ok(Value::symbol("loaded")));
 }
 
 #[test]
@@ -814,4 +828,27 @@ fn a_modules_exports_are_listed_by_name() {
     assert_eq!(exports, ["alpha", "zeta"]);
     assert!(lisp.module_exports(Symbol::new("none")).is_none());
     assert_eq!(lisp.module_exports(Symbol::new("user")), Some(Vec::new()));
+}
+
+#[test]
+fn a_module_not_there_yet_can_be_loaded_by_the_host_on_import() {
+    let mut lisp = Interp::new();
+    lisp.set_module_loader(Some(|call, name| {
+        if &*name.name() == "later" {
+            call.interp.eval_user_file(
+                "(module later :export (x))\n(def x 42)",
+                Some("later.mlisp"),
+                call.host,
+            )?;
+        }
+        Ok(())
+    }));
+    file(
+        &mut lisp,
+        "a.mlisp",
+        "(module a)\n(import later :only (x))\n(def y x)",
+    );
+    assert_eq!(run(&mut lisp, "(in-module a) y"), "42");
+    // A module the host has none of is not there still.
+    assert!(run(&mut lisp, "(import nowhere)").contains("there is no module nowhere"));
 }
