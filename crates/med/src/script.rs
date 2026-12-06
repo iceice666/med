@@ -1981,7 +1981,9 @@ fn define_functions(interp: &mut Interp) {
     // or else in the configuration directory. `gh:owner/repo/path@ref` is
     // a file on GitHub, downloaded the first time and kept (github.rs);
     // beside it are the other files of that repository, at that ref.
-    // With :fetch, what this loads from GitHub is downloaded again.
+    // With :fetch, what this loads from GitHub is downloaded again. It
+    // gives the file's name, or nil when something went wrong in it: that
+    // is said, and does not stop the program that loads it.
     interp.define_native("load", Arity::between(1, 2), |call, args| {
         let given = args[0].as_str()?;
         let fetch = match args.get(1) {
@@ -2041,10 +2043,17 @@ fn define_functions(interp: &mut Interp) {
             .loading
             .push(Loading { from, fetch });
         let result = call.interp.eval_file(&source, Some(&origin), call.host);
-        call.host::<App>()?.global_mut::<Script>().loading.pop();
+        let script = call.host::<App>()?.global_mut::<Script>();
+        script.loading.pop();
         match result {
             Ok(_) => Ok(Value::from(name)),
-            Err(error) => Err(failed(in_file(&name, &error))),
+            // What goes wrong in the file stays there: the program that
+            // loads it goes on, and so do the other files it loads. What
+            // the file did before that stays done.
+            Err(error) => {
+                script.messages.push(in_file(&name, &error));
+                Ok(Value::Nil)
+            }
         }
     });
 

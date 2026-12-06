@@ -508,6 +508,12 @@ again, and every file it loads from GitHub, add `:fetch`, for example
 `:eval (load "gh:owner/repo/init.mlisp" :fetch)`. Only public
 repositories work.
 
+An error inside a loaded file stops that file, not the one that loads
+it: the error is shown as a message, with the file and the line, and
+`load` gives `nil`. So one broken program does not keep the rest of
+`init.mlisp` from running. A file that cannot be found or read is still
+an error where `load` is called.
+
 ### Modules
 
 A program can keep its names to itself: a file that starts with

@@ -3077,7 +3077,8 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
             "config/init.mlisp",
             "(def seen nil)\n\
              (load \"lib/hooks.mlisp\")\n\
-             (load \"lib/broken.mlisp\")\n",
+             (load \"lib/broken.mlisp\")\n\
+             (def after 'ran)\n",
         ),
         (
             "config/lib/hooks.mlisp",
@@ -3097,15 +3098,17 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
         crate::script::take_message(cx)
     });
     // A file is looked for beside the one that loads it, and what goes
-    // wrong in it is said with its own name and line.
+    // wrong in it is said with its own name and line, and stays there:
+    // the file that loads it goes on.
     assert_eq!(
         said,
         Some(format!(
-            "{}:3:1: {}:2:1: expected a list, got 5",
-            init.display(),
+            "{}:2:1: expected a list, got 5",
             project.path("config/lib/broken.mlisp").display()
         ))
     );
+    let after = cx.update(|cx| crate::script::eval("after", cx).unwrap().to_string());
+    assert_eq!(after, "ran");
     let root = project.0.clone();
     let files = vec![project.path("a.txt")];
     let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(root, files, window, cx));
@@ -3442,8 +3445,12 @@ fn programs_load_files_kept_from_github(cx: &mut TestAppContext) {
 
     // What goes wrong is said with the file's GitHub name.
     assert_eq!(
-        eval("(load \"gh:me/conf/broken.mlisp\")", cx).unwrap_err(),
-        "1:1: gh:me/conf/broken.mlisp:2:1: expected a list, got 5"
+        eval("(load \"gh:me/conf/broken.mlisp\")", cx).unwrap(),
+        "nil"
+    );
+    assert_eq!(
+        cx.update(crate::script::take_message).as_deref(),
+        Some("gh:me/conf/broken.mlisp:2:1: expected a list, got 5")
     );
     assert!(
         eval("(load \"gh:me/conf/../x.mlisp\")", cx)

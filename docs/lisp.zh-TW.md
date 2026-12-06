@@ -311,6 +311,8 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 
 第一次會用 `curl` 下載並存在 med 狀態目錄（`$MED_STATE_DIR`，否則為 `$XDG_STATE_HOME/med`，再否則為 `~/.local/state/med`）下的 `github/`，之後直接讀這份快取，不需要網路。這個檔案裡的相對路徑 `load` 會從同一個 repo、同一個 ref 載入。要重新下載，加上 `:fetch`，例如 `:eval (load "gh:owner/repo/init.mlisp" :fetch)`；它載入的其他 GitHub 檔案也會一併重新下載。只支援公開的 repo。
 
+被載入的檔案裡發生錯誤時，只會停止那個檔案，不會停止載入它的檔案：錯誤會以訊息顯示，附上檔案與行號，`load` 則回傳 `nil`。所以一個壞掉的程式不會讓 `init.mlisp` 其餘部分無法執行。找不到或讀不到的檔案，仍然是呼叫 `load` 那裡的錯誤。
+
 ### Module
 
 程式可以把自己的名稱留給自己：以 `module` 開頭的檔案就是一個 module，它定義的名稱屬於它自己。其他程式只碰得到它 export 的名稱，寫成 `module/name`：
