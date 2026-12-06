@@ -715,16 +715,7 @@ impl Workspace {
     /// The project's directory as the title bar shows it, home as `~`:
     /// `~/code/med`.
     pub(crate) fn directory(&self) -> String {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let home = home.filter(|home| home.is_absolute());
-        match home
-            .as_deref()
-            .and_then(|home| self.root.strip_prefix(home).ok())
-        {
-            Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-            Some(rest) => format!("~/{}", rest.display()),
-            None => self.root.display().to_string(),
-        }
+        tilde(&self.root.display().to_string())
     }
 
     /// What the window's own bars show, for a program's bar to draw from:
@@ -3414,6 +3405,20 @@ fn quit_all(bang: bool, cx: &mut App) {
         });
     }
     cx.quit();
+}
+
+/// `path` with the home directory as `~`: `~/code/med`.
+pub(crate) fn tilde(path: &str) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home.filter(|home| home.is_absolute());
+    match home
+        .as_deref()
+        .and_then(|home| Path::new(path).strip_prefix(home).ok())
+    {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.to_string(),
+    }
 }
 
 /// Run the init file again over everything, and tell every window: what

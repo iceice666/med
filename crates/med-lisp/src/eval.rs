@@ -246,6 +246,12 @@ impl Interp {
             .or_else(|| self.globals.get(&name))
     }
 
+    /// The module of the code running: while a function of the host
+    /// runs, that of the code that called it.
+    pub fn current_module(&self) -> Symbol {
+        self.modules[self.current.0].name
+    }
+
     /// Define a function of the host.
     pub fn define_native(
         &mut self,

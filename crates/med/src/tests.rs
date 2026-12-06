@@ -5975,6 +5975,75 @@ fn help_is_made_from_the_commands_and_their_keys(cx: &mut TestAppContext) {
     assert_eq!(text(&ws, cx), page);
 }
 
+/// Help says which file defined a command and bound its keys, and whose
+/// it took the place of; what was typed is no one's to name.
+#[gpui::test]
+fn help_says_where_a_command_and_its_keys_came_from(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "one\n"),
+        (
+            "config/init.mlisp",
+            "(load \"lib/one.mlisp\")\n(load \"lib/two.mlisp\")\n",
+        ),
+        (
+            "config/lib/one.mlisp",
+            "(defcommand \"user.hello\" \"Say hello\" (fn () nil))\n\
+             (bind 'normal \"<space>h\" \"user.hello\")\n\
+             (bind 'normal \"<Space>H\" \"user.hello\")\n\
+             (set-option 'wrap true)\n",
+        ),
+        (
+            "config/lib/two.mlisp",
+            "(module two)\n\
+             (defcommand \"user.hello\" \"Say hello again\" (fn () nil))\n\
+             (bind 'normal \"<Space>h\" \"user.hello\")\n\
+             (defpanel 'mine (fn (panel) (col)))\n\
+             (add-hook 'opened (fn () nil))\n",
+        ),
+    ]);
+    let (_ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+    let init = project.path("config/init.mlisp");
+    cx.update(|_, cx| {
+        assert!(crate::script::run_init(&init, cx));
+        assert_eq!(crate::script::take_message(cx), None);
+        crate::script::eval(r#"(bind 'normal "<Space>x" "user.hello")"#, cx).unwrap();
+    });
+    let file = |name: &str| crate::workspace::tilde(&project.path(name).display().to_string());
+    let one = file("config/lib/one.mlisp");
+    let two = format!("{} (module two)", file("config/lib/two.mlisp"));
+    let page = cx.update(|_, cx| crate::help::page("user.hello", cx).unwrap());
+    assert!(
+        page.starts_with(&format!(
+            "user.hello\nSay hello again\nDefined in {two}, over {one}\n"
+        )),
+        "{page}"
+    );
+    for line in [
+        format!("  normal  <Space>H  bound in {one}\n"),
+        format!("  normal  <Space>h  bound in {two}, over {one}\n"),
+        "  normal  <Space>x\n".to_string(),
+    ] {
+        assert!(page.contains(&line), "{line:?} in\n{page}");
+    }
+
+    // Panels, hooks and options are known by who did them too, and none
+    // of it once the init file runs again.
+    use crate::script::{Thing, owners};
+    let who = |thing: Thing, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            owners(&thing, cx)
+                .iter()
+                .filter_map(|source| source.describe())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(who(Thing::Panel("mine".into()), cx), [two.as_str()]);
+    assert_eq!(who(Thing::Hook("opened".into()), cx), [two.as_str()]);
+    assert_eq!(who(Thing::Option("wrap".into()), cx), [one.as_str()]);
+    cx.update(|_, cx| crate::script::run_init(&project.path("config/nope.mlisp"), cx));
+    assert_eq!(who(Thing::Panel("mine".into()), cx), Vec::<String>::new());
+}
+
 #[gpui::test]
 fn help_works_with_no_keys_bound(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "one\n")]);

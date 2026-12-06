@@ -7,7 +7,7 @@
 
 use crate::commands::Commands;
 use crate::keymap::PanelKeymaps;
-use crate::script::{APP_TABLE, MODES};
+use crate::script::{APP_TABLE, MODES, Source, Thing};
 use crate::{VimGlobal, script};
 use gpui::App;
 use med_vim::{KeysFor, MapMode};
@@ -75,6 +75,10 @@ fn command_page(name: &str, cx: &App) -> String {
     match commands.get(name) {
         Some(command) => {
             let _ = writeln!(page, "{}", command.description);
+            let defined = script::owners(&Thing::Command(name.to_string()), cx);
+            if let Some(line) = from(defined, "Defined") {
+                let _ = writeln!(page, "{line}");
+            }
         }
         None => {
             let _ = writeln!(
@@ -103,12 +107,34 @@ fn command_page(name: &str, cx: &App) -> String {
         );
     }
     let width = keys.iter().map(|(table, _)| table.len()).max().unwrap_or(0);
+    let keys_width = keys.iter().map(|(_, keys)| keys.len()).max().unwrap_or(0);
     for (table, keys) in &keys {
-        let _ = writeln!(page, "  {table:width$}  {keys}");
+        let bound = script::owners(&Thing::Key(table.clone(), keys.clone()), cx);
+        let line = match from(bound, "bound") {
+            Some(by) => format!("  {table:width$}  {keys:keys_width$}  {by}"),
+            None => format!("  {table:width$}  {keys}"),
+        };
+        let _ = writeln!(page, "{}", line.trim_end());
     }
 
     let _ = writeln!(page, "\n:help with no command lists them all");
     page
+}
+
+/// Where the last of `sources` came from, as `what in <file>`, and whose
+/// it took the place of; `None` when nothing is known of it.
+fn from(sources: &[Source], what: &str) -> Option<String> {
+    let (last, before) = sources.split_last()?;
+    let mut line = format!("{what} in {}", last.describe()?);
+    let replaced: Vec<String> = before
+        .iter()
+        .filter(|source| *source != last)
+        .filter_map(Source::describe)
+        .collect();
+    if !replaced.is_empty() {
+        let _ = write!(line, ", over {}", replaced.join(", "));
+    }
+    Some(line)
 }
 
 /// Every command with what it says of itself, then the vim engine's with

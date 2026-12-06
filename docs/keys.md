@@ -270,6 +270,12 @@ the init file as they are then. `:help` alone lists every command, and
 the vim engine's with their keys in normal mode. The pages come up in a
 tab of their own, called `help`, which each `:help` reuses.
 
+When a loaded file defined the command or bound a key, the page says
+which file, and its module if it has one: "Defined in" under the
+description, "bound in" after a key. If an earlier file did it first,
+"over" names that one too, so it is easy to see which program took the
+place of another's. What was typed in `:eval` names no file.
+
 The tables are changed from the init file, `<config>/init.mlisp`, which is
 run at startup, or from the command line with `:eval`:
 

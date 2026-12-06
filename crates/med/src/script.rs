@@ -190,6 +190,8 @@ pub struct Script {
     /// How many times the init file has been run over everything: a
     /// function left to be called later by a program from before is not.
     generation: u64,
+    /// Who defined or bound each thing, the first first.
+    owners: HashMap<Thing, Vec<Source>>,
     /// Set to stop the search that is under way: a new one takes over.
     pub(crate) search: Arc<AtomicBool>,
 }
@@ -201,6 +203,66 @@ impl Global for Script {}
 pub(crate) struct Origin {
     window: AnyWindowHandle,
     workspace: WeakEntity<Workspace>,
+}
+
+/// Who did something to the editor: the file being loaded, if one is,
+/// and the module of the code that did it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    pub(crate) file: Option<String>,
+    pub(crate) module: String,
+}
+
+impl Source {
+    /// Where it came from, as `:help` says it: the file, with home as
+    /// `~`, or the module; `None` for what was typed (`:eval`) or run in
+    /// `user` with no file being loaded.
+    pub(crate) fn describe(&self) -> Option<String> {
+        match (&self.file, self.module.as_str()) {
+            (Some(file), "user") => Some(crate::workspace::tilde(file)),
+            (Some(file), module) => Some(format!(
+                "{} (module {module})",
+                crate::workspace::tilde(file)
+            )),
+            (None, "user") => None,
+            (None, module) => Some(format!("module {module}")),
+        }
+    }
+}
+
+/// What a program can define or bind, by its name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Thing {
+    Command(String),
+    /// A table, as `bind` names it, and keys in its notation.
+    Key(String, String),
+    Panel(String),
+    Hook(String),
+    Option(String),
+}
+
+/// Remember that the running program did `thing`.
+pub(crate) fn note_owner(call: &mut Call<'_>, thing: Thing) -> Result<(), Error> {
+    let module = call.interp.current_module().name().to_string();
+    let script = app(call)?.global_mut::<Script>();
+    let file = script
+        .loading
+        .last()
+        .map(|loading| loading.from.to_string());
+    let source = Source { file, module };
+    let owners = script.owners.entry(thing).or_default();
+    if owners.last() != Some(&source) {
+        owners.push(source);
+    }
+    Ok(())
+}
+
+/// Who did `thing`, the first first, the one that counts last.
+pub(crate) fn owners<'a>(thing: &Thing, cx: &'a App) -> &'a [Source] {
+    cx.global::<Script>()
+        .owners
+        .get(thing)
+        .map_or(&[], Vec::as_slice)
 }
 
 /// Who left a function to be called later: the workspace the program was
@@ -279,6 +341,7 @@ pub fn init(cx: &mut App) {
         app_bindings: Vec::new(),
         options_before: None,
         generation: 0,
+        owners: HashMap::new(),
         search: Arc::default(),
     });
 }
@@ -300,6 +363,7 @@ fn reset_all(cx: &mut App) {
     script.hooks.clear();
     script.timers.clear();
     script.app_keys.clear();
+    script.owners.clear();
     let app_bindings = std::mem::take(&mut script.app_bindings);
     let options_before = script.options_before.take();
 
@@ -904,6 +968,25 @@ fn tables(value: &Value, cx: &App) -> Result<Vec<Table>, Error> {
 }
 
 /// A time a program gives in milliseconds.
+/// A table as `bind` names it.
+fn table_label(table: &Table) -> String {
+    match table {
+        Table::Mode(mode) => mode_name(*mode).to_string(),
+        Table::Buffer(table, mode) => buffer_table_name(table, *mode),
+        Table::Panel(panel) => panel.clone(),
+        Table::App => APP_TABLE.to_string(),
+    }
+}
+
+/// Keys as a table's bindings are listed: vim's notation, written one
+/// way (`<Space>f`), or the window system's for the `app` table.
+fn key_label(table: &Table, keys: &str) -> String {
+    match table {
+        Table::App => keys.to_string(),
+        _ => format_keys(&parse_keys(keys)),
+    }
+}
+
 fn milliseconds(value: &Value) -> Result<Duration, Error> {
     Duration::try_from_secs_f64(value.as_float()? / 1000.)
         .map_err(|_| failed(format!("{value} is no time to wait, in milliseconds")))
@@ -1124,7 +1207,13 @@ fn define_functions(interp: &mut Interp) {
         if !known {
             return Err(failed(format!("there is no command {command}")));
         }
-        for table in tables(&args[0], cx)? {
+        let tables = tables(&args[0], cx)?;
+        for table in &tables {
+            let thing = Thing::Key(table_label(table), key_label(table, keys));
+            note_owner(call, thing)?;
+        }
+        let cx = app(call)?;
+        for table in tables {
             match table {
                 Table::Mode(mode) => {
                     let keymap = &mut cx.global_mut::<VimGlobal>().0.keymap;
@@ -1152,8 +1241,14 @@ fn define_functions(interp: &mut Interp) {
     // (bind-keys mode keys other-keys): vim's :map.
     interp.define_native("bind-keys", 3, |call, args| {
         let (keys, to) = (keys(&args[1])?, keys(&args[2])?);
+        let tables = tables(&args[0], app(call)?)?;
+        for table in &tables {
+            if matches!(table, Table::Mode(_) | Table::Buffer(..)) {
+                note_owner(call, Thing::Key(table_label(table), key_label(table, keys)))?;
+            }
+        }
         let cx = app(call)?;
-        for table in tables(&args[0], cx)? {
+        for table in tables {
             match table {
                 Table::Mode(mode) => {
                     let keymap = &mut cx.global_mut::<VimGlobal>().0.keymap;
@@ -1465,6 +1560,7 @@ fn define_functions(interp: &mut Interp) {
             }
         }
         cx.refresh_windows();
+        note_owner(call, Thing::Option(option))?;
         Ok(Value::Nil)
     });
 
@@ -1605,6 +1701,7 @@ fn define_functions(interp: &mut Interp) {
             description.to_string(),
             Handler::Script(args[2].clone()),
         );
+        note_owner(call, Thing::Command(command.clone()))?;
         Ok(Value::from(command))
     });
 
@@ -2073,6 +2170,7 @@ fn define_functions(interp: &mut Interp) {
                 format!("expected a function, got {}", args[1]),
             ));
         }
+        note_owner(call, Thing::Hook(hook.to_string()))?;
         let hooks = &mut app(call)?.global_mut::<Script>().hooks;
         hooks.entry(hook).or_default().push(args[1].clone());
         Ok(Value::Nil)

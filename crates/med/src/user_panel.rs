@@ -380,6 +380,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         panels.layout_changed(&name);
         cx.global_mut::<Layouts>().set(&name, function.clone());
         cx.refresh_windows();
+        script::note_owner(call, script::Thing::Panel(name.to_string()))?;
         Ok(Value::from(name.as_ref()))
     });
 
