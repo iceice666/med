@@ -7,6 +7,7 @@ mod lock;
 mod spec;
 mod state;
 mod store;
+mod version;
 
 pub(crate) use commands::register;
 #[cfg(test)]
@@ -46,6 +47,8 @@ pub(crate) struct Plugin {
     kind: Kind,
     path: Option<String>,
     entry_file: Option<String>,
+    /// Used only because another plugin `:requires` it.
+    pub(crate) implicit: bool,
 }
 
 impl Plugin {
@@ -115,6 +118,7 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
         kind: spec.kind.clone(),
         path: spec.path.clone(),
         entry_file: spec.entry.clone(),
+        implicit: false,
     };
     let cx = app(call)?;
     let dir = match &spec.kind {
@@ -179,6 +183,14 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
             Err(error) => script::tell(cx, error),
         }
     }
+    // A version of med it does not run on, nothing in it is run on.
+    if plugin.enabled
+        && let Some(needs) = header.as_ref().and_then(|header| header.med.as_deref())
+        && let Err(why) = version::check(needs, version::MED)
+    {
+        let message = format!("{}: {why}", plugin.name);
+        return Ok(failed(cx, plugin, message));
+    }
     let canonical = std::fs::canonicalize(&entry).unwrap_or_else(|_| entry.clone());
     plugin.entry = Some(canonical.clone());
 
@@ -196,6 +208,31 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
             ));
         }
         if earlier.loaded {
+            if spec.disabled {
+                let why = if earlier.implicit {
+                    "as a plugin needs it"
+                } else {
+                    "by a use before"
+                };
+                let message = format!(
+                    "{}: it is loaded already, {why}: :disabled does nothing",
+                    spec.written
+                );
+                script::tell(cx, message);
+                return Ok(Value::Nil);
+            }
+            // Named by the init file too, not only needed: what this `use`
+            // asks for is what it is fetched as from now on.
+            if earlier.implicit {
+                let earlier = &mut plugins[at];
+                earlier.implicit = false;
+                earlier.entry_file = spec.entry.clone();
+                if earlier.git_ref != spec.git_ref {
+                    let message = other_ref(&spec, &earlier.git_ref, earlier.sha.as_deref());
+                    earlier.git_ref = spec.git_ref.clone();
+                    script::tell(cx, message);
+                }
+            }
             return Ok(configure(call, &canonical, spec.config));
         }
         // Left out or broken before: this is the one that counts.
@@ -214,6 +251,22 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
     }
     plugin.running = true;
     plugins.push(plugin);
+
+    // What it needs, first, as `use` would load each: depth first.
+    let requires = header.as_ref().map(|header| header.requires.clone());
+    for needed in requires.unwrap_or_default() {
+        if let Err(why) = require(call, &needed) {
+            let cx = app(call)?;
+            let Some(plugin) = find(cx, &canonical) else {
+                return Ok(Value::Nil);
+            };
+            plugin.running = false;
+            let message = format!("{}: it needs {needed}, {why}", plugin.name);
+            plugin.error = Some(message.clone());
+            script::tell(cx, message);
+            return Ok(Value::Nil);
+        }
+    }
 
     let origin = canonical.display().to_string();
     let started = Instant::now();
@@ -238,6 +291,82 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
         return Ok(Value::Nil);
     }
     Ok(configure(call, &canonical, spec.config))
+}
+
+/// Load the plugin `needed` names for one that `:requires` it, as `use`
+/// would, unless it is loaded already. If it cannot be, why not.
+fn require(call: &mut Call<'_>, needed: &str) -> Result<(), String> {
+    // Used already from there, or as a copy of its own: one by the same
+    // name, as one from a directory on this computer is while it is
+    // worked on.
+    let plain = spec::kind(needed)
+        .ok()
+        .map(|kind| spec::plain_name(&kind, None));
+    let used = |cx: &gpui::App| {
+        let plugins = &cx.global::<Script>().plugins;
+        plugins
+            .iter()
+            .rposition(|plugin| plugin.source == needed && plugin.path.is_none())
+            .or_else(|| {
+                let plain = plain.as_deref()?;
+                plugins.iter().rposition(|plugin| {
+                    plugin.name == plain && matches!(plugin.kind, Kind::Local(_))
+                })
+            })
+    };
+    let cx = app(call).map_err(|error| error.to_string())?;
+    if used(cx).is_none() {
+        // At the ref it was installed for, as the lockfile says: what
+        // `use` would check it against.
+        let mut args = vec![Value::from(needed)];
+        if let Some(git_ref) = locked_ref(needed, cx) {
+            args.extend([Value::keyword("ref"), Value::from(git_ref.as_str())]);
+        }
+        use_plugin(call, &args).map_err(|error| error.message)?;
+        let cx = app(call).map_err(|error| error.to_string())?;
+        if let Some(at) = used(cx) {
+            cx.global_mut::<Script>().plugins[at].implicit = true;
+        }
+    }
+    let cx = app(call).map_err(|error| error.to_string())?;
+    let Some(at) = used(cx) else {
+        return Err("which is not there".to_string());
+    };
+    let plugin = &cx.global::<Script>().plugins[at];
+    Err(match plugin {
+        _ if plugin.loaded => return Ok(()),
+        _ if plugin.running => "which is being loaded, and needs it in turn".to_string(),
+        _ if plugin.error.is_some() => "which was not loaded".to_string(),
+        _ if !plugin.installed => "which is not installed".to_string(),
+        _ if !plugin.enabled => "which is disabled".to_string(),
+        _ => "which was not loaded".to_string(),
+    })
+}
+
+/// The ref the lockfile says the plugin from repository `source` was
+/// installed for, if it was from a repository and for one.
+fn locked_ref(source: &str, cx: &gpui::App) -> Option<String> {
+    if !matches!(spec::kind(source), Ok(Kind::GitHub { .. })) {
+        return None;
+    }
+    let lock = lock::read(&commands::lock_path(cx).ok()?).ok()?;
+    lock.get(source, None)?.git_ref.clone()
+}
+
+/// What to say when `use` asks for another ref than `installed`.
+fn other_ref(spec: &Spec, installed: &Option<String>, sha: Option<&str>) -> String {
+    let named = |git_ref: &Option<String>| {
+        git_ref
+            .clone()
+            .unwrap_or_else(|| "the default branch".to_string())
+    };
+    let at = sha.map_or(String::new(), |sha| format!(" ({})", store::short(sha)));
+    format!(
+        "{}: use asks for {}, but {}{at} is installed: :plugin.sync to change it",
+        spec.written,
+        named(&spec.git_ref),
+        named(installed),
+    )
 }
 
 /// Call a loaded plugin's `:config`, if it has one: what goes wrong in
@@ -318,19 +447,7 @@ fn installed(
         return Err((Some(sha), message));
     }
     if entry.git_ref != spec.git_ref {
-        let named = |git_ref: &Option<String>| {
-            git_ref
-                .clone()
-                .unwrap_or_else(|| "the default branch".to_string())
-        };
-        let message = format!(
-            "{}: use asks for {}, but {} ({}) is installed: :plugin.sync to change it",
-            spec.written,
-            named(&spec.git_ref),
-            named(&entry.git_ref),
-            store::short(&sha)
-        );
-        script::tell(cx, message);
+        script::tell(cx, other_ref(spec, &entry.git_ref, Some(&sha)));
     }
     let dir = match &spec.path {
         Some(path) => at.join(path),

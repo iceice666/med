@@ -63,6 +63,37 @@ pub(crate) struct Job {
     pub(crate) sha: Option<String>,
     /// The commit it is at now, to say what changed since.
     pub(crate) from: Option<String>,
+    /// The plugin that `:requires` it, if that is why it is fetched.
+    pub(crate) needed_by: Option<String>,
+    /// Installed only because another plugin `:requires` it.
+    pub(crate) implicit: bool,
+}
+
+/// The job of fetching what `needed` names, for `by` that `:requires` it,
+/// if it comes from a repository.
+pub(crate) fn required(needed: &str, by: &str, store: &Path, github: &str) -> Option<Job> {
+    let kind = super::spec::kind(needed).ok()?;
+    Some(Job {
+        source: needed.to_string(),
+        url: url(&kind, github)?,
+        repo_dir: repo_dir(store, &kind)?,
+        kind,
+        git_ref: None,
+        path: None,
+        entry: "init.mlisp".to_string(),
+        sha: None,
+        from: None,
+        needed_by: Some(by.to_string()),
+        implicit: true,
+    })
+}
+
+/// What a plugin's entry file says it `:requires`.
+pub(crate) fn requires(entry_text: &str) -> Vec<String> {
+    match med_lisp::Header::read(entry_text) {
+        Ok(Some(header)) => header.requires,
+        _ => Vec::new(),
+    }
 }
 
 /// A plugin fetched: the commit it is at, and its entry file's text.
@@ -310,6 +341,8 @@ mod tests {
             entry: "init.mlisp".into(),
             sha: None,
             from: None,
+            needed_by: None,
+            implicit: false,
         };
         assert_eq!(job.entry_path(), "zen/init.mlisp");
         assert_eq!(short("0123456789abcdef"), "0123456789ab");

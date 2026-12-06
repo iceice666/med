@@ -166,6 +166,8 @@ fn job_for(plugin: &Plugin, store: &Path, github: &str) -> Option<Job> {
             .unwrap_or_else(|| "init.mlisp".to_string()),
         sha: None,
         from: None,
+        needed_by: None,
+        implicit: plugin.implicit,
     })
 }
 
@@ -211,7 +213,7 @@ fn install(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Contex
     };
     if !args.bang && wanted.iter().any(|wanted| wanted.new) {
         let jobs = wanted.into_iter().map(|wanted| wanted.job).collect();
-        return fetch(ws, jobs, Then::List, Vec::new(), window, cx);
+        return fetch(ws, jobs, Then::List, true, Vec::new(), window, cx);
     }
     // What was listed is what is installed, even if a branch has moved
     // since; and once something was listed, nothing new that was not is
@@ -234,6 +236,10 @@ fn install(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Contex
         }
         jobs.push(job);
     }
+    jobs.extend(listed_requirements(shown, &jobs));
+    // With nothing listed, `!` installs straight away, and what each
+    // plugin needs with it.
+    let follow = args.bang && shown.is_empty();
     let notes: Vec<String> = unlisted
         .iter()
         .map(|source| format!("{source} was not listed: :plugin.install to list it first"))
@@ -241,7 +247,15 @@ fn install(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Contex
     if jobs.is_empty() {
         return ws.set_message(notes.join("; "), cx);
     }
-    fetch(ws, jobs, Then::Apply(Apply::Install), notes, window, cx);
+    fetch(
+        ws,
+        jobs,
+        Then::Apply(Apply::Install),
+        follow,
+        notes,
+        window,
+        cx,
+    );
 }
 
 fn sync(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -256,7 +270,7 @@ fn sync(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<W
         }
         Ok((wanted, notes)) => {
             let jobs = wanted.into_iter().map(|wanted| wanted.job).collect();
-            fetch(ws, jobs, Then::Apply(Apply::Sync), notes, window, cx);
+            fetch(ws, jobs, Then::Apply(Apply::Sync), false, notes, window, cx);
         }
         Err(message) => ws.set_message(message, cx),
     }
@@ -300,6 +314,31 @@ fn wanted(name: &str, sync: bool, cx: &App) -> Result<(Vec<Wanted>, Vec<String>)
         };
         wanted.push(Wanted { job, new });
     }
+    // What the plugins need, as the lockfile has it: on a computer where
+    // they are not yet, a plugin is not read to find what it needs.
+    if name.is_empty() {
+        let used: Vec<(String, Option<String>)> = declared("", cx)
+            .0
+            .iter()
+            .map(|plugin| (plugin.source.clone(), plugin.path.clone()))
+            .collect();
+        for entry in lock.plugins.iter().filter(|entry| entry.implicit) {
+            if used.contains(&(entry.source.clone(), entry.path.clone())) {
+                continue;
+            }
+            let Some(mut job) = store::required(&entry.source, "", &store, &github) else {
+                continue;
+            };
+            if store::checked_out(&job.repo_dir, &entry.sha, entry.path.as_deref(), None) {
+                continue;
+            }
+            job.needed_by = None;
+            job.path = entry.path.clone();
+            job.git_ref = entry.git_ref.clone();
+            job.sha = Some(entry.sha.clone());
+            wanted.push(Wanted { job, new: false });
+        }
+    }
     Ok((wanted, notes))
 }
 
@@ -328,10 +367,12 @@ fn update(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context
         return ws.set_message(nothing(name, named, all, "is not installed"), cx);
     }
     if !args.bang {
-        return fetch(ws, jobs, Then::ListUpdates, Vec::new(), window, cx);
+        return fetch(ws, jobs, Then::ListUpdates, true, Vec::new(), window, cx);
     }
     // What was listed is what it changes to: once there was a list,
-    // nothing that was not on it.
+    // nothing that was not on it. With none, `!` updates straight away,
+    // and installs what each plugin needs now.
+    let follow = cx.default_global::<Installs>().updates.is_none();
     if let Some(listed) = &cx.default_global::<Installs>().updates {
         jobs.retain_mut(|job| {
             // Listed from the commit it is at now, not one since changed.
@@ -344,6 +385,8 @@ fn update(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context
             job.sha = found.map(|found| found.sha.clone());
             job.sha.is_some()
         });
+        let needed = listed_requirements(listed, &jobs);
+        jobs.extend(needed);
         if jobs.is_empty() {
             return ws.set_message(
                 "Nothing listed to change to: :plugin.update to list what changed",
@@ -351,13 +394,29 @@ fn update(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context
             );
         }
     }
-    fetch(ws, jobs, Then::Apply(Apply::Update), Vec::new(), window, cx);
+    fetch(
+        ws,
+        jobs,
+        Then::Apply(Apply::Update),
+        follow,
+        Vec::new(),
+        window,
+        cx,
+    );
 }
 
 fn rollback(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
     match rollback_jobs(args.arg.trim(), cx) {
         Ok((jobs, notes)) if jobs.is_empty() => ws.set_message(notes.join("; "), cx),
-        Ok((jobs, notes)) => fetch(ws, jobs, Then::Apply(Apply::Rollback), notes, window, cx),
+        Ok((jobs, notes)) => fetch(
+            ws,
+            jobs,
+            Then::Apply(Apply::Rollback),
+            false,
+            notes,
+            window,
+            cx,
+        ),
         Err(message) => ws.set_message(message, cx),
     }
 }
@@ -420,9 +479,42 @@ fn rollback_jobs(name: &str, cx: &App) -> Result<(Vec<Job>, Vec<String>), String
                 .unwrap_or_else(|| "init.mlisp".to_string()),
             sha: Some(previous.sha),
             from: None,
+            needed_by: None,
+            implicit: entry.implicit,
         });
     }
     Ok((jobs, notes))
+}
+
+/// What was listed because a plugin in `jobs` `:requires` it, or one
+/// that one does, at the commit listed, unless `jobs` has it already.
+fn listed_requirements(listed: &[Fetched], jobs: &[Job]) -> Vec<Job> {
+    let mut sources: HashSet<&str> = jobs.iter().map(|job| job.source.as_str()).collect();
+    let mut needed = Vec::new();
+    loop {
+        let more: Vec<&Fetched> = listed
+            .iter()
+            .filter(|listed| {
+                listed
+                    .job
+                    .needed_by
+                    .as_deref()
+                    .is_some_and(|by| sources.contains(by))
+                    && !sources.contains(listed.job.source.as_str())
+            })
+            .collect();
+        if more.is_empty() {
+            return needed;
+        }
+        for listed in more {
+            if sources.insert(&listed.job.source) {
+                needed.push(Job {
+                    sha: Some(listed.sha.clone()),
+                    ..listed.job.clone()
+                });
+            }
+        }
+    }
 }
 
 /// The lockfile's plugins called `name`, or from that source.
@@ -434,11 +526,14 @@ fn named_entries<'a>(lock: &'a Lock, name: &str) -> Vec<&'a Entry> {
 }
 
 /// Fetch for `jobs`, off the main thread, and then do what `then` says.
-/// `notes` are said with what is done.
+/// With `follow`, what each plugin `:requires` is fetched too, unless it
+/// is used or installed already; else that it is not is said. `notes`
+/// are said with what is done.
 fn fetch(
     ws: &mut Workspace,
     jobs: Vec<Job>,
     then: Then,
+    follow: bool,
     notes: Vec<String>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -455,13 +550,51 @@ fn fetch(
     let sources: Vec<&str> = jobs.iter().map(|job| job.source.as_str()).collect();
     ws.set_message(format!("Fetching {}", sources.join(" ")), cx);
     let check_out = matches!(then, Then::Apply(_));
+    let Known {
+        mut sources,
+        names,
+        store,
+        github,
+    } = match known(&jobs, cx) {
+        Ok(known) => known,
+        Err(error) => return ws.set_message(error, cx),
+    };
     let fetched = cx.background_spawn(async move {
-        jobs.into_iter()
-            .map(|job| job.fetch(check_out))
-            .collect::<Vec<Result<Fetched, String>>>()
+        let mut queue: std::collections::VecDeque<Job> = jobs.into();
+        let mut fetched = Vec::new();
+        let mut missing = Vec::new();
+        while let Some(job) = queue.pop_front() {
+            let result = job.fetch(check_out);
+            if let Ok(done) = &result {
+                for needed in store::requires(&done.entry_text) {
+                    let Some(job) = store::required(&needed, &done.job.source, &store, &github)
+                    else {
+                        continue;
+                    };
+                    // A copy of it in a directory is used already.
+                    if names.contains(&spec::plain_name(&job.kind, None))
+                        || !sources.insert(needed.clone())
+                    {
+                        continue;
+                    }
+                    if follow {
+                        queue.push_back(job);
+                    } else {
+                        missing.push(format!(
+                            "{} needs {needed}, which is not installed: :plugin.install",
+                            done.job.source
+                        ));
+                    }
+                }
+            }
+            fetched.push(result);
+        }
+        (fetched, missing)
     });
     cx.spawn_in(window, async move |this, cx| {
-        let fetched = fetched.await;
+        let (fetched, missing) = fetched.await;
+        let mut notes = notes;
+        notes.extend(missing);
         this.update_in(cx, |ws, window, cx| match then {
             Then::List => list(ws, fetched, window, cx),
             Then::ListUpdates => list_updates(ws, fetched, window, cx),
@@ -471,6 +604,51 @@ fn fetch(
         drop(done);
     })
     .detach();
+}
+
+/// What a plugin `:requires` is not fetched for again: the sources of
+/// the plugins that are installed, and of `jobs`, each a whole
+/// repository; and the names of the plugins used from directories on
+/// this computer, each a copy worked on of one that may be needed. With them, where
+/// plugins are kept and where `gh:` is.
+struct Known {
+    sources: HashSet<String>,
+    names: HashSet<String>,
+    store: PathBuf,
+    github: String,
+}
+
+fn known(jobs: &[Job], cx: &App) -> Result<Known, String> {
+    let lock = lock::read(&lock_path(cx)?)?;
+    let plugins = &cx.global::<Script>().plugins;
+    let mut sources: HashSet<String> = lock
+        .plugins
+        .iter()
+        .filter(|entry| entry.path.is_none())
+        .map(|entry| entry.source.clone())
+        .collect();
+    sources.extend(
+        plugins
+            .iter()
+            .filter(|plugin| plugin.installed && plugin.path.is_none())
+            .map(|plugin| plugin.source.clone()),
+    );
+    sources.extend(
+        jobs.iter()
+            .filter(|job| job.path.is_none())
+            .map(|job| job.source.clone()),
+    );
+    let names = plugins
+        .iter()
+        .filter(|plugin| plugin.installed && matches!(plugin.kind, Kind::Local(_)))
+        .map(|plugin| plugin.name.clone())
+        .collect();
+    Ok(Known {
+        sources,
+        names,
+        store: store_dir(cx)?,
+        github: store::github_url(cx),
+    })
 }
 
 /// Lets the next fetch start when this one is done, however it ends.
@@ -519,8 +697,12 @@ fn list(
     for fetched in fetched {
         match fetched {
             Ok(fetched) => {
+                let needed_by = match &fetched.job.needed_by {
+                    Some(by) => format!(", which {by} needs"),
+                    None => String::new(),
+                };
                 text.push_str(&format!(
-                    "{}\n  {}\n  {} at {}\n\n",
+                    "{}\n  {}{needed_by}\n  {} at {}\n\n",
                     name_of(&fetched),
                     described(&fetched.job),
                     fetched
@@ -568,6 +750,15 @@ fn list_updates(
         match fetched {
             Ok(fetched) => {
                 let name = name_of(&fetched);
+                if let Some(by) = &fetched.job.needed_by {
+                    text.push_str(&format!(
+                        "{name}\n  {}, which {by} needs now\n  new, at {}\n\n",
+                        described(&fetched.job),
+                        fetched.sha,
+                    ));
+                    listed.push(fetched);
+                    continue;
+                }
                 let Some(changes) = &fetched.changes else {
                     current.push(name);
                     continue;
@@ -714,6 +905,7 @@ fn record(
             path: job.path,
             git_ref: job.git_ref,
             sha: fetched.sha,
+            implicit: job.implicit,
         });
     }
     if !updated.is_empty() {

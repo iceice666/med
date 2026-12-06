@@ -648,6 +648,29 @@ directory in the repository:
 - `:plugin.eject harpoon` copies a plugin as it is installed to
   `plugins/harpoon/` in the configuration directory, to change it
   there; its `use` is then to be changed to that directory.
+- A plugin's `module` form can say what else it needs, and which med:
+
+  ```lisp
+  (module harpoon
+    :requires ("gh:someone/med-picker")   ; each as use names it
+    :med ">=0.3.0")                       ; only >= is understood
+  ```
+
+  `use` loads what it `:requires` first, as `use` would (at the ref in
+  `plugins.lock`), unless it is loaded already, or a plugin by the same
+  name is, as a copy in a directory is; if one cannot be loaded,
+  neither is the plugin. So plugins that need each other in a circle
+  are none of them loaded. A plugin that needs a newer med is not run
+  at all. A directory in `:requires` is found from the init file, not
+  from the plugin. When `:plugin.install` (and `:plugin.update`) lists
+  what it would do, it fetches what a plugin requires too, lists it
+  with what needs it, and keeps it in `plugins.lock` marked
+  `"implicit"`; only what was listed is installed. `:plugin.sync` says
+  what a plugin needs that is not installed, and brings back the
+  `"implicit"` ones on a computer that has none. Using it from the
+  init file as well calls only that `use`'s `:config`, once it is
+  loaded, and its `:ref` is the one kept from then on. Names from it
+  are had with `(import picker)`.
 - What is this computer's alone (the plugins turned off, the commits
   to go back to) is in `$MED_STATE_DIR/plugins/state.json`.
 - Repositories are cloned with `git` (so private ones work as they do

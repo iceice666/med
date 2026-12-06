@@ -31,6 +31,9 @@ pub(crate) struct Entry {
     pub(crate) git_ref: Option<String>,
     /// The commit that ref was, in full.
     pub(crate) sha: String,
+    /// Installed only because another plugin `:requires` it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) implicit: bool,
 }
 
 impl Entry {
@@ -151,6 +154,7 @@ mod tests {
             path: path.map(str::to_string),
             git_ref: None,
             sha: sha.into(),
+            implicit: false,
         }
     }
 

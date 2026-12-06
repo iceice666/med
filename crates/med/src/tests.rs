@@ -3628,6 +3628,217 @@ fn installed_plugins_are_kept(cx: &mut TestAppContext) {
     assert_eq!(run_line(&ws, "plugin.clean", cx), "Nothing to clean");
 }
 
+/// What a plugin `:requires` is found when it is installed, and kept in
+/// the lockfile as needed only; loading the plugin loads it first. A
+/// circle of plugins that need each other is not loaded, nor is one that
+/// needs a newer med.
+#[gpui::test]
+fn plugins_need_other_plugins(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(def lib-configured nil)\n\
+             (use \"gh:someone/med-app\")\n\
+             (use \"gh:someone/med-cyca\")\n\
+             (use \"gh:someone/med-newer\")\n\
+             (use \"gh:someone/med-lib\" :config (fn () (set! lib-configured true)))\n",
+        ),
+    ]);
+    let remote = |name: &str| project.path(&format!("remotes/someone/med-{name}.git"));
+    plugin_repo(
+        &remote("app"),
+        &[(
+            "init.mlisp",
+            "(module app :requires (\"gh:someone/med-lib\") :export (x))\n\
+             (def x (lib/y))\n",
+        )],
+    );
+    plugin_repo(
+        &remote("lib"),
+        &[("init.mlisp", "(module lib :export (y))\n(defn y () 42)\n")],
+    );
+    plugin_repo(
+        &remote("cyca"),
+        &[(
+            "init.mlisp",
+            "(module cyca :requires (\"gh:someone/med-cycb\"))\n",
+        )],
+    );
+    plugin_repo(
+        &remote("cycb"),
+        &[(
+            "init.mlisp",
+            "(module cycb :requires (\"gh:someone/med-cyca\"))\n",
+        )],
+    );
+    plugin_repo(
+        &remote("newer"),
+        &[(
+            "init.mlisp",
+            "(module newer :med \">=99.0.0\")\n(def newer-ran true)\n",
+        )],
+    );
+    let (ws, cx) = plugin_window(&project, cx);
+
+    // Listed with what needs them.
+    run_line(&ws, "plugin.install", cx);
+    let listed = text(&ws, cx);
+    assert!(
+        listed.contains("lib\n  gh:someone/med-lib\n"),
+        "named by the init file itself: {listed}"
+    );
+    assert!(
+        listed.contains("cycb\n  gh:someone/med-cycb, which gh:someone/med-cyca needs\n"),
+        "{listed}"
+    );
+    let said = run_line(&ws, "plugin.install!", cx);
+    assert!(
+        said.starts_with("Installed app cyca newer lib cycb"),
+        "{said}"
+    );
+    let lock = fs::read_to_string(project.path("config/plugins.lock")).unwrap();
+    let entry = |name: &str| {
+        let from = lock.find(&format!("\"name\": \"{name}\"")).unwrap();
+        lock[from..].split('}').next().unwrap().to_string()
+    };
+    assert!(entry("cycb").contains("\"implicit\": true"), "{lock}");
+    assert!(!entry("lib").contains("implicit"), "{lock}");
+
+    // Loaded before what needs it, and once.
+    assert_eq!(lisp("app/x", cx), "42");
+    assert_eq!(lisp("lib-configured", cx), "true");
+    let state = |name: &str, cx: &mut VisualTestContext| {
+        lisp(
+            &format!(
+                "(let ((p (car (filter (fn (p) (= (get p :name) \"{name}\")) (plugins))))) \
+                   (list (get p :loaded) (get p :error)))"
+            ),
+            cx,
+        )
+    };
+    assert_eq!(state("lib", cx), "(true nil)");
+    assert_eq!(state("app", cx), "(true nil)");
+    assert_eq!(
+        state("cyca", cx),
+        "(false \"cyca: it needs gh:someone/med-cycb, which was not loaded\")"
+    );
+    assert_eq!(
+        state("cycb", cx),
+        "(false \"cycb: it needs gh:someone/med-cyca, which is being loaded, and needs it in turn\")"
+    );
+    assert_eq!(
+        state("newer", cx),
+        format!(
+            "(false \"newer: it needs med >=99.0.0, and this is {}\")",
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+    assert!(
+        cx.update(|_, cx| crate::script::eval("newer-ran", cx))
+            .is_err()
+    );
+    let implicit = cx.update(|_, cx| {
+        cx.global::<crate::script::Script>()
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.implicit)
+            .map(|plugin| plugin.name.clone())
+            .collect::<Vec<_>>()
+    });
+    // lib is named by the init file too, after app needed it.
+    assert_eq!(implicit, ["cycb"]);
+}
+
+/// What a plugin needs stays as it was installed: at the ref the init
+/// file gives it, and only as it was listed; on a computer that has none
+/// of them, `plugin.sync` brings back all from the lockfile at once.
+#[gpui::test]
+fn plugin_requirements_stay_as_installed(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(use \"gh:someone/med-app\" :ref \"v1\")\n\
+             (use \"gh:someone/med-lib\" :ref \"v1\")\n",
+        ),
+    ]);
+    let remote = |name: &str| project.path(&format!("remotes/someone/med-{name}.git"));
+    plugin_repo(
+        &remote("app"),
+        &[(
+            "init.mlisp",
+            "(module app :requires (\"gh:someone/med-lib\") :export (x))\n\
+             (def x (lib/y))\n",
+        )],
+    );
+    git_in(&remote("app"), &["tag", "v1"]);
+    commit_files(
+        &remote("app"),
+        &[(
+            "init.mlisp",
+            "(module app :requires (\"gh:someone/med-lib\" \"gh:someone/med-extra\") \
+             :export (x))\n(def x (+ (lib/y) (extra/z)))\n",
+        )],
+        "needs extra",
+    );
+    git_in(&remote("app"), &["tag", "v2"]);
+    plugin_repo(
+        &remote("lib"),
+        &[("init.mlisp", "(module lib :export (y))\n(defn y () 1)\n")],
+    );
+    git_in(&remote("lib"), &["tag", "v1"]);
+    commit_files(
+        &remote("lib"),
+        &[("init.mlisp", "(module lib :export (y))\n(defn y () 2)\n")],
+        "two",
+    );
+    plugin_repo(
+        &remote("extra"),
+        &[("init.mlisp", "(module extra :export (z))\n(defn z () 40)\n")],
+    );
+    let (ws, cx) = plugin_window(&project, cx);
+    let said = run_line(&ws, "plugin.install!", cx);
+    assert!(said.starts_with("Installed app lib"), "{said}");
+    assert_eq!(lisp("app/x", cx), "1");
+
+    // Needed first, then named with a ref: the ref the init file gives.
+    let said = run_line(&ws, "workspace.reload_init", cx);
+    assert!(!said.contains("use asks for"), "{said}");
+    let said = run_line(&ws, "plugin.sync", cx);
+    assert!(said.starts_with("Every plugin is as"), "{said}");
+    let said = run_line(&ws, "plugin.update", cx);
+    assert!(!said.contains("med-lib"), "{said}");
+
+    // A new requirement is not installed unseen.
+    let init = project.path("config/init.mlisp");
+    let text = fs::read_to_string(&init)
+        .unwrap()
+        .replace("med-app\" :ref \"v1\"", "med-app\" :ref \"v2\"");
+    fs::write(&init, text).unwrap();
+    run_line(&ws, "workspace.reload_init", cx);
+    let said = run_line(&ws, "plugin.sync", cx);
+    assert!(said.starts_with("Synced app"), "{said}");
+    assert!(
+        said.contains("gh:someone/med-app needs gh:someone/med-extra, which is not installed"),
+        "{said}"
+    );
+    let lock = project.path("config/plugins.lock");
+    assert!(!fs::read_to_string(&lock).unwrap().contains("med-extra"));
+    run_line(&ws, "plugin.install", cx);
+    let said = run_line(&ws, "plugin.install!", cx);
+    assert!(said.starts_with("Installed extra"), "{said}");
+    assert_eq!(lisp("app/x", cx), "41");
+
+    // Another computer: nothing checked out, the lockfile as it is.
+    fs::remove_dir_all(project.path("state/plugins")).unwrap();
+    run_line(&ws, "workspace.reload_init", cx);
+    let said = run_line(&ws, "plugin.sync", cx);
+    assert!(said.starts_with("Synced app lib extra"), "{said}");
+    assert!(!said.contains("not installed"), "{said}");
+    assert_eq!(lisp("app/x", cx), "41");
+}
+
 #[gpui::test]
 fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
     let project = Project::new(&[
