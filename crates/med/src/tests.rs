@@ -3232,6 +3232,231 @@ fn plugins_are_used_from_directories(cx: &mut TestAppContext) {
     assert_eq!(lisp("plain-loads", cx), "1");
 }
 
+/// Run git in `dir`, which must work.
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// A repository at `dir` for plugins to be installed from, with `files`
+/// in its first commit.
+fn plugin_repo(dir: &std::path::Path, files: &[(&str, &str)]) {
+    fs::create_dir_all(dir).unwrap();
+    git_in(dir, &["init", "-q", "-b", "main"]);
+    git_in(dir, &["config", "user.name", "Test"]);
+    git_in(dir, &["config", "user.email", "test@example.invalid"]);
+    git_in(dir, &["config", "commit.gpgsign", "false"]);
+    commit_files(dir, files, "first");
+}
+
+/// Write `files` in the repository at `dir`, and commit them.
+fn commit_files(dir: &std::path::Path, files: &[(&str, &str)], message: &str) -> String {
+    for (name, text) in files {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    git_in(dir, &["add", "-A"]);
+    git_in(dir, &["commit", "-q", "-m", message]);
+    git_in(dir, &["rev-parse", "HEAD"])
+}
+
+/// `plugin.install` lists what it would install, installs that with `!`
+/// and writes it in the lockfile; `use` then loads the plugin from there,
+/// at that commit, with no git at all.
+#[gpui::test]
+fn plugins_are_installed_from_repositories(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(def width nil)\n\
+             (use \"gh:someone/med-zen\" :ref \"v1\" :config (fn () (set! width zen/width)))\n\
+             (use \"gh:someone/plugins\" :path \"rss\")\n",
+        ),
+    ]);
+    let zen = project.path("remotes/someone/med-zen.git");
+    plugin_repo(
+        &zen,
+        &[(
+            "init.mlisp",
+            "(module zen :export (width))\n(def width 80)\n",
+        )],
+    );
+    git_in(&zen, &["tag", "v1"]);
+    let v1 = git_in(&zen, &["rev-parse", "v1"]);
+    commit_files(
+        &zen,
+        &[(
+            "init.mlisp",
+            "(module zen :export (width))\n(def width 100)\n",
+        )],
+        "wider",
+    );
+    let plugins_repo = project.path("remotes/someone/plugins.git");
+    plugin_repo(&plugins_repo, &[("rss/init.mlisp", "(def rss-ran true)\n")]);
+    let rss = git_in(&plugins_repo, &["rev-parse", "HEAD"]);
+
+    let init = project.path("config/init.mlisp");
+    let lockfile = project.path("config/plugins.lock");
+    let store = project.path("state/plugins");
+    let (ws, cx) = open_window(false, &[], &project, &["a.txt"], cx);
+    cx.update(|_, cx| {
+        cx.global_mut::<crate::Settings>().plugins_dir = Some(store.clone());
+        cx.set_global(crate::plugins::GitHub(format!(
+            "file://{}",
+            project.path("remotes").display()
+        )));
+        assert!(crate::script::run_init(&init, cx));
+    });
+    let said = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, _| {
+            ws.message.clone().unwrap_or_default().to_string()
+        })
+    };
+    let run = |line: &str, cx: &mut VisualTestContext| {
+        let (command, arg) = line.split_once(' ').unwrap_or((line, ""));
+        let (name, bang) = match command.strip_suffix('!') {
+            Some(name) => (name, true),
+            None => (command, false),
+        };
+        let args = crate::commands::Args {
+            bang,
+            arg: arg.to_string(),
+            ..Default::default()
+        };
+        ws.update_in(cx, |ws, window, cx| ws.run_command(name, &args, window, cx));
+        cx.run_until_parked();
+    };
+    let installed = |cx: &mut VisualTestContext| {
+        lisp(
+            "(map (fn (p) (list (get p :name) (get p :installed) (get p :loaded))) (plugins))",
+            cx,
+        )
+    };
+    assert_eq!(
+        installed(cx),
+        r#"(("zen" false false) ("rss" false false))"#
+    );
+    assert_eq!(
+        cx.update(|_, cx| crate::script::take_message(cx))
+            .as_deref(),
+        Some("gh:someone/plugins is not installed: :plugin.install")
+    );
+
+    // Listed first, with the commits; nothing is installed yet.
+    run("plugin.install", cx);
+    let listed = text(&ws, cx);
+    assert!(
+        listed.contains(&format!("zen\n  gh:someone/med-zen\n  v1 at {v1}")),
+        "{listed}"
+    );
+    assert!(
+        listed.contains(&format!(
+            "rss\n  gh:someone/plugins :path rss\n  the default branch at {rss}"
+        )),
+        "{listed}"
+    );
+    assert!(said(cx).contains(":plugin.install!"), "{}", said(cx));
+    assert!(!lockfile.exists());
+    assert!(!store.join("github.com/someone/med-zen/worktrees").exists());
+
+    // Once something is listed, what was not is not installed unseen.
+    run("plugin.install zen", cx);
+    assert!(!text(&ws, cx).contains("rss"), "{}", text(&ws, cx));
+    run("plugin.install!", cx);
+    assert_eq!(
+        said(cx),
+        "Installed zen; gh:someone/plugins was not listed: :plugin.install to list it first; \
+         gh:someone/plugins is not installed: :plugin.install"
+    );
+    run("plugin.install", cx);
+    assert!(text(&ws, cx).contains(&rss), "{}", text(&ws, cx));
+
+    // What was listed is installed, even if the branch has moved since.
+    let moved = commit_files(
+        &plugins_repo,
+        &[("rss/init.mlisp", "(def rss-ran 'moved)\n")],
+        "moved",
+    );
+    run("plugin.install!", cx);
+    assert_eq!(said(cx), "Installed rss");
+    let lock = fs::read_to_string(&lockfile).unwrap();
+    assert!(lock.contains(&format!("\"sha\": \"{v1}\"")), "{lock}");
+    assert!(lock.contains(&format!("\"sha\": \"{rss}\"")), "{lock}");
+    assert!(!lock.contains(&moved), "{lock}");
+    assert_eq!(installed(cx), r#"(("zen" true true) ("rss" true true))"#);
+    assert_eq!(lisp("width", cx), "80");
+    assert_eq!(lisp("rss-ran", cx), "true");
+    assert_eq!(lisp("(get (car (plugins)) :sha)", cx), format!("\"{v1}\""));
+    assert!(
+        store
+            .join(format!(
+                "github.com/someone/med-zen/worktrees/{v1}/init.mlisp"
+            ))
+            .is_file()
+    );
+    run("plugin.install", cx);
+    assert_eq!(said(cx), "Every plugin from a repository is installed");
+    run("plugin.install!", cx);
+    assert_eq!(said(cx), "Every plugin from a repository is installed");
+
+    // On another computer, with the lockfile but no checkout: installed
+    // as it says, with nothing to look at first.
+    fs::remove_dir_all(store.join("github.com/someone/med-zen/worktrees")).unwrap();
+    cx.update(|_, cx| crate::script::run_init(&init, cx));
+    assert_eq!(
+        cx.update(|_, cx| crate::script::take_message(cx)),
+        Some(format!(
+            "gh:someone/med-zen is installed at {}, but not on this computer: :plugin.install",
+            &v1[..12]
+        ))
+    );
+    assert_eq!(installed(cx), r#"(("zen" false false) ("rss" true true))"#);
+    run("plugin.install zen", cx);
+    assert_eq!(said(cx), "Installed zen");
+    assert_eq!(lisp("width", cx), "80");
+
+    // Asked for another ref, it stays at what is installed, and says so.
+    fs::write(
+        &init,
+        "(def width nil)\n\
+         (use \"gh:someone/med-zen\" :config (fn () (set! width zen/width)))\n",
+    )
+    .unwrap();
+    cx.update(|_, cx| crate::script::run_init(&init, cx));
+    assert_eq!(
+        cx.update(|_, cx| crate::script::take_message(cx)),
+        Some(format!(
+            "gh:someone/med-zen: use asks for the default branch, but v1 ({}) is installed: :plugin.install to change it",
+            &v1[..12]
+        ))
+    );
+    assert_eq!(lisp("width", cx), "80");
+    run("plugin.install!", cx);
+    assert_eq!(said(cx), "Installed zen");
+    assert_eq!(lisp("width", cx), "100");
+    // The other plugin stays in the lockfile.
+    let lock = fs::read_to_string(&lockfile).unwrap();
+    assert!(lock.contains(&format!("\"sha\": \"{rss}\"")), "{lock}");
+    assert!(!lock.contains(&v1), "{lock}");
+
+    run("plugin.install nope", cx);
+    assert_eq!(said(cx), "The init file uses no plugin nope");
+    run("plugin.install zen", cx);
+    assert_eq!(said(cx), "zen is installed");
+}
+
 #[gpui::test]
 fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
     let project = Project::new(&[

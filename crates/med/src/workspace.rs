@@ -3429,18 +3429,29 @@ pub(crate) fn tilde(path: &str) -> String {
 /// Run the init file again over everything, and tell every window: what
 /// went wrong, or which file it was. Each window's panels have a project
 /// to show again, with the `opened` hook.
-fn reload_init(cx: &mut App) {
+pub(crate) fn reload_init(cx: &mut App) {
+    reload_init_after(None, cx);
+}
+
+/// [`reload_init`], saying `done` first: what was done that it is run
+/// again for.
+pub(crate) fn reload_init_after(done: Option<String>, cx: &mut App) {
     if script::busy(cx) {
-        cx.defer(reload_init);
+        cx.defer(move |cx| reload_init_after(done, cx));
         return;
     }
     let ran = script::reload_init(cx);
-    let message = script::take_message(cx)
-        .or_else(|| defaults::no_keys_hint(cx))
-        .unwrap_or_else(|| match ran {
+    let said = script::take_message(cx);
+    let said = said.or_else(|| done.is_none().then(|| defaults::no_keys_hint(cx)).flatten());
+    let message = match (done, said) {
+        (Some(done), Some(said)) => format!("{done}; {said}"),
+        (Some(done), None) => done,
+        (None, Some(said)) => said,
+        (None, None) => match ran {
             Some(path) => format!("Ran {}", path.display()),
             None => "There is no init.mlisp".to_string(),
-        });
+        },
+    };
     for (window, workspace) in all(cx) {
         update(&window, &workspace, cx, |ws, window, cx| {
             ws.set_message(message.clone(), cx);

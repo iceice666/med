@@ -857,6 +857,15 @@ pub fn reload_init(cx: &mut App) -> Option<PathBuf> {
     }
 }
 
+/// The configuration directory: the init file's that was run, or else
+/// the one it is looked for in.
+pub(crate) fn config_dir(cx: &App) -> Option<PathBuf> {
+    let init = cx.global::<Script>().init_file.as_deref();
+    init.and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .or_else(crate::config_dir)
+}
+
 /// The last thing programs had to say since this was last asked.
 pub fn take_message(cx: &mut App) -> Option<String> {
     cx.global_mut::<Script>().messages.drain(..).next_back()

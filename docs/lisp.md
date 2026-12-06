@@ -594,8 +594,35 @@ would:
 - `:plugin.reload` runs the init file again, as
   `:workspace.reload_init` does.
 
-Plugins from GitHub (`gh:owner/repo`, with `:ref`) are not downloaded
-yet: `use` only says that such a plugin is not installed.
+A plugin from GitHub is named `gh:owner/repo`, with `:ref` for a tag,
+branch or commit (the default branch if none) and `:path` for a
+directory in the repository:
+
+```lisp
+(use "gh:someone/med-harpoon" :ref "v1.2")
+(use "gh:someone/plugins" :path "zen" :entry "zen.mlisp")
+```
+
+- `use` never goes to the network. It loads the plugin from the commit
+  `plugins.lock` says, if that commit is checked out on this computer;
+  if not, it says that the plugin is not installed, and goes on.
+- `:plugin.install` fetches the plugins the init file used that are not
+  installed, or not at the ref `use` gives (`:plugin.install harpoon`
+  only that one), and lists them in a tab with the commit each would be
+  at. Nothing is installed yet: a plugin can do anything the init file
+  can, so read what it is first. `:plugin.install!` then installs the
+  commits listed, writes them in `plugins.lock` and runs the init file
+  again. Given with `!` straight away, it installs without listing. A
+  plugin `plugins.lock` has, but that is not checked out here, is
+  installed at that commit with no list.
+- `plugins.lock` is beside the init file, so that it goes with it to
+  another computer. It names commits, never branches: a branch that
+  moves changes nothing until it is installed again.
+- If `use` asks for another ref than the one installed, the installed
+  commit is loaded, and that is said: `:plugin.install` changes it.
+- Repositories are cloned with `git` (so private ones work as they do
+  for git) into `$MED_STATE_DIR/plugins/github.com/<owner>/<repo>/git`,
+  and each commit is checked out beside it, in `worktrees/<sha>`.
 
 The language itself can be tried without the editor:
 

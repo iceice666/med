@@ -132,5 +132,6 @@ pub fn init(cx: &mut App) {
     let mut commands = Commands::default();
     crate::workspace::register(&mut commands);
     crate::editor::register(&mut commands);
+    crate::plugins::register(&mut commands);
     cx.set_global(commands);
 }

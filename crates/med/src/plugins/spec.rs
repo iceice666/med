@@ -81,8 +81,16 @@ pub(crate) fn parse(args: &[Value]) -> Result<Spec, Error> {
                 )));
             }
             "ref" => spec.git_ref = Some(text()?),
-            "path" => spec.path = Some(text()?),
-            "entry" => spec.entry = Some(text()?),
+            // A directory here is the user's own, as the init file is.
+            "path" | "entry" if matches!(spec.kind, Kind::Local(_)) => {
+                let text = Some(text()?);
+                match &*option {
+                    "path" => spec.path = text,
+                    _ => spec.entry = text,
+                }
+            }
+            "path" => spec.path = Some(inside(&text()?, &option)?),
+            "entry" => spec.entry = Some(inside(&text()?, &option)?),
             "disabled" => spec.disabled = value.is_truthy(),
             "config" if value.arity().is_none() => {
                 return Err(wrong(format!("use: :config is a function, not {value}")));
@@ -100,12 +108,10 @@ pub(crate) fn parse(args: &[Value]) -> Result<Spec, Error> {
 fn kind(written: &str) -> Result<Kind, Error> {
     if let Some(rest) = written.strip_prefix("gh:") {
         return match rest.split('/').collect::<Vec<_>>()[..] {
-            [owner, repo] if !owner.is_empty() && !repo.is_empty() && !repo.contains('@') => {
-                Ok(Kind::GitHub {
-                    owner: owner.to_string(),
-                    repo: repo.to_string(),
-                })
-            }
+            [owner, repo] if is_github_name(owner) && is_github_name(repo) => Ok(Kind::GitHub {
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+            }),
             _ => Err(wrong(format!(
                 "use: {written} is not gh:owner/repo (a ref is given with :ref, a directory with :path)"
             ))),
@@ -121,6 +127,39 @@ fn kind(written: &str) -> Result<Kind, Error> {
         return Err(wrong("use: which plugin?"));
     }
     Ok(Kind::Local(written.to_string()))
+}
+
+/// Whether `name` can be a GitHub owner's or repository's: what is also
+/// safe as the name of a directory.
+fn is_github_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// A path in a plugin's directory, as `:path` or `:entry` gives it: with
+/// no `./`, and never out of the directory.
+fn inside(given: &str, option: &str) -> Result<String, Error> {
+    use std::path::Component;
+    let mut parts = Vec::new();
+    for part in Path::new(given).components() {
+        match part {
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(wrong(format!(
+                    "use: :{option} {given} is not in the plugin's directory"
+                )));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(wrong(format!("use: :{option} {given:?} names nothing")));
+    }
+    Ok(parts.join("/"))
 }
 
 /// The name of a plugin whose entry declares no module: its directory's,
@@ -172,6 +211,12 @@ mod tests {
         assert!(spec.disabled);
         assert!(spec.config.is_none());
 
+        let spec = parse(&read(r#""gh:a/b" :path "./zen/""#)).unwrap();
+        assert_eq!(spec.path.as_deref(), Some("zen"));
+        // A directory here is the user's: anywhere goes.
+        let spec = parse(&read(r#""~/code" :path "../other""#)).unwrap();
+        assert_eq!(spec.path.as_deref(), Some("../other"));
+
         let spec = parse(&read(r#""med:picker""#)).unwrap();
         assert_eq!(spec.kind, Kind::Med("picker".into()));
         let spec = parse(&read(r#""~/code/med-mine""#)).unwrap();
@@ -195,6 +240,23 @@ mod tests {
                 "use: ~/mine is a directory here, with no :ref",
             ),
             (r#""~/mine" :config 5"#, "use: :config is a function, not 5"),
+            (
+                r#""gh:a/b" :path "../x""#,
+                "use: :path ../x is not in the plugin's directory",
+            ),
+            (
+                r#""gh:a/b" :entry "/etc/x""#,
+                "use: :entry /etc/x is not in the plugin's directory",
+            ),
+            (r#""gh:a/b" :path ".""#, "use: :path \".\" names nothing"),
+            (
+                r#""gh:../..""#,
+                "use: gh:../.. is not gh:owner/repo (a ref is given with :ref, a directory with :path)",
+            ),
+            (
+                r#""gh:a b/c""#,
+                "use: gh:a b/c is not gh:owner/repo (a ref is given with :ref, a directory with :path)",
+            ),
             (r#""~/mine" :path"#, "use: expected a value for :path"),
             (r#""~/mine" :entry zen"#, "use: :entry is text, not zen"),
             (

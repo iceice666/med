@@ -2,11 +2,18 @@
 //! file. Its entry file is run as `load` runs one, after what its
 //! `module` form says of it is read without running anything.
 
+mod commands;
+mod lock;
 mod spec;
+mod store;
+
+pub(crate) use commands::register;
+#[cfg(test)]
+pub(crate) use store::GitHub;
 
 use crate::script::{self, Script, app};
 use med_lisp::{Arity, Call, Error, ErrorKind, Header, Interp, Value};
-use spec::Kind;
+use spec::{Kind, Spec};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -17,6 +24,8 @@ pub(crate) struct Plugin {
     /// Where it is, as `use` was given it.
     pub(crate) source: String,
     pub(crate) git_ref: Option<String>,
+    /// The commit it is installed at, from a repository.
+    pub(crate) sha: Option<String>,
     /// Whether it is on this computer.
     pub(crate) installed: bool,
     /// Not `:disabled`.
@@ -31,6 +40,11 @@ pub(crate) struct Plugin {
     entry: Option<PathBuf>,
     /// Its entry file is running now.
     running: bool,
+    /// Where it comes from, the directory in that, and its entry file,
+    /// as `use` gave them: what `plugin.install` fetches.
+    kind: Kind,
+    path: Option<String>,
+    entry_file: Option<String>,
 }
 
 impl Plugin {
@@ -40,8 +54,7 @@ impl Plugin {
             ("name", Value::from(self.name.as_str())),
             ("source", Value::from(self.source.as_str())),
             ("ref", text(&self.git_ref)),
-            // Known once plugins are kept in a repository's clone.
-            ("sha", Value::Nil),
+            ("sha", text(&self.sha)),
             ("installed", Value::from(self.installed)),
             ("enabled", Value::from(self.enabled)),
             ("loaded", Value::from(self.loaded)),
@@ -87,9 +100,10 @@ pub(crate) fn define_functions(interp: &mut Interp) {
 fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
     let spec = spec::parse(args)?;
     let mut plugin = Plugin {
-        name: spec::plain_name(&spec.kind, None),
+        name: spec::plain_name(&spec.kind, spec.path.as_deref().map(Path::new)),
         source: spec.written.clone(),
         git_ref: spec.git_ref.clone(),
+        sha: None,
         installed: false,
         enabled: !spec.disabled,
         loaded: false,
@@ -97,28 +111,46 @@ fn use_plugin(call: &mut Call<'_>, args: &[Value]) -> Result<Value, Error> {
         load_ms: None,
         entry: None,
         running: false,
+        kind: spec.kind.clone(),
+        path: spec.path.clone(),
+        entry_file: spec.entry.clone(),
     };
     let cx = app(call)?;
-    let Kind::Local(given) = &spec.kind else {
-        // Nothing is downloaded yet: a plugin from elsewhere is only
-        // named.
-        script::tell(cx, format!("{} is not installed", spec.written));
-        cx.global_mut::<Script>().plugins.push(plugin);
-        return Ok(Value::Nil);
+    let dir = match &spec.kind {
+        Kind::Local(given) => {
+            let mut dir = script::local_path(given, cx)?;
+            if let Some(path) = &spec.path {
+                dir = dir.join(path);
+            }
+            plugin.name = spec::plain_name(&spec.kind, Some(&dir));
+            if !dir.is_dir() {
+                script::tell(
+                    cx,
+                    format!("{}: there is no directory {}", spec.written, shown(&dir)),
+                );
+                cx.global_mut::<Script>().plugins.push(plugin);
+                return Ok(Value::Nil);
+            }
+            dir
+        }
+        Kind::GitHub { .. } => match installed(&spec, cx) {
+            Ok((dir, sha)) => {
+                plugin.sha = Some(sha);
+                dir
+            }
+            Err((sha, message)) => {
+                plugin.sha = sha;
+                script::tell(cx, message);
+                cx.global_mut::<Script>().plugins.push(plugin);
+                return Ok(Value::Nil);
+            }
+        },
+        Kind::Med(_) => {
+            script::tell(cx, format!("{} is not installed", spec.written));
+            cx.global_mut::<Script>().plugins.push(plugin);
+            return Ok(Value::Nil);
+        }
     };
-    let mut dir = script::local_path(given, cx)?;
-    if let Some(path) = &spec.path {
-        dir = dir.join(path);
-    }
-    plugin.name = spec::plain_name(&spec.kind, Some(&dir));
-    if !dir.is_dir() {
-        script::tell(
-            cx,
-            format!("{}: there is no directory {}", spec.written, shown(&dir)),
-        );
-        cx.global_mut::<Script>().plugins.push(plugin);
-        return Ok(Value::Nil);
-    }
     plugin.installed = true;
     let entry = dir.join(spec.entry.as_deref().unwrap_or("init.mlisp"));
     let source = match std::fs::read_to_string(&entry) {
@@ -241,6 +273,61 @@ fn failed(cx: &mut gpui::App, mut plugin: Plugin, message: String) -> Value {
     script::tell(cx, message);
     cx.global_mut::<Script>().plugins.push(plugin);
     Value::Nil
+}
+
+/// Where a plugin from a repository is checked out, as the lockfile says,
+/// and the commit; or, if it is not, what to say, with the commit if the
+/// lockfile has one. Nothing is fetched or checked out here.
+fn installed(
+    spec: &Spec,
+    cx: &mut gpui::App,
+) -> Result<(PathBuf, String), (Option<String>, String)> {
+    let not_installed = || {
+        (
+            None,
+            format!("{} is not installed: :plugin.install", spec.written),
+        )
+    };
+    let Some(store) = cx.global::<crate::Settings>().plugins_dir.clone() else {
+        return Err(not_installed());
+    };
+    let lock = commands::lock_path(cx)
+        .and_then(|path| lock::read(&path))
+        .map_err(|error| (None, error))?;
+    let Some(entry) = lock.get(&spec.written, spec.path.as_deref()) else {
+        return Err(not_installed());
+    };
+    let sha = entry.sha.clone();
+    let repo_dir = store::repo_dir(&store, &spec.kind).ok_or_else(not_installed)?;
+    let at = store::worktree(&repo_dir, &sha);
+    if !store::checked_out(&repo_dir, &sha, spec.path.as_deref(), spec.entry.as_deref()) {
+        let message = format!(
+            "{} is installed at {}, but not on this computer: :plugin.install",
+            spec.written,
+            store::short(&sha)
+        );
+        return Err((Some(sha), message));
+    }
+    if entry.git_ref != spec.git_ref {
+        let named = |git_ref: &Option<String>| {
+            git_ref
+                .clone()
+                .unwrap_or_else(|| "the default branch".to_string())
+        };
+        let message = format!(
+            "{}: use asks for {}, but {} ({}) is installed: :plugin.install to change it",
+            spec.written,
+            named(&spec.git_ref),
+            named(&entry.git_ref),
+            store::short(&sha)
+        );
+        script::tell(cx, message);
+    }
+    let dir = match &spec.path {
+        Some(path) => at.join(path),
+        None => at,
+    };
+    Ok((dir, sha))
 }
 
 fn shown(path: &Path) -> String {

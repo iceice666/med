@@ -361,7 +361,18 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 - `(plugins)` 列出 init 檔上次執行以來 `use` 收到的插件，每個寫成 `(:name :source :ref :sha :installed :enabled :loaded :error :load-ms)`。`(modules)` 回傳目前所有 module 的名稱。
 - `:plugin.reload` 會重新執行 init 檔，和 `:workspace.reload_init` 相同。
 
-GitHub 上的插件（`gh:owner/repo`，可加 `:ref`）目前還不會下載：`use` 只會說這個插件還沒安裝。
+GitHub 上的插件寫成 `gh:owner/repo`，`:ref` 指定 tag、分支或 commit（沒寫就是預設分支），`:path` 指定 repo 裡的目錄：
+
+```lisp
+(use "gh:someone/med-harpoon" :ref "v1.2")
+(use "gh:someone/plugins" :path "zen" :entry "zen.mlisp")
+```
+
+- `use` 從不上網。它從 `plugins.lock` 記的 commit 載入插件，前提是這台電腦上已經有那個 commit 的 checkout；沒有的話，就說這個插件還沒安裝，然後繼續。
+- `:plugin.install` 抓取 init 檔用到、但還沒安裝（或不是 `use` 指定的 ref）的插件（`:plugin.install harpoon` 只抓那一個），在一個分頁裡列出每個會裝在哪個 commit。這時還沒有安裝：插件能做 init 檔能做的任何事，所以先看過。之後 `:plugin.install!` 安裝列出的那些 commit，寫進 `plugins.lock`，然後重新執行 init 檔。一開始就加 `!` 的話，不列出直接安裝。`plugins.lock` 裡有、但這台電腦上沒有 checkout 的插件，直接照那個 commit 安裝，不用列出。
+- `plugins.lock` 放在 init 檔旁邊，跟著它到另一台電腦。它記的是 commit，不是分支：分支往前走，在重新安裝之前什麼都不會變。
+- `use` 指定的 ref 和已安裝的不同時，載入的是已安裝的 commit，並且會說出來：`:plugin.install` 會換過去。
+- repo 用 `git` clone（所以私有 repo 和平常用 git 一樣能用），放在 `$MED_STATE_DIR/plugins/github.com/<owner>/<repo>/git`，每個 commit 的 checkout 放在旁邊的 `worktrees/<sha>`。
 
 不開編輯器也能試用這個語言本身：
 

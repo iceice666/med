@@ -126,6 +126,9 @@ pub struct Settings {
     /// Where the files `load` takes from GitHub are kept: `github.rs`.
     /// `None` to take none.
     pub github_dir: Option<PathBuf>,
+    /// Where plugins from repositories are kept: `plugins/store.rs`.
+    /// `None` to keep none.
+    pub plugins_dir: Option<PathBuf>,
 }
 
 impl Settings {
@@ -342,6 +345,7 @@ pub fn init(cx: &mut App) {
         projects_file: None,
         undo_dir: None,
         github_dir: None,
+        plugins_dir: None,
     });
     init_globals(cx);
     // With no window to ask about unsaved work, quitting just quits.
@@ -370,6 +374,7 @@ pub fn run() {
             settings.undo_dir = state_dir().map(|dir| dir.join("undo"));
             settings.projects_file = state_dir().map(|dir| dir.join("projects"));
             settings.github_dir = state_dir().map(|dir| dir.join("github"));
+            settings.plugins_dir = state_dir().map(|dir| dir.join("plugins"));
             // The theme files, for the init file to name, and then watched:
             // a theme changed there is changed here. A directory that is not
             // there is not made.
