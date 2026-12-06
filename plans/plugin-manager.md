@@ -330,7 +330,12 @@ repo 的說明和 star 數在搜尋時直接拿 GitHub 的（§5.1），不用�
 - [x] **M2 錯誤隔離 + ownership**：每個插件各自 catch 錯誤；`Script` 記目前的來源；`defcommand`、`bind`、`defpanel`、`add-hook`、`set-option` 記 owner；`:help` 顯示來源。
   - 隔離做在 `load`：被載入檔案裡的錯誤變成訊息、`load` 回傳 `nil`，載入它的檔案繼續跑；找不到或讀不到的檔案仍然是錯誤。`take_message` 只顯示最後一則，多個錯誤要等 M8 `plugin.check` 一次列出。
   - owner 記在 `Script.owners`（檔案 + module，同一來源連續做不重複記），`reset_all` 清空。`:help` 顯示「Defined in X, over Y」和每個鍵的「bound in」。
-- [ ] **M3 `use` 本機目錄**：`use` 解析、從 `module` 表單讀 metadata、只支援本機路徑；`:disabled`、`:config`、`:path`、`:entry`；`(plugins)`、`(modules)`。
+- [x] **M3 `use` 本機目錄**：`use` 解析、從 `module` 表單讀 metadata、只支援本機路徑；`:disabled`、`:config`、`:path`、`:entry`；`(plugins)`、`(modules)`。
+  - `med_lisp::Header::read` 只讀第一個表單（後面有語法錯誤也讀得到），`declare_module` 用同一個解析。沒有 `module` 的插件用 `eval_user_file` 在 `user` 跑，誰 `use` 它都一樣。
+  - 同一個入口檔（canonical path）第二次 `use` 只跑 `:config`（D7 的這一半提前做了）；正在載入中又被 `use` 是錯誤，不會無限遞迴。不同入口檔但插件名稱相同：記在第二個名下，不載入（D9 規則 8）。
+  - `gh:`、`med:` 先只解析，`use` 提醒「not installed」，等 M4。`load` 和 `use` 都認 `~/`。加了 `plugin.reload` 指令（和 `workspace.reload_init` 相同）。
+  - 程式碼在 `crates/med/src/plugins/`（`mod.rs`、`spec.rs`）；文件先寫在 `docs/lisp.md` 的 Plugins 一節，M9 再搬到 `docs/plugins.md`。
+  - 留到之後：A → B → A 的循環現在是 B 失敗、A 載入，D7 要整個循環都不載（M6）；入口檔讀不到或 `module` 表單有錯的插件被 `use` 兩次會有兩筆紀錄；還沒安裝的 `gh:` 插件也佔著名稱。
 - [ ] **M4 `med-git` 和 store**：clone、fetch、rev-parse、每個 SHA 一個 worktree；`plugin.install`、lockfile 寫入；`use "gh:..."` 從 store 載入；宣告和 lockfile 不一致時提醒。
 - [ ] **M5 sync / update / rollback / enable / disable / remove / clean / eject**：更新兩步確認、log 和 diff；`state.json`。
 - [ ] **M6 依賴**：安裝時收集所有 `use` 再解析、隱含依賴寫進 lockfile；啟動時依 lockfile 深度優先載入、循環偵測；已載入的插件只跑 `:config`；`:med` 版本檢查。
