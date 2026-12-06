@@ -711,7 +711,13 @@ pub fn load_file(path: &Path, cx: &mut App) {
             cx.global_mut::<Script>()
                 .loading
                 .push(Loading { from, fetch: false });
-            let result = eval(&source, cx);
+            let origin = std::fs::canonicalize(path)
+                .unwrap_or_else(|_| path.to_path_buf())
+                .display()
+                .to_string();
+            let result = with_interp(None, cx, |interp, cx| {
+                interp.eval_file(&source, Some(&origin), cx)
+            });
             cx.global_mut::<Script>().loading.pop();
             result.map_err(|error| in_file(&path.display(), &error))
         }
@@ -2024,10 +2030,17 @@ fn define_functions(interp: &mut Interp) {
         let source =
             std::fs::read_to_string(&path).map_err(|error| failed(format!("{from}: {error}")))?;
         let name = from.to_string();
+        // The same file however the path to it was written: it may declare
+        // its module again.
+        let origin = match &from {
+            Place::File(_) => std::fs::canonicalize(&path)
+                .map_or_else(|_| name.clone(), |path| path.display().to_string()),
+            Place::GitHub(_) => name.clone(),
+        };
         cx.global_mut::<Script>()
             .loading
             .push(Loading { from, fetch });
-        let result = call.interp.eval_str(&source, call.host);
+        let result = call.interp.eval_file(&source, Some(&origin), call.host);
         call.host::<App>()?.global_mut::<Script>().loading.pop();
         match result {
             Ok(_) => Ok(Value::from(name)),

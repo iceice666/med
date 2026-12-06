@@ -4,28 +4,82 @@
 //! called (lexical scope), and functions share one namespace with
 //! everything else. A call in tail position reuses the caller's frame, so
 //! a loop written as recursion runs in constant space.
+//!
+//! The names a program defines are its module's. A file that starts with
+//! `(module name :export (...))` is a module of its own, and other code
+//! reaches what it exports as `name/thing`; a file with no `module` form
+//! is part of the module that loads it, and the host's programs start in
+//! `user`. The functions of the language and of the host are `core`'s,
+//! which every module sees, and in which a module can put names of its own
+//! in place of them for itself alone. A function goes on looking names up
+//! in the module it was written in, whoever calls it.
 
 use crate::reader;
 use crate::value::{Arity, Error, ErrorKind, Form, Native, Pair, Result, Symbol, Value};
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+
+/// A module, by where it is in [`Interp::modules`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ModuleId(usize);
+
+/// The module the host's programs start in.
+const USER: ModuleId = ModuleId(0);
+
+/// The names of a module, and what it shows of them to others.
+struct Module {
+    name: Symbol,
+    /// The file that declared it, as the host named it; `None` for `user`
+    /// and for one declared where the host named no file.
+    origin: Option<Rc<str>>,
+    defs: HashMap<Symbol, Value>,
+    /// What others may reach as `name/thing`.
+    exports: HashSet<Symbol>,
+    /// Other modules by the names `import :as` gave them here.
+    aliases: HashMap<Symbol, ModuleId>,
+    /// Names `import :only` brought in, and whose they are.
+    imported: HashMap<Symbol, (ModuleId, Symbol)>,
+}
+
+impl Module {
+    fn new(name: Symbol, origin: Option<Rc<str>>) -> Self {
+        Self {
+            name,
+            origin,
+            defs: HashMap::new(),
+            exports: HashSet::new(),
+            aliases: HashMap::new(),
+            imported: HashMap::new(),
+        }
+    }
+}
+
+/// Whose a name written `module/name` is.
+#[derive(Clone, Copy)]
+enum Owner {
+    Core,
+    Module(ModuleId),
+}
 
 /// The names of one function call or `let`.
 pub(crate) struct Scope {
     vars: RefCell<Vec<(Symbol, Value)>>,
     parent: Env,
+    /// The module of the code the scope is for.
+    module: ModuleId,
 }
 
 /// Where names are looked up: a chain of scopes, then the globals.
 pub(crate) type Env = Option<Rc<Scope>>;
 
 impl Scope {
-    fn new(parent: &Env) -> Rc<Scope> {
+    fn new(parent: &Env, module: ModuleId) -> Rc<Scope> {
         Rc::new(Scope {
             vars: RefCell::new(Vec::new()),
             parent: parent.clone(),
+            module,
         })
     }
 
@@ -54,6 +108,11 @@ pub struct Lambda {
     /// The forms of the body.
     body: Value,
     env: Env,
+    /// The module it was written in, where it looks names up, and its
+    /// name: the function may outlive the interpreter it was made in, and
+    /// be called by another where the module is elsewhere, or not at all.
+    module: ModuleId,
+    module_name: Symbol,
 }
 
 impl Lambda {
@@ -69,7 +128,7 @@ impl Lambda {
     }
 
     /// A scope with the parameters bound to `args`.
-    fn bind(&self, args: Vec<Value>) -> Result<Rc<Scope>> {
+    fn bind(&self, args: Vec<Value>, module: ModuleId) -> Result<Rc<Scope>> {
         let arity = self.arity();
         let name = self.name.map(Symbol::name);
         arity.check(name.as_deref().unwrap_or("fn"), args.len())?;
@@ -82,6 +141,7 @@ impl Lambda {
         Ok(Rc::new(Scope {
             vars: RefCell::new(vars),
             parent: self.env.clone(),
+            module,
         }))
     }
 }
@@ -117,9 +177,17 @@ enum Step {
     Tail(Value, Env),
 }
 
-/// An interpreter: the global names, and limits on how long a program runs.
+/// An interpreter: the modules and their names, and limits on how long a
+/// program runs.
 pub struct Interp {
+    /// `core`: the language's functions and the host's.
     globals: HashMap<Symbol, Value>,
+    /// `user` first.
+    modules: Vec<Module>,
+    by_name: HashMap<Symbol, ModuleId>,
+    /// The module of the forms at the top level being evaluated, and of a
+    /// function of the host while it runs: its caller's.
+    current: ModuleId,
     step_limit: Option<u64>,
     steps: u64,
     max_depth: usize,
@@ -135,8 +203,12 @@ impl Default for Interp {
 impl Interp {
     /// An interpreter with the built-in functions defined.
     pub fn new() -> Self {
+        let user = Symbol::new("user");
         let mut interp = Self {
             globals: HashMap::new(),
+            modules: vec![Module::new(user, None)],
+            by_name: HashMap::from([(user, USER)]),
+            current: USER,
             step_limit: None,
             steps: 0,
             max_depth: 400,
@@ -159,14 +231,19 @@ impl Interp {
         self.max_depth = depth;
     }
 
-    /// Bind a global name.
+    /// Bind a name in `core`, for every module to see.
     pub fn define(&mut self, name: &str, value: Value) {
         self.globals.insert(Symbol::new(name), value);
     }
 
-    /// The value of a global name.
+    /// The value of a name as the host's programs see it: `user`'s, or
+    /// else `core`'s.
     pub fn global(&self, name: &str) -> Option<&Value> {
-        self.globals.get(&Symbol::new(name))
+        let name = Symbol::new(name);
+        self.modules[USER.0]
+            .defs
+            .get(&name)
+            .or_else(|| self.globals.get(&name))
     }
 
     /// Define a function of the host.
@@ -188,13 +265,48 @@ impl Interp {
     /// `host` is what the host's functions will find in [`Call::host`];
     /// pass `&mut ()` when they need nothing.
     pub fn eval_str(&mut self, source: &str, host: &mut dyn Any) -> Result<Value> {
+        self.eval_file(source, None, host)
+    }
+
+    /// [`Interp::eval_str`] for the text of a file, named `origin`. A
+    /// module that file declares can be declared again by it, when it is
+    /// run again, and by no other.
+    pub fn eval_file(
+        &mut self,
+        source: &str,
+        origin: Option<&str>,
+        host: &mut dyn Any,
+    ) -> Result<Value> {
         let forms = reader::read_spanned(source)?;
         self.begin();
+        let before = self.current;
+        let result = self.eval_forms(&forms, origin, host);
+        self.current = before;
+        result
+    }
+
+    fn eval_forms(
+        &mut self,
+        forms: &[(Value, crate::value::Span)],
+        origin: Option<&str>,
+        host: &mut dyn Any,
+    ) -> Result<Value> {
         let mut value = Value::Nil;
-        for (form, span) in &forms {
-            value = self
-                .eval_in(form, &None, host)
-                .map_err(|error| error.through(Some(*span)))?;
+        for (at, (form, span)) in forms.iter().enumerate() {
+            let declared = match form {
+                Value::Pair(pair)
+                    if at == 0
+                        && matches!(&pair.car, Value::Symbol(head) if head.form() == Some(Form::Module)) =>
+                {
+                    Some(self.declare_module(&pair.cdr, origin))
+                }
+                _ => None,
+            };
+            value = match declared {
+                Some(result) => result,
+                None => self.eval_in(form, &None, host),
+            }
+            .map_err(|error| error.through(Some(*span)))?;
         }
         Ok(value)
     }
@@ -231,6 +343,33 @@ impl Interp {
         }
     }
 
+    /// Where the module `lambda` was written in is now: where it was, or
+    /// wherever a module of its name is, for a function made by another
+    /// interpreter (one the host ran before a fresh start).
+    fn module_for(&self, lambda: &Lambda) -> Result<ModuleId> {
+        let there = self.modules.get(lambda.module.0);
+        if there.is_some_and(|module| module.name == lambda.module_name) {
+            return Ok(lambda.module);
+        }
+        self.by_name
+            .get(&lambda.module_name)
+            .copied()
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Unbound,
+                    format!(
+                        "module {} is not loaded any more",
+                        lambda.module_name.name()
+                    ),
+                )
+            })
+    }
+
+    /// The module of code evaluated in `env`.
+    fn module_of(&self, env: &Env) -> ModuleId {
+        env.as_ref().map_or(self.current, |scope| scope.module)
+    }
+
     fn lookup(&self, name: Symbol, env: &Env) -> Result<Value> {
         let mut scope = env.as_ref();
         while let Some(current) = scope {
@@ -239,24 +378,104 @@ impl Interp {
             }
             scope = current.parent.as_ref();
         }
-        self.globals.get(&name).cloned().ok_or_else(|| {
-            Error::new(
+        let here = self.module_of(env);
+        let module = &self.modules[here.0];
+        if let Some(value) = module.defs.get(&name) {
+            return Ok(value.clone());
+        }
+        if let Some(&(from, original)) = module.imported.get(&name) {
+            return self.defined_in(from, original);
+        }
+        if let Some(value) = self.globals.get(&name) {
+            return Ok(value.clone());
+        }
+        match self.qualified(name, here)? {
+            Some((Owner::Core, name)) => self.globals.get(&name).cloned().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Unbound,
+                    format!("{} is not defined in core", name.name()),
+                )
+            }),
+            Some((Owner::Module(owner), name)) => self.defined_in(owner, name),
+            None => Err(Error::new(
                 ErrorKind::Unbound,
                 format!("{} is not defined", name.name()),
+            )),
+        }
+    }
+
+    /// The value of `name` in the module `owner`.
+    fn defined_in(&self, owner: ModuleId, name: Symbol) -> Result<Value> {
+        let module = &self.modules[owner.0];
+        module.defs.get(&name).cloned().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Unbound,
+                format!("{}/{} is not defined", module.name.name(), name.name()),
             )
         })
     }
 
-    fn define_in(&mut self, env: &Env, name: Symbol, value: Value) {
+    /// Whose `name` is, written `module/name` in the module `here`, and
+    /// the name it is there. `None` for a name not written so. Only what a
+    /// module exports can be reached, but from the module itself.
+    fn qualified(&self, name: Symbol, here: ModuleId) -> Result<Option<(Owner, Symbol)>> {
+        let text = name.name();
+        let Some((qualifier, rest)) = text.split_once('/') else {
+            return Ok(None);
+        };
+        if qualifier.is_empty() || rest.is_empty() {
+            return Ok(None);
+        }
+        let (qualifier, rest) = (Symbol::new(qualifier), Symbol::new(rest));
+        let module = &self.modules[here.0];
+        let owner = match module.aliases.get(&qualifier) {
+            Some(&owner) => owner,
+            None => match self.by_name.get(&qualifier) {
+                Some(&owner) => owner,
+                None if &*qualifier.name() == "core" => return Ok(Some((Owner::Core, rest))),
+                None => {
+                    return Err(Error::new(
+                        ErrorKind::Unbound,
+                        format!("there is no module {} (for {text})", qualifier.name()),
+                    ));
+                }
+            },
+        };
+        if owner != here && !self.modules[owner.0].exports.contains(&rest) {
+            return Err(Error::new(
+                ErrorKind::Unbound,
+                format!(
+                    "{} does not export {}",
+                    self.modules[owner.0].name.name(),
+                    rest.name()
+                ),
+            ));
+        }
+        Ok(Some((Owner::Module(owner), rest)))
+    }
+
+    fn define_in(&mut self, env: &Env, name: Symbol, value: Value) -> Result<()> {
         match env {
             Some(scope) => scope.define(name, value),
             None => {
-                self.globals.insert(name, value);
+                if let Some((qualifier, _)) = name.name().split_once('/')
+                    && !qualifier.is_empty()
+                {
+                    return Err(Error::syntax(format!(
+                        "{} is {qualifier}'s: set! it there, or define a name of your own",
+                        name.name()
+                    )));
+                }
+                self.modules[self.current.0].defs.insert(name, value);
             }
         }
+        Ok(())
     }
 
-    /// Change the nearest binding of `name`.
+    /// Change the nearest binding of `name`: a local one, or else one of
+    /// the module's, one it imported, or one another module exports. The
+    /// names of `core` are not for a program to change, only to define
+    /// its own in place of.
     fn assign(&mut self, env: &Env, name: Symbol, value: Value) -> Result<()> {
         let mut scope = env.as_ref();
         while let Some(current) = scope {
@@ -266,16 +485,152 @@ impl Interp {
             }
             scope = current.parent.as_ref();
         }
-        match self.globals.get_mut(&name) {
-            Some(slot) => {
-                *slot = value;
-                Ok(())
+        let here = self.module_of(env);
+        let module = &self.modules[here.0];
+        let (owner, name) = if module.defs.contains_key(&name) {
+            (Owner::Module(here), name)
+        } else if let Some(&(from, original)) = module.imported.get(&name) {
+            (Owner::Module(from), original)
+        } else if self.globals.contains_key(&name) {
+            (Owner::Core, name)
+        } else {
+            match self.qualified(name, here)? {
+                Some(found) => found,
+                None => {
+                    return Err(Error::new(
+                        ErrorKind::Unbound,
+                        format!("{} is not defined", name.name()),
+                    ));
+                }
             }
-            None => Err(Error::new(
-                ErrorKind::Unbound,
-                format!("{} is not defined", name.name()),
+        };
+        match owner {
+            Owner::Core => Err(Error::new(
+                ErrorKind::Raised,
+                format!(
+                    "{} is core's: (def {} ...) to have one of your own",
+                    name.name(),
+                    name.name()
+                ),
             )),
+            Owner::Module(owner) => match self.modules[owner.0].defs.get_mut(&name) {
+                Some(slot) => {
+                    *slot = value;
+                    Ok(())
+                }
+                None => Err(self.defined_in(owner, name).unwrap_err()),
+            },
         }
+    }
+
+    /// Start the module that `(module name options...)` declares, `args`
+    /// being what follows `module`, in a file named `origin`: the forms
+    /// after it are the module's. Its options are data, never evaluated,
+    /// so that the host can read them without running the file.
+    fn declare_module(&mut self, args: &Value, origin: Option<&str>) -> Result<Value> {
+        let mut parts = args.iter();
+        let name = name_of(parts.next(), "module")?;
+        if matches!(&*name.name(), "user" | "core") || name.name().contains('/') {
+            return Err(Error::syntax(format!(
+                "module: {} is no name for a module",
+                name.name()
+            )));
+        }
+        let mut exports = HashSet::new();
+        while let Some(option) = parts.next() {
+            let Value::Keyword(option) = option else {
+                return Err(Error::syntax(format!(
+                    "module: expected an option such as :export, got {option}"
+                )));
+            };
+            let value = required(
+                parts.next(),
+                "module",
+                &format!("a value for :{}", option.name()),
+            )?;
+            match &*option.name() {
+                "export" => {
+                    for name in value.iter() {
+                        exports.insert(name_of(Some(name), "module :export")?);
+                    }
+                }
+                // What the host reads of a module, with the reader.
+                "description" | "med" => {
+                    value.as_str().map_err(|_| {
+                        Error::syntax(format!("module: :{} is text, not {value}", option.name()))
+                    })?;
+                }
+                "requires" => {
+                    for required in value.iter() {
+                        required.as_str().map_err(|_| {
+                            Error::syntax(format!(
+                                "module: :requires is a list of text, not {value}"
+                            ))
+                        })?;
+                    }
+                }
+                other => {
+                    return Err(Error::syntax(format!(
+                        "module: :{other} is not an option (export description requires med)"
+                    )));
+                }
+            }
+        }
+        let origin: Option<Rc<str>> = origin.map(Rc::from);
+        let id = match self.by_name.get(&name) {
+            Some(&id) => {
+                let module = &mut self.modules[id.0];
+                if module.origin.is_none() || module.origin != origin {
+                    let by = module.origin.as_deref().unwrap_or("a program");
+                    return Err(Error::new(
+                        ErrorKind::Raised,
+                        format!("module {} is declared already, by {by}", name.name()),
+                    ));
+                }
+                // Run again: its names stay, what it says of itself is new.
+                module.exports.clear();
+                module.aliases.clear();
+                module.imported.clear();
+                id
+            }
+            None => {
+                let id = ModuleId(self.modules.len());
+                self.modules.push(Module::new(name, origin));
+                self.by_name.insert(name, id);
+                id
+            }
+        };
+        self.modules[id.0].exports = exports;
+        self.current = id;
+        Ok(Value::Symbol(name))
+    }
+
+    /// The module `name` names, for `import` and `in-module`.
+    fn module_named(&self, name: Symbol, form: &str) -> Result<ModuleId> {
+        self.by_name.get(&name).copied().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Unbound,
+                format!("{form}: there is no module {} (is it loaded?)", name.name()),
+            )
+        })
+    }
+
+    /// Run a function of the host for code in `env`: what it evaluates at
+    /// the top level (a file it loads) is in that code's module.
+    fn run_native(
+        &mut self,
+        native: &Native,
+        args: &[Value],
+        env: &Env,
+        host: &mut dyn Any,
+    ) -> Result<Value> {
+        native.arity.check(&native.name, args.len())?;
+        let module = self.module_of(env);
+        let before = std::mem::replace(&mut self.current, module);
+        let mut call = Call { interp: self, host };
+        let result = (native.run)(&mut call, args);
+        self.current = before;
+        result
     }
 
     fn eval_in(&mut self, form: &Value, env: &Env, host: &mut dyn Any) -> Result<Value> {
@@ -328,13 +683,9 @@ impl Interp {
             args.push(self.eval_in(arg, env, host)?);
         }
         match &function {
-            Value::Native(native) => {
-                native.arity.check(&native.name, args.len())?;
-                let mut call = Call { interp: self, host };
-                Ok(Step::Done((native.run)(&mut call, &args)?))
-            }
+            Value::Native(native) => Ok(Step::Done(self.run_native(native, &args, env, host)?)),
             Value::Fn(lambda) => {
-                let scope = Some(lambda.bind(args)?);
+                let scope = Some(lambda.bind(args, self.module_for(lambda)?)?);
                 self.body(&lambda.body, &scope, host)
             }
             other => Err(Error::new(
@@ -358,7 +709,7 @@ impl Interp {
                 (native.run)(&mut call, &args)
             }
             Value::Fn(lambda) => {
-                let scope = Some(lambda.bind(args)?);
+                let scope = Some(lambda.bind(args, self.module_for(lambda)?)?);
                 let mut value = Value::Nil;
                 for form in lambda.body.iter() {
                     value = self.eval_in(form, &scope, host)?;
@@ -423,6 +774,8 @@ impl Interp {
             rest,
             body: parts.rest().clone(),
             env: env.clone(),
+            module: self.module_of(env),
+            module_name: self.modules[self.module_of(env).0].name,
         })
     }
 
@@ -466,7 +819,7 @@ impl Interp {
                     }
                     other => other,
                 };
-                self.define_in(env, name, value);
+                self.define_in(env, name, value)?;
                 Ok(Step::Done(Value::Symbol(name)))
             }
 
@@ -474,7 +827,7 @@ impl Interp {
             Form::Defn => {
                 let name = name_of(rest.next(), "defn")?;
                 let lambda = self.lambda(Some(name), rest.rest(), env)?;
-                self.define_in(env, name, Value::Fn(Rc::new(lambda)));
+                self.define_in(env, name, Value::Fn(Rc::new(lambda)))?;
                 Ok(Step::Done(Value::Symbol(name)))
             }
 
@@ -488,7 +841,7 @@ impl Interp {
             // before it.
             Form::Let => {
                 let bindings = required(rest.next(), "let", "a list of bindings")?;
-                let scope = Scope::new(env);
+                let scope = Scope::new(env, self.module_of(env));
                 let inner = Some(scope.clone());
                 for binding in bindings.iter() {
                     let mut parts = binding.iter();
@@ -596,6 +949,72 @@ impl Interp {
                     }
                 }
                 Ok(Step::Done(Value::Nil))
+            }
+
+            // (module name options...): only first in a file, where
+            // `eval_forms` takes it.
+            Form::Module => Err(Error::syntax(
+                "module: only the first form of a file declares a module",
+            )),
+
+            // (import name [:as alias] [:only (names...)]): another
+            // module's names, as `alias/name` or as they are.
+            Form::Import => {
+                let name = name_of(rest.next(), "import")?;
+                let from = self.module_named(name, "import")?;
+                let here = self.module_of(env);
+                let mut alias = None;
+                let mut only = Vec::new();
+                while let Some(option) = rest.next() {
+                    let value = required(rest.next(), "import", "a value for each option")?;
+                    match option {
+                        Value::Keyword(option) if &*option.name() == "as" => {
+                            alias = Some(name_of(Some(value), "import :as")?);
+                        }
+                        Value::Keyword(option) if &*option.name() == "only" => {
+                            for name in value.iter() {
+                                let name = name_of(Some(name), "import :only")?;
+                                if from != here && !self.modules[from.0].exports.contains(&name) {
+                                    return Err(Error::new(
+                                        ErrorKind::Unbound,
+                                        format!(
+                                            "import: {} does not export {}",
+                                            self.modules[from.0].name.name(),
+                                            name.name()
+                                        ),
+                                    ));
+                                }
+                                only.push(name);
+                            }
+                        }
+                        other => {
+                            return Err(Error::syntax(format!(
+                                "import: {other} is not an option (:as :only)"
+                            )));
+                        }
+                    }
+                }
+                let module = &mut self.modules[here.0];
+                if let Some(alias) = alias {
+                    module.aliases.insert(alias, from);
+                }
+                for name in only {
+                    module.imported.insert(name, (from, name));
+                }
+                Ok(Step::Done(Value::Symbol(name)))
+            }
+
+            // (in-module name): the forms after it at the top level, to
+            // the end of what is being evaluated, are the module's, which
+            // sees what the module does not export. For looking into a
+            // module with :eval.
+            Form::InModule => {
+                let name = name_of(rest.next(), "in-module")?;
+                if env.is_some() {
+                    return Err(Error::syntax("in-module: only at the top level"));
+                }
+                self.current = self.module_named(name, "in-module")?;
+                Ok(Step::Done(Value::Symbol(name)))
             }
         }
     }

@@ -508,6 +508,55 @@ again, and every file it loads from GitHub, add `:fetch`, for example
 `:eval (load "gh:owner/repo/init.mlisp" :fetch)`. Only public
 repositories work.
 
+### Modules
+
+A program can keep its names to itself: a file that starts with
+`module` is a module, and the names it defines are its own. Another
+program reaches only what it exports, as `module/name`:
+
+```lisp
+; which-key.mlisp
+(module which-key :export (help-key delay))
+
+(def delay 300)                       ; which-key's delay, no one else's
+(defn table-rows (table) ...)         ; not exported: no one else sees it
+(defn help-key (table keys) ...)
+```
+
+```lisp
+; init.mlisp
+(load "which-key.mlisp")
+(which-key/help-key 'oil "g?")
+(set! which-key/delay 500)            ; what it exports can be set
+(import which-key :as wk)             ; wk/help-key
+(import which-key :only (help-key))   ; help-key, as it is
+```
+
+- `module` is the first form of its file, or it is a mistake. What comes
+  after it in the file is the module's. Its options are `:export`, the
+  names others may reach, and `:description`, `:requires` and `:med`,
+  which say what the module is; none of them is evaluated.
+- A file with no `module` is part of the module of whatever loads it, so
+  a module can be split into files that `load` each other. The init file
+  and `:eval` are in the module `user`, as is every program that
+  declares none: such programs share their names, as before.
+- A name is looked up in the function or `let` it is in, then in the
+  module (what it defines, then what it imported with `:only`), then in
+  `core`: the functions of the language and of the editor. A module can
+  `def` a name of `core`'s for itself alone; `core/str` is still the
+  original. `set!` cannot change one of `core`'s.
+- A function looks names up in the module it was written in, whoever
+  calls it: a hook, a command, a click or another module. One kept from
+  before the init file ran again (what `:w` does in a program's tab)
+  finds its module by name; if the module is no longer loaded, calling
+  the function says so.
+- A file that is loaded again declares its module again, and defines
+  what it defines anew. Another file cannot declare a module of the same
+  name.
+- `(in-module name)` at the top level puts what comes after it, to the
+  end of what is being evaluated, in that module, where all its names
+  can be seen: for looking into a module with `:eval`.
+
 The language itself can be tried without the editor:
 
 ```sh
@@ -515,12 +564,13 @@ cargo run -p med-lisp --example repl
 ```
 
 ```lisp
-(defn leader-key (key command)       ; lexical scope, one namespace
+(defn leader-key (key command)       ; lexical scope
   (bind (str "<Space>" key) command))
 (map (fn (n) (* n n)) '(1 2 3))      ; => (1 4 9)
 ```
 
-Forms: `quote if def defn fn let do set! and or cond when unless while`.
+Forms: `quote if def defn fn let do set! and or cond when unless while
+module import in-module`.
 `nil` (also the empty list) and `false` are the only values that do not
 hold. A call in tail position takes no stack. Errors carry the line and
 column of the form they happened in and of the forms around it. Functions are listed in `crates/med-lisp/src/builtins.rs`;

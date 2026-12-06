@@ -26,9 +26,10 @@
 //! assert_eq!(log, ["hello, med"]);
 //! ```
 //!
-//! The language: lexical scope, one namespace, `nil` and `false` the only
-//! values that do not hold, tail calls in constant space. The forms are
-//! `quote if def defn fn let do set! and or cond when unless while`; the
+//! The language: lexical scope, one namespace in each module (see
+//! `eval.rs`), `nil` and `false` the only values that do not hold, tail
+//! calls in constant space. The forms are `quote if def defn fn let do
+//! set! and or cond when unless while module import in-module`; the
 //! functions are listed in `builtins.rs`. There are no macros yet.
 
 mod builtins;

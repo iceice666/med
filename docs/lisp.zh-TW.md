@@ -311,6 +311,35 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 
 第一次會用 `curl` 下載並存在 med 狀態目錄（`$MED_STATE_DIR`，否則為 `$XDG_STATE_HOME/med`，再否則為 `~/.local/state/med`）下的 `github/`，之後直接讀這份快取，不需要網路。這個檔案裡的相對路徑 `load` 會從同一個 repo、同一個 ref 載入。要重新下載，加上 `:fetch`，例如 `:eval (load "gh:owner/repo/init.mlisp" :fetch)`；它載入的其他 GitHub 檔案也會一併重新下載。只支援公開的 repo。
 
+### Module
+
+程式可以把自己的名稱留給自己：以 `module` 開頭的檔案就是一個 module，它定義的名稱屬於它自己。其他程式只碰得到它 export 的名稱，寫成 `module/name`：
+
+```lisp
+; which-key.mlisp
+(module which-key :export (help-key delay))
+
+(def delay 300)                       ; which-key 自己的 delay，不是別人的
+(defn table-rows (table) ...)         ; 沒有 export：別人看不到
+(defn help-key (table keys) ...)
+```
+
+```lisp
+; init.mlisp
+(load "which-key.mlisp")
+(which-key/help-key 'oil "g?")
+(set! which-key/delay 500)            ; export 的變數可以設定
+(import which-key :as wk)             ; wk/help-key
+(import which-key :only (help-key))   ; 直接寫 help-key
+```
+
+- `module` 必須是檔案的第一個形式，否則就是錯誤。檔案裡在它之後的都屬於這個 module。它的選項有 `:export`（別人碰得到的名稱），以及說明 module 本身的 `:description`、`:requires` 和 `:med`；這些選項都不會被求值。
+- 沒有 `module` 的檔案屬於載入它的那個 module，所以一個 module 可以拆成好幾個互相 `load` 的檔案。初始化檔和 `:eval` 在 `user` 這個 module 裡，沒有宣告 module 的程式也是：這些程式和以前一樣共用名稱。
+- 查找名稱的順序：所在的函式或 `let`，接著是 module（自己定義的，再來是用 `:only` import 進來的），最後是 `core`，也就是語言和編輯器提供的函式。module 可以 `def` 一個和 `core` 同名的名稱，只有自己看得到；`core/str` 仍然是原本的那個。`set!` 不能改 `core` 的名稱。
+- 函式永遠在它被寫下的那個 module 裡找名稱，不管是誰呼叫它：hook、命令、點擊，或另一個 module。在 init 檔重新執行之前就留下來的函式（例如程式的分頁裡 `:w` 要做的事）會用名稱找它的 module；那個 module 已經沒有載入的話，呼叫它會回報這件事。
+- 重新載入的檔案會再次宣告它的 module，並重新定義它定義的名稱。其他檔案不能宣告同名的 module。
+- 在最上層寫 `(in-module name)`，之後到這次求值結束的形式都在那個 module 裡，看得到它所有的名稱：用來以 `:eval` 檢查一個 module。
+
 不開編輯器也能試用這個語言本身：
 
 ```sh
@@ -318,9 +347,9 @@ cargo run -p med-lisp --example repl
 ```
 
 ```lisp
-(defn leader-key (key command)       ; 詞法作用域，單一命名空間
+(defn leader-key (key command)       ; 詞法作用域
   (bind (str "<Space>" key) command))
 (map (fn (n) (* n n)) '(1 2 3))      ; => (1 4 9)
 ```
 
-特殊形式：`quote if def defn fn let do set! and or cond when unless while`。`nil`（也就是空串列）和 `false` 是唯二的假值。尾端位置的呼叫不佔用堆疊。錯誤會附上發生錯誤的形式及其外層形式的行號與欄號。函式列於 `crates/med-lisp/src/builtins.rs`；目前還沒有巨集。
+特殊形式：`quote if def defn fn let do set! and or cond when unless while module import in-module`。`nil`（也就是空串列）和 `false` 是唯二的假值。尾端位置的呼叫不佔用堆疊。錯誤會附上發生錯誤的形式及其外層形式的行號與欄號。函式列於 `crates/med-lisp/src/builtins.rs`；目前還沒有巨集。

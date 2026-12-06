@@ -29,7 +29,7 @@
 (list
   .
   (symbol) @keyword
-  (#match? @keyword "^(quote|if|def|defn|fn|let|do|set!|and|or|cond|when|unless|while)$"))
+  (#match? @keyword "^(quote|if|def|defn|fn|let|do|set!|and|or|cond|when|unless|while|module|import|in-module)$"))
 
 ; (defn name (parameters) ...), (fn (parameters) ...)
 (list

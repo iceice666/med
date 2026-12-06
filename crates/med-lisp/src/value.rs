@@ -142,6 +142,9 @@ special_forms! {
     When = "when",
     Unless = "unless",
     While = "while",
+    Module = "module",
+    Import = "import",
+    InModule = "in-module",
 }
 
 /// A name. Two symbols are the same exactly when their names are.

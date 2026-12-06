@@ -476,3 +476,264 @@ fn a_long_list_is_no_deeper_than_a_short_one() {
         Ok(Value::Int(1_000_000))
     );
 }
+
+/// Evaluate `source` as the file `origin`.
+#[track_caller]
+fn file(lisp: &mut Interp, origin: &str, source: &str) -> Value {
+    match lisp.eval_file(source, Some(origin), &mut ()) {
+        Ok(value) => value,
+        Err(error) => panic!("{origin}: {error}"),
+    }
+}
+
+/// What `source` comes to in `lisp`, or what went wrong, as text.
+#[track_caller]
+fn run(lisp: &mut Interp, source: &str) -> String {
+    match lisp.eval_str(source, &mut ()) {
+        Ok(value) => value.to_string(),
+        Err(error) => error.message,
+    }
+}
+
+const COUNTER: &str = "(module counter :export (bump count))
+(def count 0)
+(defn step () 1)
+(defn bump () (set! count (+ count (step))) count)";
+
+#[test]
+fn modules_keep_their_names_apart() {
+    let mut lisp = Interp::new();
+    assert_eq!(
+        file(&mut lisp, "counter.mlisp", COUNTER).to_string(),
+        "bump"
+    );
+
+    // The forms after it are the module's; the host's are `user`'s.
+    assert_eq!(run(&mut lisp, "(def step 'mine) (counter/bump)"), "1");
+    assert_eq!(run(&mut lisp, "step"), "mine");
+    assert_eq!(run(&mut lisp, "counter/count"), "1");
+    assert_eq!(run(&mut lisp, "count"), "count is not defined");
+    assert_eq!(lisp.global("step"), Some(&Value::symbol("mine")));
+
+    // Only what it exports can be reached, and changed only with set!.
+    assert_eq!(
+        run(&mut lisp, "(counter/step)"),
+        "counter does not export step"
+    );
+    assert_eq!(
+        run(&mut lisp, "(def counter/count 5)"),
+        "counter/count is counter's: set! it there, or define a name of your own"
+    );
+    assert_eq!(
+        run(&mut lisp, "(set! counter/count 10) (counter/bump)"),
+        "11"
+    );
+    assert_eq!(
+        run(&mut lisp, "(nope/bump)"),
+        "there is no module nope (for nope/bump)"
+    );
+    // `/` alone is still a name.
+    assert_eq!(run(&mut lisp, "(/ 6 2)"), "3");
+}
+
+#[test]
+fn imports_name_another_module_here() {
+    let mut lisp = Interp::new();
+    file(&mut lisp, "counter.mlisp", COUNTER);
+    file(
+        &mut lisp,
+        "user.mlisp",
+        "(module tally :export (twice))
+         (import counter :as c :only (count))
+         (defn twice () (c/bump) (c/bump) count)",
+    );
+    assert_eq!(run(&mut lisp, "(tally/twice)"), "2");
+    // An imported name is looked up each time, never copied.
+    assert_eq!(
+        run(&mut lisp, "(set! counter/count 40) (tally/twice)"),
+        "42"
+    );
+    // Set through the import, it is the exporter's that changes.
+    assert_eq!(run(&mut lisp, "(in-module tally) (set! count 0)"), "0");
+    assert_eq!(run(&mut lisp, "counter/count"), "0");
+
+    assert_eq!(
+        run(&mut lisp, "(import nope)"),
+        "import: there is no module nope (is it loaded?)"
+    );
+    assert_eq!(
+        run(&mut lisp, "(import counter :only (step))"),
+        "import: counter does not export step"
+    );
+    assert_eq!(
+        run(&mut lisp, "(import counter :all true)"),
+        "import: :all is not an option (:as :only)"
+    );
+    assert_eq!(run(&mut lisp, "(import counter :only (bump)) (bump)"), "1");
+}
+
+#[test]
+fn a_module_puts_its_own_in_place_of_core_for_itself() {
+    let mut lisp = Interp::new();
+    file(
+        &mut lisp,
+        "quiet.mlisp",
+        "(module quiet :export (talk loud))
+         (defn str (& parts) \"shh\")
+         (defn talk () (str 1))
+         (defn loud () (core/str 1))",
+    );
+    assert_eq!(
+        run(&mut lisp, "(list (quiet/talk) (quiet/loud) (str 1))"),
+        r#"("shh" "1" "1")"#
+    );
+    // Core's own are not for a program to change.
+    assert_eq!(
+        run(&mut lisp, "(set! str 5)"),
+        "str is core's: (def str ...) to have one of your own"
+    );
+    assert_eq!(run(&mut lisp, "(def str 5) str"), "5");
+    assert_eq!(run(&mut lisp, "(core/list 1)"), "(1)");
+}
+
+#[test]
+fn a_function_looks_names_up_in_its_own_module_whoever_calls_it() {
+    let mut lisp = Interp::new();
+    file(
+        &mut lisp,
+        "hooks.mlisp",
+        "(module hooks :export (handler tail call-back))
+         (defn secret () 'found)
+         (def handler (fn () (list (secret))))
+         (defn tail () (secret))
+         (defn call-back (f) (f))",
+    );
+    // As the host calls a hook, with no scope around it.
+    for name in ["hooks/handler", "hooks/tail"] {
+        let function = lisp.eval_str(name, &mut ()).unwrap();
+        let value = lisp.call(&function, &[], &mut ()).unwrap();
+        assert!(value.to_string().contains("found"), "{name}: {value}");
+    }
+    // A function given to the module is looked up in its own: user's.
+    assert_eq!(
+        run(
+            &mut lisp,
+            "(def secret 'user) (hooks/call-back (fn () secret))"
+        ),
+        "user"
+    );
+}
+
+#[test]
+fn a_file_with_no_module_is_part_of_the_one_that_loads_it() {
+    let mut lisp = Interp::new();
+    lisp.define_native("load-text", 1, |call, args| {
+        let source = args[0].as_str()?.to_string();
+        call.interp
+            .eval_file(&source, Some("part.mlisp"), call.host)
+    });
+    file(
+        &mut lisp,
+        "outer.mlisp",
+        "(module outer :export (go early))
+         (load-text \"(def early 'top)\")
+         (defn go () (load-text \"(def late 'inner)\") late)",
+    );
+    assert_eq!(
+        run(&mut lisp, "(list outer/early (outer/go))"),
+        "(top inner)"
+    );
+    assert_eq!(run(&mut lisp, "late"), "late is not defined");
+
+    // Whatever went wrong in a module's file, what comes after is user's.
+    let error = lisp
+        .eval_file("(module broken)\n(car 5)", Some("broken.mlisp"), &mut ())
+        .unwrap_err();
+    assert_eq!(error.to_string(), "2:1: expected a list, got 5");
+    assert_eq!(run(&mut lisp, "(def after 1) after"), "1");
+    assert_eq!(lisp.global("after"), Some(&Value::Int(1)));
+    assert_eq!(
+        run(&mut lisp, "(in-module broken) after"),
+        "after is not defined"
+    );
+}
+
+#[test]
+fn a_module_is_declared_once_first_in_its_file() {
+    let mut lisp = Interp::new();
+    file(&mut lisp, "counter.mlisp", COUNTER);
+    assert_eq!(run(&mut lisp, "(counter/bump)"), "1");
+    // Run again, the file declares it again, and defines its names anew.
+    file(&mut lisp, "counter.mlisp", COUNTER);
+    assert_eq!(run(&mut lisp, "counter/count"), "0");
+    let other = lisp
+        .eval_file("(module counter)", Some("other.mlisp"), &mut ())
+        .unwrap_err();
+    assert_eq!(
+        other.message,
+        "module counter is declared already, by counter.mlisp"
+    );
+    assert_eq!(
+        run(&mut lisp, "(module counter)"),
+        "module counter is declared already, by counter.mlisp"
+    );
+
+    for (source, said) in [
+        ("(module user)", "module: user is no name for a module"),
+        ("(module core)", "module: core is no name for a module"),
+        (
+            "(def x 1) (module late)",
+            "module: only the first form of a file declares a module",
+        ),
+        (
+            "(module m :colour 1)",
+            "module: :colour is not an option (export description requires med)",
+        ),
+        ("(module m :export)", "module: expected a value for :export"),
+        (
+            "(module m :description 5)",
+            "module: :description is text, not 5",
+        ),
+        (
+            "(defn f () (in-module counter))\n(f)",
+            "in-module: only at the top level",
+        ),
+    ] {
+        assert_eq!(fail(source).message, said, "{source}");
+    }
+    // The options are data: nothing in them is run.
+    check(
+        r#"(module m :description "Marks" :med ">=0.3.0"
+             :requires ("gh:someone/med-picker") :export (x))
+           (def x 1)
+           m/x"#,
+        "1",
+    );
+}
+
+#[test]
+fn a_function_finds_its_module_by_name_in_another_interpreter() {
+    let mut before = Interp::new();
+    file(
+        &mut before,
+        "a.mlisp",
+        "(module a :export (get))\n(def secret 'old)\n(defn get () secret)",
+    );
+    let get = before.eval_str("a/get", &mut ()).unwrap();
+
+    // Declared again after another, the module is elsewhere: the
+    // function finds it by its name.
+    let mut after = Interp::new();
+    file(&mut after, "b.mlisp", "(module b)\n(def secret 'b)");
+    file(
+        &mut after,
+        "a.mlisp",
+        "(module a :export (get))\n(def secret 'new)\n(defn get () secret)",
+    );
+    assert_eq!(after.call(&get, &[], &mut ()), Ok(Value::symbol("new")));
+
+    // Not declared at all, the call is a mistake and nothing worse.
+    let mut without = Interp::new();
+    let error = without.call(&get, &[], &mut ()).unwrap_err();
+    assert_eq!(error.message, "module a is not loaded any more");
+}

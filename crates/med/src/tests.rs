@@ -3146,6 +3146,112 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
     assert_eq!(lisp("seen", cx), "forgotten");
 }
 
+/// A file that declares a module keeps its names to itself: its hooks and
+/// commands find them, the init file reaches what it exports, and what is
+/// typed afterwards is the user's again.
+#[gpui::test]
+fn a_program_in_a_module_keeps_its_names_to_itself(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(load \"lib/notes.mlisp\")\n(set! notes/prefix \"seen: \")\n",
+        ),
+        (
+            "config/lib/notes.mlisp",
+            "(module notes :export (prefix heard))\n\
+             (def prefix \"\")\n\
+             (def heard nil)\n\
+             (defn note (what) (str prefix what))\n\
+             (add-hook 'files-changed (fn () (set! heard (note \"saved\"))))\n\
+             (defcommand \"notes.say\" \"Say what was heard\" (fn () (message (note heard))))\n",
+        ),
+    ]);
+    let init = project.path("config/init.mlisp");
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.global_mut::<crate::Settings>().lsp = false;
+        assert!(crate::script::run_init(&init, cx));
+        bind_example_keys(cx);
+        assert_eq!(crate::script::take_message(cx), None);
+    });
+    let root = project.0.clone();
+    let files = vec![project.path("a.txt")];
+    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(root, files, window, cx));
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes(": w enter");
+    cx.run_until_parked();
+    assert_eq!(lisp("notes/heard", cx), r#""seen: saved""#);
+    cx.simulate_keystrokes(":");
+    cx.simulate_input("notes.say");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(message(&ws, cx), "seen: seen: saved");
+
+    // What it does not export is its own, and :eval is the user's.
+    assert_eq!(eval_in(&ws, "(note 1)", cx), "1:1: note is not defined");
+    assert_eq!(eval_in(&ws, "(def heard 'mine)", cx), "heard");
+    assert_eq!(
+        lisp("(list heard notes/heard)", cx),
+        r#"(mine "seen: saved")"#
+    );
+
+    // Run again, the file declares its module again.
+    cx.update(|_, cx| {
+        assert!(crate::script::run_init(&init, cx));
+        assert_eq!(crate::script::take_message(cx), None);
+    });
+    assert_eq!(lisp("notes/prefix", cx), r#""seen: ""#);
+}
+
+/// A tab a module's program made, with the module no longer loaded once
+/// the init file has run again: writing it says so, and nothing worse.
+#[gpui::test]
+fn a_tab_of_a_module_no_longer_loaded_says_so(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        ("config/init.mlisp", "(load \"lib/pad.mlisp\")\n"),
+        ("config/plain.mlisp", "(def plain true)\n"),
+        (
+            "config/lib/pad.mlisp",
+            "(module pad)\n\
+             (def kept nil)\n\
+             (defcommand \"pad.open\" \"Open the pad\"\n\
+               (fn () (open-scratch \"pad\" \"one\" (fn (text) (set! kept text)))))\n",
+        ),
+    ]);
+    let (ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+    cx.update(|_, cx| {
+        assert!(crate::script::run_init(
+            &project.path("config/init.mlisp"),
+            cx
+        ));
+        bind_example_keys(cx);
+    });
+    cx.simulate_keystrokes(":");
+    cx.simulate_input("pad.open");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "one\n");
+
+    cx.update(|_, cx| {
+        assert!(crate::script::run_init(
+            &project.path("config/plain.mlisp"),
+            cx
+        ));
+        bind_example_keys(cx);
+    });
+    cx.simulate_keystrokes("i x escape : w enter");
+    cx.run_until_parked();
+    assert!(
+        message(&ws, cx).contains("module pad is not loaded any more"),
+        "{}",
+        message(&ws, cx)
+    );
+    assert_eq!(lisp("plain", cx), "true");
+}
+
 /// Running the init file again forgets everything programs did, and puts
 /// back what they changed, so that the editor is as the file makes it.
 #[gpui::test]
