@@ -23,6 +23,22 @@ pub fn read(source: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// The first form in `source`, if there is one: what comes after it is not
+/// read, so a mistake further on does not hide it.
+pub fn read_first(source: &str) -> Result<Option<Value>> {
+    let mut reader = Reader {
+        chars: source.chars().peekable(),
+        line: 1,
+        column: 1,
+        nesting: 0,
+    };
+    reader.skip_blanks();
+    match reader.chars.peek() {
+        None => Ok(None),
+        Some(_) => reader.form().map(Some),
+    }
+}
+
 /// Every form in `source`, with where it starts.
 pub(crate) fn read_spanned(source: &str) -> Result<Vec<(Value, Span)>> {
     let mut reader = Reader {

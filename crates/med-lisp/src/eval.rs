@@ -56,6 +56,94 @@ impl Module {
     }
 }
 
+/// What a file's `module` form says of the module, read without running
+/// anything.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Header {
+    pub name: Symbol,
+    pub description: Option<String>,
+    /// The version of the host it needs, as `">=0.3.0"`.
+    pub med: Option<String>,
+    /// Other programs it needs, written as the host's `use` takes them.
+    pub requires: Vec<String>,
+    pub exports: Vec<Symbol>,
+}
+
+impl Header {
+    /// What `(module ...)` says, given what follows `module`.
+    fn parse(args: &Value) -> Result<Self> {
+        let mut parts = args.iter();
+        let name = name_of(parts.next(), "module")?;
+        if matches!(&*name.name(), "user" | "core") || name.name().contains('/') {
+            return Err(Error::syntax(format!(
+                "module: {} is no name for a module",
+                name.name()
+            )));
+        }
+        let mut header = Self {
+            name,
+            description: None,
+            med: None,
+            requires: Vec::new(),
+            exports: Vec::new(),
+        };
+        while let Some(option) = parts.next() {
+            let Value::Keyword(option) = option else {
+                return Err(Error::syntax(format!(
+                    "module: expected an option such as :export, got {option}"
+                )));
+            };
+            let value = required(
+                parts.next(),
+                "module",
+                &format!("a value for :{}", option.name()),
+            )?;
+            let text = |value: &Value| {
+                value.as_str().map(str::to_string).map_err(|_| {
+                    Error::syntax(format!("module: :{} is text, not {value}", option.name()))
+                })
+            };
+            match &*option.name() {
+                "export" => {
+                    for name in value.iter() {
+                        header.exports.push(name_of(Some(name), "module :export")?);
+                    }
+                }
+                "description" => header.description = Some(text(value)?),
+                "med" => header.med = Some(text(value)?),
+                "requires" => {
+                    for required in value.iter() {
+                        header
+                            .requires
+                            .push(required.as_str().map(str::to_string).map_err(|_| {
+                                Error::syntax(format!(
+                                    "module: :requires is a list of text, not {value}"
+                                ))
+                            })?);
+                    }
+                }
+                other => {
+                    return Err(Error::syntax(format!(
+                        "module: :{other} is not an option (export description requires med)"
+                    )));
+                }
+            }
+        }
+        Ok(header)
+    }
+
+    /// What the `module` form `source` starts with says, if it starts with
+    /// one. Nothing in `source` is run, and only that form is read.
+    pub fn read(source: &str) -> Result<Option<Self>> {
+        match reader::read_first(source)? {
+            Some(Value::Pair(pair)) if matches!(&pair.car, Value::Symbol(head) if head.form() == Some(Form::Module)) => {
+                Self::parse(&pair.cdr).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
 /// Whose a name written `module/name` is.
 #[derive(Clone, Copy)]
 enum Owner {
@@ -289,6 +377,25 @@ impl Interp {
         let result = self.eval_forms(&forms, origin, host);
         self.current = before;
         result
+    }
+
+    /// [`Interp::eval_file`] in `user`, whatever code asks: for a program
+    /// that declares no module and is not to join the one that runs it.
+    pub fn eval_user_file(
+        &mut self,
+        source: &str,
+        origin: Option<&str>,
+        host: &mut dyn Any,
+    ) -> Result<Value> {
+        let before = std::mem::replace(&mut self.current, USER);
+        let result = self.eval_file(source, origin, host);
+        self.current = before;
+        result
+    }
+
+    /// The names of the modules there are, `user` first.
+    pub fn module_names(&self) -> Vec<Symbol> {
+        self.modules.iter().map(|module| module.name).collect()
     }
 
     fn eval_forms(
@@ -534,54 +641,8 @@ impl Interp {
     /// after it are the module's. Its options are data, never evaluated,
     /// so that the host can read them without running the file.
     fn declare_module(&mut self, args: &Value, origin: Option<&str>) -> Result<Value> {
-        let mut parts = args.iter();
-        let name = name_of(parts.next(), "module")?;
-        if matches!(&*name.name(), "user" | "core") || name.name().contains('/') {
-            return Err(Error::syntax(format!(
-                "module: {} is no name for a module",
-                name.name()
-            )));
-        }
-        let mut exports = HashSet::new();
-        while let Some(option) = parts.next() {
-            let Value::Keyword(option) = option else {
-                return Err(Error::syntax(format!(
-                    "module: expected an option such as :export, got {option}"
-                )));
-            };
-            let value = required(
-                parts.next(),
-                "module",
-                &format!("a value for :{}", option.name()),
-            )?;
-            match &*option.name() {
-                "export" => {
-                    for name in value.iter() {
-                        exports.insert(name_of(Some(name), "module :export")?);
-                    }
-                }
-                // What the host reads of a module, with the reader.
-                "description" | "med" => {
-                    value.as_str().map_err(|_| {
-                        Error::syntax(format!("module: :{} is text, not {value}", option.name()))
-                    })?;
-                }
-                "requires" => {
-                    for required in value.iter() {
-                        required.as_str().map_err(|_| {
-                            Error::syntax(format!(
-                                "module: :requires is a list of text, not {value}"
-                            ))
-                        })?;
-                    }
-                }
-                other => {
-                    return Err(Error::syntax(format!(
-                        "module: :{other} is not an option (export description requires med)"
-                    )));
-                }
-            }
-        }
+        let Header { name, exports, .. } = Header::parse(args)?;
+        let exports: HashSet<Symbol> = exports.into_iter().collect();
         let origin: Option<Rc<str>> = origin.map(Rc::from);
         let id = match self.by_name.get(&name) {
             Some(&id) => {

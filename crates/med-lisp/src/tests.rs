@@ -737,3 +737,62 @@ fn a_function_finds_its_module_by_name_in_another_interpreter() {
     let error = without.call(&get, &[], &mut ()).unwrap_err();
     assert_eq!(error.message, "module a is not loaded any more");
 }
+
+#[test]
+fn a_module_says_what_it_is_without_being_run() {
+    use crate::{Header, Symbol};
+    let source = "; a plugin\n\
+                  (module harpoon\n  :description \"Marks files\"\n  :med \">=0.3.0\"\n  \
+                  :requires (\"gh:someone/med-picker\")\n  :export (mark jump))\n\
+                  (def ran true)\n\
+                  (oops";
+    let header = Header::read(source).unwrap().unwrap();
+    assert_eq!(
+        header,
+        Header {
+            name: Symbol::new("harpoon"),
+            description: Some("Marks files".into()),
+            med: Some(">=0.3.0".into()),
+            requires: vec!["gh:someone/med-picker".into()],
+            exports: vec![Symbol::new("mark"), Symbol::new("jump")],
+        }
+    );
+    // Nothing after it was run, or even read.
+    let mut lisp = Interp::new();
+    assert!(lisp.eval_str("ran", &mut ()).is_err());
+
+    assert_eq!(Header::read("(def x 1)\n(module late)"), Ok(None));
+    assert_eq!(Header::read("  ; nothing\n"), Ok(None));
+    let wrong = Header::read("(module m :colour \"red\")").unwrap_err();
+    assert_eq!(
+        wrong.message,
+        "module: :colour is not an option (export description requires med)"
+    );
+    // What is wrong in it is wrong when it runs too.
+    assert_eq!(
+        lisp.eval_str("(module m :colour \"red\")", &mut ())
+            .unwrap_err()
+            .message,
+        wrong.message
+    );
+}
+
+#[test]
+fn a_file_run_in_user_joins_no_other_module() {
+    let mut lisp = Interp::new();
+    lisp.define_native("run-plain", 0, |call, _| {
+        call.interp
+            .eval_user_file("(def plain 'here)", Some("plain.mlisp"), call.host)
+    });
+    // Run from module a's code, where a file of its own would join a.
+    file(&mut lisp, "a.mlisp", "(module a)\n(run-plain)");
+    assert_eq!(run(&mut lisp, "plain"), "here");
+    assert!(run(&mut lisp, "(in-module a) plain").contains("plain"));
+    assert_ne!(run(&mut lisp, "(in-module a) plain"), "here");
+    let names: Vec<String> = lisp
+        .module_names()
+        .iter()
+        .map(|name| name.name().to_string())
+        .collect();
+    assert_eq!(names, ["user", "a"]);
+}
