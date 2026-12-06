@@ -911,6 +911,15 @@ pub(crate) fn config_dir(cx: &App) -> Option<PathBuf> {
         .or_else(crate::config_dir)
 }
 
+/// The init file: the one that was run, or else the one there is to be
+/// in the configuration directory.
+pub(crate) fn init_file(cx: &App) -> Option<PathBuf> {
+    match &cx.global::<Script>().init_file {
+        Some(path) => Some(path.clone()),
+        None => crate::config_dir().map(|dir| init_file_in(&dir)),
+    }
+}
+
 /// The last thing programs had to say since this was last asked.
 pub fn take_message(cx: &mut App) -> Option<String> {
     cx.global_mut::<Script>().messages.drain(..).next_back()
@@ -1153,6 +1162,17 @@ fn key_label(table: &Table, keys: &str) -> String {
         Table::App => keys.to_string(),
         _ => format_keys(&parse_keys(keys)),
     }
+}
+
+/// The key `keys` in the table `table`, as `bind` gives them: what it
+/// remembers who bound. The first table, where `table` names several.
+pub(crate) fn key_thing(table: &Value, keys_value: &Value, cx: &App) -> Result<Thing, Error> {
+    let keys = keys(keys_value)?;
+    let tables = tables(table, cx)?;
+    let table = tables
+        .first()
+        .ok_or_else(|| failed(format!("{table} names no key table")))?;
+    Ok(Thing::Key(table_label(table), key_label(table, keys)))
 }
 
 fn milliseconds(value: &Value) -> Result<Duration, Error> {

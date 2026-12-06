@@ -1,4 +1,4 @@
-use crate::{Error, ErrorKind, Interp, Span, Value, read};
+use crate::{Error, ErrorKind, Interp, Span, Symbol, Value, read};
 
 fn eval(source: &str) -> Value {
     match Interp::new().eval_str(source, &mut ()) {
@@ -795,4 +795,23 @@ fn a_file_run_in_user_joins_no_other_module() {
         .map(|name| name.name().to_string())
         .collect();
     assert_eq!(names, ["user", "a"]);
+}
+
+#[test]
+fn a_modules_exports_are_listed_by_name() {
+    let mut lisp = Interp::new();
+    file(
+        &mut lisp,
+        "a.mlisp",
+        "(module a :export (zeta alpha))\n(def zeta 1)\n(def alpha 2)\n(def hidden 3)",
+    );
+    let exports: Vec<String> = lisp
+        .module_exports(Symbol::new("a"))
+        .unwrap()
+        .iter()
+        .map(|name| name.name().to_string())
+        .collect();
+    assert_eq!(exports, ["alpha", "zeta"]);
+    assert!(lisp.module_exports(Symbol::new("none")).is_none());
+    assert_eq!(lisp.module_exports(Symbol::new("user")), Some(Vec::new()));
 }

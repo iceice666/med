@@ -14,7 +14,7 @@
 (use "med:oil")
 ```
 
-`med:oil` 就是執行中 med 版本的 tag 上的 `examples/oil.mlisp`；`:plugin.install` 安裝它（見[插件](lisp.zh-TW.md#插件)），`:plugin.eject oil` 把它複製到 `init.mlisp` 旁邊再修改。每個都是一個 module：它讓人設定的，在它的 `use` 之後以 module 名稱設定，例如 `(set! oil/oil-delete-forever true)`。每個檔案都帶有自己的命令與按鍵：
+`med:oil` 就是執行中 med 版本的 tag 上的 `examples/oil.mlisp`；`:plugin.install` 安裝它（見[插件](plugins.zh-TW.md)），`:plugin.eject oil` 把它複製到 `init.mlisp` 旁邊再修改。每個都是一個 module：它讓人設定的，在它的 `use` 之後以 module 名稱設定，例如 `(set! oil/oil-delete-forever true)`。每個檔案都帶有自己的命令與按鍵：
 
 | 檔案 | 按鍵 | 動作 |
 | --- | --- | --- |
@@ -30,6 +30,7 @@
 | | `space p` / `⌘⌥O` | 在新視窗中開啟以前開過的專案 |
 | `structural.mlisp` | `space R` / `⌘⇧R` | 依結構找程式碼並取代（見下文） |
 | `git.mlisp` | `space g` / `⌘⇧G` | git 畫面 |
+| `plugins.mlisp` | `space P` | 插件：用到的插件（可更新、停用），和在 GitHub 上找到的插件（見[插件](plugins.zh-TW.md#插件畫面)） |
 | `which-key.mlisp` | | 停頓片刻後，列出接下來可按的鍵 |
 | | `g ?` | 在 oil 清單中：立即列出它的所有按鍵（由 `init.mlisp` 設定） |
 | `todo.mlisp` | `]T` / `[T` | 在含有 TODO、FIXME 或 NOTE 的行旁加上標示，並在它們之間跳轉 |

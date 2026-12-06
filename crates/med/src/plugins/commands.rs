@@ -1194,3 +1194,90 @@ fn eject_plugin(name: &str, cx: &mut App) -> Result<String, String> {
         crate::workspace::tilde(&to.display().to_string())
     ))
 }
+
+/// For `(plugin-updates function)`: fetch every plugin installed from a
+/// repository, off the main thread, and call `callback` with what
+/// changed in each, by the name it is used by. With `nil` and what to
+/// say if it cannot. It only tells: what `plugin.update!` changes to is
+/// still only what `plugin.update` listed, with the diff.
+pub(super) fn updates_for_lisp(callback: med_lisp::Value, cx: &mut App) {
+    use med_lisp::Value;
+    let caller = crate::script::caller(cx);
+    let answer = move |values: Vec<Value>, cx: &mut gpui::AsyncApp| {
+        cx.update(|cx| crate::script::call_back(caller, callback, values, cx));
+    };
+    let jobs = (|| {
+        not_fetching(cx)?;
+        let store = store_dir(cx)?;
+        let lock = lock::read(&lock_path(cx)?)?;
+        let github = store::github_url(cx);
+        let (plugins, _) = declared("", cx);
+        Ok::<_, String>(
+            plugins
+                .into_iter()
+                .filter_map(|plugin| {
+                    let entry = lock.get(&plugin.source, plugin.path.as_deref())?;
+                    let mut job = job_for(plugin, &store, &github)?;
+                    job.from = Some(entry.sha.clone());
+                    Some((plugin.name.clone(), job))
+                })
+                .collect::<Vec<_>>(),
+        )
+    })();
+    let jobs = match jobs {
+        Ok(jobs) => jobs,
+        Err(error) => {
+            cx.spawn(async move |cx| answer(vec![Value::Nil, Value::from(error)], cx))
+                .detach();
+            return;
+        }
+    };
+    let installs = cx.default_global::<Installs>();
+    installs.running.store(true, Ordering::SeqCst);
+    let done = Done(installs.running.clone());
+    let fetched = cx.background_spawn(async move {
+        let mut up_to_date = HashSet::new();
+        jobs.into_iter()
+            .map(|(name, job)| {
+                let source = job.source.clone();
+                (name, source, job.fetch(false, &mut up_to_date))
+            })
+            .collect::<Vec<_>>()
+    });
+    cx.spawn(async move |cx| {
+        let fetched = fetched.await;
+        let mut values = Vec::new();
+        let record = |fields: Vec<(&str, Value)>| {
+            Value::list(
+                fields
+                    .into_iter()
+                    .flat_map(|(name, value)| [Value::keyword(name), value]),
+            )
+        };
+        for (name, source, result) in fetched {
+            match result {
+                Ok(fetched) => {
+                    let from = fetched.job.from.clone().unwrap_or_default();
+                    let log = fetched.changes.as_ref().map_or(Value::Nil, |changes| {
+                        Value::list(changes.log.iter().map(|line| Value::from(line.as_str())))
+                    });
+                    values.push(record(vec![
+                        ("name", Value::from(name.as_str())),
+                        ("source", Value::from(source.as_str())),
+                        ("from", Value::from(store::short(&from))),
+                        ("to", Value::from(store::short(&fetched.sha))),
+                        ("log", log),
+                    ]));
+                }
+                Err(error) => values.push(record(vec![
+                    ("name", Value::from(name.as_str())),
+                    ("source", Value::from(source.as_str())),
+                    ("error", Value::from(error.as_str())),
+                ])),
+            }
+        }
+        drop(done);
+        answer(vec![Value::list(values), Value::Nil], cx);
+    })
+    .detach();
+}

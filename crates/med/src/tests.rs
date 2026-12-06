@@ -3980,6 +3980,307 @@ fn plugin_check_lists_what_is_wrong(cx: &mut TestAppContext) {
     assert!(listed.contains(" ms  a\n"), "{listed}");
 }
 
+/// Evaluate Lisp from the window, as `:eval` does, and wait for it.
+fn eval_from(ws: &Entity<Workspace>, source: &str, cx: &mut VisualTestContext) {
+    let source = source.to_string();
+    ws.update_in(cx, |_, window, cx| {
+        crate::script::eval_from(source, window, cx)
+    });
+    cx.run_until_parked();
+}
+
+/// What programs are told of the plugins: what a module form says, what
+/// a module exports, what a plugin did and who did a thing; what changed
+/// in each on GitHub, which `plugin.update!` then changes to.
+#[gpui::test]
+fn programs_are_told_of_the_plugins(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(use \"gh:someone/med-zen\")\n\
+             (use \"plugins/mine\")\n\
+             (use \"plugins/other\")\n\
+             (bind 'normal \"<Space>h\" \"other.go\")\n",
+        ),
+        (
+            "config/plugins/mine/init.mlisp",
+            "(module mine :description \"Mine\" :med \">=0.1\" :requires (\"plugins/other\")\n\
+             \x20 :export (zeta alpha))\n\
+             (def zeta 1)\n(def alpha 2)\n(def hidden 3)\n\
+             (defcommand \"mine.go\" \"Go\" (fn () nil))\n\
+             (bind 'normal \"<Space>m\" \"mine.go\")\n\
+             (bind 'normal \"<Space>h\" \"mine.go\")\n",
+        ),
+        (
+            "config/plugins/other/init.mlisp",
+            "(module other)\n\
+             (defcommand \"other.go\" \"Go\" (fn () nil))\n",
+        ),
+    ]);
+    let zen = project.path("remotes/someone/med-zen.git");
+    plugin_repo(
+        &zen,
+        &[(
+            "init.mlisp",
+            "(module zen :export (width))\n(def width 80)\n",
+        )],
+    );
+    let (ws, cx) = plugin_window(&project, cx);
+    assert_eq!(run_line(&ws, "plugin.install!", cx), "Installed zen");
+
+    let info = |field: &str, cx: &mut VisualTestContext| {
+        lisp(&format!("(get (plugin-info \"mine\") {field})"), cx)
+    };
+    assert_eq!(info(":description", cx), "\"Mine\"");
+    assert_eq!(info(":med", cx), "\">=0.1\"");
+    assert_eq!(info(":requires", cx), "(\"plugins/other\")");
+    assert_eq!(info(":exports", cx), "(alpha zeta)");
+    assert_eq!(info(":loaded", cx), "true");
+    assert_eq!(
+        lisp(
+            "(map (fn (did) (list (get did :kind) (or (get did :name) (get did :keys)) \
+             (get did :counts))) (get (plugin-info \"mine\") :did))",
+            cx
+        ),
+        "((command \"mine.go\" true) (key \"<Space>h\" false) (key \"<Space>m\" true))"
+    );
+    assert_eq!(lisp("(plugin-info \"none\")", cx), "nil");
+    assert_eq!(lisp("(module-exports 'mine)", cx), "(alpha zeta)");
+    assert_eq!(lisp("(module-exports \"none\")", cx), "nil");
+
+    assert_eq!(
+        lisp("(get (plugin-owner 'command \"mine.go\") :plugin)", cx),
+        "\"mine\""
+    );
+    // The init file's own: no plugin's.
+    assert_eq!(
+        lisp("(plugin-owner 'key '(normal \"<Space>h\"))", cx),
+        "(:plugin nil :module \"user\" :file \"".to_string()
+            + &project.path("config/init.mlisp").display().to_string()
+            + "\")"
+    );
+    assert_eq!(
+        lisp(
+            "(get (plugin-owner 'key '(normal \"<space>m\")) :plugin)",
+            cx
+        ),
+        "\"mine\""
+    );
+    assert_eq!(lisp("(plugin-owner 'command \"no.such\")", cx), "nil");
+
+    // What changed in each, asked for from a program.
+    let wider = commit_files(
+        &zen,
+        &[(
+            "init.mlisp",
+            "(module zen :export (width))\n(def width 100)\n",
+        )],
+        "make it wider",
+    );
+    eval_from(
+        &ws,
+        "(def got nil) (plugin-updates (fn (updates why) (set! got (list updates why))))",
+        cx,
+    );
+    let short = &wider[..7];
+    assert_eq!(
+        lisp("(map (fn (update) (get update :log)) (first got))", cx),
+        format!("((\"{short} make it wider\"))")
+    );
+    assert_eq!(lisp("(nth 1 got)", cx), "nil");
+    assert_eq!(lisp("zen/width", cx), "80");
+    // It only tells: `!` changes to what plugin.update listed, with the
+    // diff, even when it is asked again since.
+    assert_eq!(
+        run_line(&ws, "plugin.update", cx),
+        "Listed what changed: :plugin.update! to change to it"
+    );
+    commit_files(
+        &zen,
+        &[(
+            "init.mlisp",
+            "(module zen :export (width))\n(def width 120)\n",
+        )],
+        "wider still",
+    );
+    eval_from(
+        &ws,
+        "(plugin-updates (fn (updates why) (set! got (list updates why))))",
+        cx,
+    );
+    assert_eq!(
+        lisp(
+            "(map (fn (update) (length (get update :log))) (first got))",
+            cx
+        ),
+        "(2)"
+    );
+    assert_eq!(run_line(&ws, "plugin.update!", cx), "Updated zen");
+    assert_eq!(lisp("zen/width", cx), "100");
+}
+
+/// What GitHub found, kept in state.json a few minutes, answers a search
+/// with no network; only the last search asked for is answered.
+#[gpui::test]
+fn a_search_is_answered_from_what_was_kept(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n"), ("config/init.mlisp", "")]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let found = |repo: &str, stars: u32| {
+        format!(
+            "{{\"repo\": \"{repo}\", \"description\": \"About {repo}\", \"stars\": {stars}, \
+             \"updated\": \"2026-11-30T10:00:00Z\", \"url\": \"https://github.com/{repo}\"}}"
+        )
+    };
+    fs::create_dir_all(project.path("state/plugins")).unwrap();
+    fs::write(
+        project.path("state/plugins/state.json"),
+        format!(
+            "{{\"searches\": {{\
+             \"harpoon marks\": {{\"at\": {now}, \"found\": [{}, {}]}},\
+             \"zig\": {{\"at\": {now}, \"found\": [{}]}}}}}}",
+            found("ada/med-harpoon", 42),
+            found("bo/harpoon2", 3),
+            found("cy/med-zig", 7),
+        ),
+    )
+    .unwrap();
+    let (ws, cx) = plugin_window(&project, cx);
+    eval_from(
+        &ws,
+        "(def answers nil)\
+         (plugin-search \"zig\" (fn (found why) (set! answers (cons 'zig answers))))\
+         (plugin-search \"  harpoon   marks \" \
+           (fn (found why) (set! answers (cons (list found why) answers))))",
+        cx,
+    );
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(lisp("(length answers)", cx), "1");
+    assert_eq!(
+        lisp(
+            "(map (fn (found) (list (get found :repo) (get found :stars))) \
+             (first (first answers)))",
+            cx
+        ),
+        "((\"ada/med-harpoon\" 42) (\"bo/harpoon2\" 3))"
+    );
+    assert_eq!(lisp("(nth 1 (first answers))", cx), "nil");
+}
+
+/// med:plugins: the plugins listed, turned off from there; one found on
+/// GitHub put in the init file, not saved.
+#[gpui::test]
+fn the_plugins_screen(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(use \"med:plugins\")\n(use \"plugins/mine\")\n",
+        ),
+        ("config/plugins/mine/init.mlisp", "(module mine)\n"),
+    ]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    fs::create_dir_all(project.path("state/plugins")).unwrap();
+    fs::write(
+        project.path("state/plugins/state.json"),
+        format!(
+            "{{\"searches\": {{\"harpoon\": {{\"at\": {now}, \"found\": [\
+             {{\"repo\": \"ada/med-harpoon\", \"description\": null, \"stars\": 42, \
+             \"updated\": \"2026-11-30T10:00:00Z\", \
+             \"url\": \"https://github.com/ada/med-harpoon\"}}]}}}}}}"
+        ),
+    )
+    .unwrap();
+    let (ws, cx) = plugin_window(&project, cx);
+    let init = project.path("config/init.mlisp");
+    cx.update(|_, cx| {
+        cx.global_mut::<crate::Settings>().examples_dir = Some(examples_dir());
+        assert!(crate::script::run_init(&init, cx));
+    });
+    assert_eq!(lisp("(length (plugins))", cx), "2");
+
+    eval_from(&ws, "(run \"plugins.open\")", cx);
+    assert!(shown("plugins", cx));
+    // What it draws, as it is drawn: a layout may only describe.
+    let draws = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let vars = crate::panel::Vars::default().set("focused", true);
+            crate::panel::layout("plugins", vars, cx).map(|_| ())
+        })
+    };
+    assert_eq!(lisp("(in-module plugins) (length (plugins-rows))", cx), "2");
+    cx.simulate_keystrokes("j enter");
+    cx.run_until_parked();
+    assert_eq!(lisp("(in-module plugins) plugins-selected", cx), "1");
+    assert_eq!(lisp("(in-module plugins) plugins-detail", cx), "true");
+    assert_eq!(
+        lisp("(in-module plugins) (first plugins-lines)", cx),
+        "\"plugins/mine\""
+    );
+    if let Err(error) = draws(cx) {
+        panic!("{error}");
+    }
+    // Turned off on this computer: the init file runs again without it,
+    // and the screen, still up, shows that.
+    cx.simulate_keystrokes("d");
+    cx.run_until_parked();
+    assert_eq!(lisp("(get (plugin-info \"mine\") :enabled)", cx), "false");
+    assert!(shown("plugins", cx));
+    assert_eq!(
+        lisp(
+            "(in-module plugins) (map (fn (row) (get row :enabled)) (plugins-rows))",
+            cx
+        ),
+        "(true false)"
+    );
+    if let Err(error) = draws(cx) {
+        panic!("{error}");
+    }
+
+    // Found on GitHub, and put at the end of the init file, unsaved.
+    eval_from(&ws, "(run \"plugins.open\")", cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(lisp("(in-module plugins) plugins-tab", cx), "search");
+    cx.simulate_input("harpoon");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(
+        lisp(
+            "(in-module plugins) (map (fn (found) (get found :repo)) plugins-found)",
+            cx
+        ),
+        "(\"ada/med-harpoon\")"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!shown("plugins", cx));
+    assert_eq!(active_file(&ws, cx), Some(init.clone()));
+    assert_eq!(
+        text(&ws, cx),
+        "(use \"med:plugins\")\n(use \"plugins/mine\")\n(use \"gh:ada/med-harpoon\")\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&init).unwrap(),
+        "(use \"med:plugins\")\n(use \"plugins/mine\")\n"
+    );
+    // On the line put there, to read it before it is written.
+    assert_eq!(cursor(&ws, cx).0, 3);
+    // Not twice.
+    eval_from(&ws, "(plugin-add \"gh:ada/med-harpoon\")", cx);
+    assert_eq!(
+        message(&ws, cx),
+        "The init file uses gh:ada/med-harpoon already"
+    );
+}
+
 /// What a plugin needs stays as it was installed: at the ref the init
 /// file gives it, and only as it was listed; on a computer that has none
 /// of them, `plugin.sync` brings back all from the lockfile at once.
@@ -4606,6 +4907,7 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "statusline",
             "titlebar",
             "titlebar-branches",
+            "plugins",
             "which-key"
         ]
     );
@@ -4709,6 +5011,7 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "statusline",
             "titlebar",
             "titlebar-branches",
+            "plugins",
             "which-key"
         ]
     );

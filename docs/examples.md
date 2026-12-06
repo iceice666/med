@@ -18,7 +18,7 @@ an init file uses the ones it wants:
 ```
 
 `med:oil` is `examples/oil.mlisp` at the tag of the med that runs it;
-`:plugin.install` installs it (see [Plugins](lisp.md#plugins)), and
+`:plugin.install` installs it (see [Plugins](plugins.md)), and
 `:plugin.eject oil` copies it beside `init.mlisp`, to be changed there.
 Each is a module: what it lets be set is set by the module's name, after
 its `use`, as `(set! oil/oil-delete-forever true)`. Each brings its
@@ -38,6 +38,7 @@ commands and its keys:
 | | `space p` / `⌘⌥O` | open a project opened before, in a window of its own |
 | `structural.mlisp` | `space R` / `⌘⇧R` | find code by its shape, and replace it (below) |
 | `git.mlisp` | `space g` / `⌘⇧G` | git screen |
+| `plugins.mlisp` | `space P` | the plugins: those used, to update and turn off, and those found on GitHub (see [Plugins](plugins.md#the-plugins-screen)) |
 | `which-key.mlisp` | | the keys that can come next, after a pause |
 | | `g ?` | in an oil listing: all of its keys at once (as `init.mlisp` sets it up) |
 | `todo.mlisp` | `]T` / `[T` | a sign beside lines that say TODO, FIXME or NOTE, and from one to the next |

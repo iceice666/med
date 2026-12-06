@@ -4,7 +4,9 @@
 
 mod check;
 mod commands;
+mod lisp;
 mod lock;
+mod search;
 mod spec;
 mod state;
 mod store;
@@ -95,6 +97,8 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         let plugins = &cx.global::<Script>().plugins;
         Ok(Value::list(plugins.iter().map(Plugin::to_value)))
     });
+
+    lisp::define_functions(interp);
 
     // (modules): the names of the modules there are, `user` first.
     interp.define_native("modules", 0, |call, _| {

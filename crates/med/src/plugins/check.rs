@@ -190,7 +190,7 @@ fn lockfile(plugins: &[Plugin], cx: &App) -> Vec<String> {
 /// The plugin that did something, if a plugin did: the one whose module
 /// it was done in, or else the one whose entry file, or directory, the
 /// file being loaded then is.
-fn plugin_of<'a>(source: &Source, plugins: &'a [Plugin]) -> Option<&'a Plugin> {
+pub(super) fn plugin_of<'a>(source: &Source, plugins: &'a [Plugin]) -> Option<&'a Plugin> {
     if source.module != "user"
         && let Some(plugin) = plugins
             .iter()
@@ -250,7 +250,7 @@ fn conflicts(plugins: &[Plugin], cx: &App) -> Vec<String> {
         .collect()
 }
 
-fn described(thing: &Thing) -> String {
+pub(super) fn described(thing: &Thing) -> String {
     match thing {
         Thing::Command(name) => format!("command {name}"),
         Thing::Key(table, keys) => format!("key {keys} in {table}"),

@@ -1,9 +1,10 @@
 ; Most of what is in this directory, as one plugin: the vim keys and the
 ; editor's, directories as buffers to edit (as oil.nvim), the picker,
 ; structural search and replace, the git screen, the keys that can come
-; next, the signs on the lines that say TODO, and the status and title
-; bars. Each is a plugin of its own, at the version of med that runs it:
-; have them all with this line in your own `init.mlisp`,
+; next, the signs on the lines that say TODO, the status and title bars,
+; and a screen to see, update and find plugins. Each is a plugin of its
+; own, at the version of med that runs it: have them all with this line
+; in your own `init.mlisp`,
 ;
 ;   (use "med:init")
 ;
@@ -27,6 +28,7 @@
              "med:todo"
              "med:statusline"
              "med:titlebar"
+             "med:plugins"
              "med:which-key"))
 
 ; g ? in a listing shows all of its keys at once. Last, so that every key

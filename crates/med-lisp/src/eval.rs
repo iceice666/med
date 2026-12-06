@@ -398,6 +398,15 @@ impl Interp {
         self.modules.iter().map(|module| module.name).collect()
     }
 
+    /// What a module exports, sorted by name; `None` if there is no
+    /// module of that name.
+    pub fn module_exports(&self, name: Symbol) -> Option<Vec<Symbol>> {
+        let id = self.by_name.get(&name)?;
+        let mut exports: Vec<Symbol> = self.modules[id.0].exports.iter().copied().collect();
+        exports.sort_by_key(|name| name.name());
+        Some(exports)
+    }
+
     fn eval_forms(
         &mut self,
         forms: &[(Value, crate::value::Span)],

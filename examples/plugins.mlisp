@@ -1,0 +1,390 @@
+; The plugins: those the init file uses, and those to be found on GitHub,
+; on a screen of their own.
+;
+;   (use "med:plugins")
+;
+; space P, or :plugins.open, opens it; q (escape in the search) closes
+; it. Two tabs, tab going from one to the other:
+;
+; Installed: j k move, enter shows all there is of a plugin (what its
+; module exports, what it defined and bound, what changed in it). c asks
+; GitHub what changed in each, u lists what changed in the one selected,
+; with the diff, in a tab, for :plugin.update! to change to it. d turns
+; it off or on again, x takes it away, after asking, e copies it beside
+; the init file, to change it there. R reads it all again.
+;
+; Search: what is typed is looked for among the repositories with the
+; topic med-plugin, the most starred first. Up and down move, enter puts
+; a (use ...) of the one selected at the end of the init file, unsaved,
+; to read and :w, then :plugin.install.
+;
+; Each does what the plugin.* commands do: the init file is run again
+; after any change, and the plugins' code is listed before it is
+; installed or changed to.
+
+(module plugins
+  :description "A screen to see, update and find plugins")
+
+(def plugins-tab 'installed)   ; or 'search
+(def plugins-selected 0)       ; the row the keys act on
+(def plugins-detail false)     ; whether all of the selected one is shown
+(def plugins-lines nil)        ; what is shown of it, a line to a row
+(def plugins-updates nil)      ; what (plugin-updates) said, each by :name
+(def plugins-busy nil)         ; what is being done, if anything
+(def plugins-message nil)      ; what was said when done: (text failed?)
+(def plugins-question nil)     ; waiting for y or n: (:text :yes)
+
+(def plugins-query "")         ; what is typed in the search
+(def plugins-found nil)        ; what GitHub found
+(def plugins-found-selected 0)
+
+; ---- the installed
+
+; The first `count` letters of a text.
+(defn plugins-cut (text count)
+  (first (regex-match (str "^.{0," count "}") text)))
+
+; Read each time: running the init file again, as most of what is done
+; here does, starts this module anew.
+(defn plugins-rows () (plugins))
+
+(defn plugins-current ()
+  (nth plugins-selected (plugins-rows)))
+
+; Work out again what is shown of the one selected, if it is shown.
+(defn plugins-show ()
+  (set! plugins-lines
+        (when (and plugins-detail (plugins-current))
+          (plugins-detail-lines (plugins-current)))))
+
+(defn plugins-read ()
+  (set! plugins-selected
+        (max 0 (min plugins-selected (- (length (plugins-rows)) 1))))
+  (plugins-show))
+
+(defn plugins-update-of (name)
+  (first (filter (fn (update) (= (get update :name) name)) plugins-updates)))
+
+(defn plugins-status (plugin)
+  (cond ((not (get plugin :installed)) "not installed")
+        ((not (get plugin :enabled)) "off")
+        ((get plugin :error) (if (get plugin :loaded) "config failed" "failed"))
+        ((get plugin :loaded) "loaded")
+        (true "not loaded")))
+
+(defn plugins-status-color (plugin)
+  (cond ((get plugin :error) 'danger)
+        ((not (get plugin :installed)) 'warning)
+        ((not (get plugin :enabled)) 'muted-foreground)
+        (true 'success)))
+
+; The ref, and the commit, of one from a repository.
+(defn plugins-version (plugin)
+  (let ((sha (get plugin :sha)))
+    (str (or (get plugin :ref) (if sha "default branch" "directory"))
+         (if sha (str " " (plugins-cut sha 7)) ""))))
+
+(defn plugins-ms (plugin)
+  (let ((ms (get plugin :load-ms)))
+    (if ms (str ms " ms") "")))
+
+(defn plugins-move (delta)
+  (if (= plugins-tab 'installed)
+      (do (set! plugins-selected
+                (max 0 (min (+ plugins-selected delta)
+                            (- (length (plugins-rows)) 1))))
+          (plugins-show))
+      (set! plugins-found-selected
+            (max 0 (min (+ plugins-found-selected delta)
+                        (- (length plugins-found) 1))))))
+
+; ---- what is shown of one
+
+(defn plugins-did-line (did)
+  (str (if (= (get did :kind) 'key)
+           (str "key " (get did :keys) " in " (get did :table))
+           (str (get did :kind) " " (get did :name)))
+       (if (get did :counts) "" "  (another's since)")))
+
+(defn plugins-detail-lines (plugin)
+  (let ((info (plugin-info (get plugin :name)))
+        (update (plugins-update-of (get plugin :name))))
+    (filter (fn (line) line)
+      (append
+        (list (get info :source)
+              (get info :description)
+              (when (get info :error) (str "! " (get info :error)))
+              ""
+              (str "Version   " (plugins-version info))
+              (str "Status    " (plugins-status info) "  " (plugins-ms info))
+              (when (get info :requires)
+                (str "Needs     " (join (get info :requires) " ")))
+              (when (get info :med) (str "med       " (get info :med)))
+              (when (get info :exports)
+                (str "Exports   " (join (map str (get info :exports)) " ")))
+              "")
+        (cond ((nil? update) (list "c asks GitHub what changed"))
+              ((get update :error) (list (str "! " (get update :error))))
+              ((get update :log)
+               (cons (str "Changed   " (get update :from) " to " (get update :to)
+                          ": u lists it, with the diff")
+                     (map (fn (line) (str "  " line)) (get update :log))))
+              (true (list "Up to date")))
+        (list "" "Defined and bound")
+        (let ((did (get info :did)))
+          (if did
+              (map (fn (did) (str "  " (plugins-did-line did))) did)
+              (list "  nothing")))))))
+
+; ---- finding
+
+(defn plugins-search (query)
+  (set! plugins-query query)
+  (set! plugins-found-selected 0)
+  (if (= (trim query) "")
+      (do (set! plugins-found nil)
+          (set! plugins-busy nil))
+      (do (set! plugins-busy "searching")
+          (plugin-search query
+            (fn (found why)
+              ; Only the last search is answered, but a new one may be
+              ; typed in the moment before.
+              (when (= query plugins-query)
+                (set! plugins-busy nil)
+                (set! plugins-found found)
+                (set! plugins-message (when why (list why true)))))))))
+
+(defn plugins-add ()
+  (let ((found (nth plugins-found-selected plugins-found)))
+    (when found
+      (hide-panel 'plugins)
+      (plugin-add (get found :repo)))))
+
+; ---- doing
+
+; Ask GitHub what changed in each plugin installed from a repository.
+(defn plugins-check ()
+  (set! plugins-busy "asking what changed")
+  (set! plugins-message nil)
+  (plugin-updates
+    (fn (updates why)
+      (set! plugins-busy nil)
+      (if why
+          (set! plugins-message (list why true))
+          (do (set! plugins-updates updates)
+              (set! plugins-detail true)
+              (plugins-show)
+              (let ((changed (filter (fn (update) (get update :log)) updates)))
+                (set! plugins-message
+                      (list (if changed
+                                (str (length changed) " changed: u lists what changed in the one selected")
+                                "Every plugin is up to date")
+                            false))))))))
+
+(defn plugins-ask (text yes)
+  (set! plugins-question (list :text text :yes yes)))
+
+; A plugin.* command, given the plugin selected; what it says is on the
+; status bar. Not while GitHub is being asked: plugins are not changed
+; while they are fetched.
+(defn plugins-run (command)
+  (let ((plugin (plugins-current)))
+    (when (and plugin (not plugins-busy))
+      (set! plugins-message nil)
+      (run command (get plugin :name))
+      (plugins-read))))
+
+; ---- how it looks
+
+(defn plugins-tab-title (tab title)
+  (text title :padding-x 10 :height 24
+        :bold (= tab plugins-tab)
+        :color (if (= tab plugins-tab) 'foreground 'muted-foreground)
+        :border-bottom (if (= tab plugins-tab) 2 0) :border-color 'primary
+        :on-click (fn () (plugins-go tab))))
+
+(defn plugins-installed-view ()
+  (row :grow true :gap 4 :padding-x 4 :padding-y 4
+    (col :grow 50 :border 1 :border-color 'border :rounded 2 :clip true
+      (if (nil? (plugins-rows))
+          (text "The init file uses no plugin: (use \"med:git\"), say"
+                :padding-x 8 :color 'muted-foreground)
+          (rows (plugins-rows) :grow true :reveal plugins-selected
+            (fn (plugin index)
+              (row :height 22 :padding-x 8 :gap 12 :nowrap true :align 'center
+                   :bg (when (= index plugins-selected) 'list-active)
+                   :on-click (fn ()
+                               (set! plugins-selected index)
+                               (plugins-show))
+                (text (get plugin :name) :width 160 :shrink false :clip true)
+                (text (plugins-version plugin) :grow true :clip true
+                      :color 'muted-foreground)
+                (text (if (and (plugins-update-of (get plugin :name))
+                               (get (plugins-update-of (get plugin :name)) :log))
+                          "changed" "")
+                      :width 60 :shrink false :color 'info)
+                (text (plugins-status plugin) :width 100 :shrink false
+                      :color (plugins-status-color plugin))
+                (text (plugins-ms plugin) :width 60 :shrink false
+                      :color 'muted-foreground))))))
+    (when (and plugins-detail plugins-lines)
+      (col :grow 50 :border 1 :border-color 'border :rounded 2 :clip true
+        (rows plugins-lines :grow true
+          (fn (line)
+            (text line :height 18 :padding-x 8 :nowrap true
+                  :color (if (starts-with? line "!") 'danger 'foreground))))))))
+
+(defn plugins-search-view ()
+  (col :grow true :gap 4 :padding-x 4 :padding-y 4
+    (row :border 1 :border-color 'border :rounded 4 :padding-x 4 :align 'center
+      (input 'query :grow true
+             :placeholder "Find plugins on GitHub…"
+             :on-change plugins-search
+             :on-submit (fn (text) (plugins-add)))
+      (text (cond (plugins-busy (str plugins-busy "…"))
+                  ((= (trim plugins-query) "") "")
+                  (true (str (length plugins-found) " found")))
+            :size 11 :color 'muted-foreground :shrink false :padding-x 4))
+    (rows plugins-found :grow true :reveal plugins-found-selected
+      (fn (found index)
+        (row :height 22 :padding-x 8 :gap 12 :nowrap true :align 'center
+             :bg (when (= index plugins-found-selected) 'list-active)
+             :on-click (fn () (set! plugins-found-selected index))
+          (text (get found :repo) :width 240 :shrink false :clip true)
+          (text (or (get found :description) "") :grow true :clip true
+                :color 'muted-foreground)
+          (text (str "★ " (get found :stars)) :width 70 :shrink false
+                :color 'muted-foreground)
+          (text (plugins-cut (get found :updated) 10) :width 90 :shrink false
+                :color 'muted-foreground))))))
+
+(defn plugins-footer ()
+  (cond (plugins-question
+         (text (str (get plugins-question :text) "  (y/n)") :color 'warning))
+        (plugins-busy
+         (text (str plugins-busy "…") :color 'warning))
+        (plugins-message
+         (text (first plugins-message)
+               :color (if (nth 1 plugins-message) 'danger 'success)))
+        ((= plugins-tab 'installed)
+         (text "j/k move  enter details  c check  u what changed  d off/on  x remove  e eject  R refresh  tab search  q close"
+               :color 'muted-foreground))
+        (true
+         (text "up/down move  enter add to the init file  tab installed  esc close"
+               :color 'muted-foreground))))
+
+(defpanel 'plugins :at 'full
+  :contexts (fn ()
+              (if plugins-question
+                  '("plugins.question")
+                  (list (str "plugins." plugins-tab) "plugins")))
+  (fn (panel)
+    (col :width 'full :height 'full
+         :bg 'background :color 'foreground :mono true :size 12
+      (row :height 28 :shrink false :padding-x 8 :align 'end :gap 4
+           :border-bottom 1 :border-color 'border
+        (plugins-tab-title 'installed "Installed")
+        (plugins-tab-title 'search "Search"))
+      (if (= plugins-tab 'installed)
+          (plugins-installed-view)
+          (plugins-search-view))
+      (row :height 24 :shrink false :padding-x 8 :align 'center
+           :border-top 1 :border-color 'border :nowrap true :clip true
+        (plugins-footer)))))
+
+; ---- its commands
+
+(defn plugins-go (tab)
+  (set! plugins-tab tab)
+  (set! plugins-message nil)
+  ; Its input takes the keyboard, or gives it back to the panel.
+  (focus-panel 'plugins))
+
+(defcommand "plugins.open" "Open the plugins screen"
+  (fn ()
+    (plugins-read)
+    (set! plugins-question nil)
+    (set! plugins-message nil)
+    (focus-panel 'plugins)))
+(defcommand "plugins.close" "Leave the plugins screen"
+  (fn () (hide-panel 'plugins)))
+(defcommand "plugins.other_tab" "Go to the other tab of the plugins screen"
+  (fn () (plugins-go (if (= plugins-tab 'installed) 'search 'installed))))
+(defcommand "plugins.down" "Select the next plugin" (fn () (plugins-move 1)))
+(defcommand "plugins.up" "Select the previous plugin" (fn () (plugins-move -1)))
+(defcommand "plugins.details" "Show all of the plugin selected, or less"
+  (fn ()
+    (set! plugins-detail (not plugins-detail))
+    (plugins-show)))
+(defcommand "plugins.refresh" "Read the plugins again" plugins-read)
+(defcommand "plugins.check" "Ask GitHub what changed in each plugin"
+  (fn () (unless plugins-busy (plugins-check))))
+
+; What is changed to is only ever what was listed, with the diff: the
+; list is in a tab of its own, and :plugin.update! changes to it.
+(defcommand "plugins.update" "List what changed in the plugin selected, to update it to"
+  (fn ()
+    (let ((plugin (plugins-current)))
+      (cond ((or (nil? plugin) plugins-busy) nil)
+            ((nil? (get plugin :sha))
+             (set! plugins-message
+                   (list (str (get plugin :name) " is not from a repository: there is nothing to update")
+                         true)))
+            (true
+             (hide-panel 'plugins)
+             (run "plugin.update" (get plugin :name)))))))
+
+(defcommand "plugins.toggle" "Turn the plugin selected off, or on again"
+  (fn ()
+    (let ((plugin (plugins-current)))
+      (when plugin
+        (plugins-run (if (get plugin :enabled) "plugin.disable" "plugin.enable"))))))
+
+(defcommand "plugins.remove" "Take the plugin selected away, after asking"
+  (fn ()
+    (let ((plugin (plugins-current)))
+      (when plugin
+        (plugins-ask (str "Take " (get plugin :name) " away? Its use stays in the init file")
+                     (fn () (plugins-run "plugin.remove")))))))
+
+(defcommand "plugins.eject" "Copy the plugin selected beside the init file, to change it"
+  (fn () (plugins-run "plugin.eject")))
+
+(defcommand "plugins.add" "Put a use of the plugin found at the end of the init file"
+  plugins-add)
+
+(defcommand "plugins.yes" "Go ahead with what was asked"
+  (fn ()
+    (let ((yes (get plugins-question :yes)))
+      (set! plugins-question nil)
+      (when yes (yes)))))
+(defcommand "plugins.no" "Do not go ahead with what was asked"
+  (fn () (set! plugins-question nil)))
+
+; ---- its keys
+
+(defn plugins-keys (table command & keys)
+  (map (fn (key) (bind table key command)) keys))
+
+; What works in both tabs: none a letter, which the search is typed with.
+(plugins-keys 'plugins "plugins.close" "<Esc>")
+(plugins-keys 'plugins "plugins.other_tab" "<Tab>" "<S-Tab>")
+(plugins-keys 'plugins "plugins.down" "<Down>" "<C-n>")
+(plugins-keys 'plugins "plugins.up" "<Up>" "<C-p>")
+
+(plugins-keys 'plugins.installed "plugins.close" "q")
+(plugins-keys 'plugins.installed "plugins.other_tab" "/" "2")
+(plugins-keys 'plugins.installed "plugins.down" "j")
+(plugins-keys 'plugins.installed "plugins.up" "k")
+(plugins-keys 'plugins.installed "plugins.details" "<CR>")
+(plugins-keys 'plugins.installed "plugins.refresh" "R")
+(plugins-keys 'plugins.installed "plugins.check" "c")
+(plugins-keys 'plugins.installed "plugins.update" "u")
+(plugins-keys 'plugins.installed "plugins.toggle" "d")
+(plugins-keys 'plugins.installed "plugins.remove" "x")
+(plugins-keys 'plugins.installed "plugins.eject" "e")
+
+(plugins-keys 'plugins.question "plugins.yes" "y" "Y" "<CR>")
+(plugins-keys 'plugins.question "plugins.no" "n" "N" "q" "<Esc>")
+
+(bind 'normal "<Space>P" "plugins.open")

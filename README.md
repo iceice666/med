@@ -110,6 +110,7 @@ from a checkout as they are, not installed.
 | `picker.mlisp` | fuzzy file finder, project search, project symbols and recent projects (`space f`, `space /`, `space S`, `space p`) |
 | `structural.mlisp` | structural search and replace, as IntelliJ IDEA has it: code found by its shape (`space R`) |
 | `git.mlisp` | lazygit-style git screen (`space g`) |
+| `plugins.mlisp` | a screen to see, update and find plugins (`space P`) |
 | `which-key.mlisp` | the keys that can come next, after a pause |
 | `todo.mlisp` | signs on TODO/FIXME/NOTE lines, `]T` / `[T` |
 | `tree.mlisp` | a file tree in a sidebar (`space e`, `⌘B`); not loaded by `init.mlisp` |
@@ -145,6 +146,8 @@ react to hooks. The reference is in `docs/`:
   screen, which-key and dired in detail
 - [Scripting](docs/lisp.md): panels, layouts, the bars, host functions,
   hooks, the buffer API and the Lisp itself
+- [Plugins](docs/plugins.md): `use`, installing and updating plugins,
+  the plugins screen, and finding plugins on GitHub
 
 Try the Lisp without the editor: `cargo run -p med-lisp --example repl`.
 

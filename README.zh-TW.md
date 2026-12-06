@@ -64,6 +64,7 @@ cargo test --workspace
 | `picker.mlisp` | 模糊檔案搜尋、專案搜尋、專案符號與最近的專案（`space f`、`space /`、`space S`、`space p`） |
 | `structural.mlisp` | 像 IntelliJ IDEA 那樣的 structural search and replace：依結構找程式碼（`space R`） |
 | `git.mlisp` | lazygit 風格的 git 畫面（`space g`） |
+| `plugins.mlisp` | 查看、更新與尋找插件的畫面（`space P`） |
 | `which-key.mlisp` | 停頓片刻後，列出接下來可按的鍵 |
 | `todo.mlisp` | 在 TODO/FIXME/NOTE 行旁加上標示，`]T` / `[T` |
 | `tree.mlisp` | 側邊欄的檔案樹（`space e`、`⌘B`）；`init.mlisp` 不會載入 |
@@ -94,6 +95,7 @@ cargo test --workspace
 - [按鍵與命令](docs/keys.zh-TW.md)：預設按鍵、按鍵表、`bind`、`defcommand`、選項、語言伺服器（`lsp-server`、`deflanguage`）
 - [範例程式](docs/examples.zh-TW.md)：oil、檔案樹、搜尋器、git 畫面、which-key 與 dired 的詳細說明
 - [腳本](docs/lisp.zh-TW.md)：面板、版面、狀態列與標題列、宿主函式、hook、緩衝區 API 以及 Lisp 本身
+- [插件](docs/plugins.zh-TW.md)：`use`、安裝與更新插件、插件畫面，以及在 GitHub 上找插件
 
 不開編輯器也能試用這個 Lisp：`cargo run -p med-lisp --example repl`。
 

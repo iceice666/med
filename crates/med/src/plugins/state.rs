@@ -1,6 +1,7 @@
 //! `state.json`, in the plugins directory: what is this computer's alone,
 //! and so not in the lockfile that goes with the init file. Which plugins
-//! are turned off, and the commits each was at before, to go back to.
+//! are turned off, the commits each was at before, to go back to, and
+//! what searches found lately.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,6 +23,17 @@ pub(crate) struct State {
     /// `plugin.rollback` takes back when it is given none.
     #[serde(default)]
     pub(crate) last_update: Vec<String>,
+    /// What GitHub answered each search with lately, by the words
+    /// searched for: it is asked only so many times a minute.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) searches: BTreeMap<String, Searched>,
+}
+
+/// What a search found, and when, in seconds since 1970.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Searched {
+    pub(crate) at: u64,
+    pub(crate) found: Vec<super::search::Found>,
 }
 
 /// A commit a plugin was at, and the ref it was installed for.

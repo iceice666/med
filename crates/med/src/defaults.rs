@@ -92,6 +92,7 @@ pub const EXAMPLE_PLUGINS: &[&str] = &[
     "todo",
     "statusline",
     "titlebar",
+    "plugins",
     "which-key",
 ];
 
