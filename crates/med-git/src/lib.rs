@@ -574,6 +574,27 @@ impl Repo {
             .map(|_| ())
     }
 
+    /// The commits after `from` up to `to` that changed something in
+    /// `path` (everything if none), the last first, as `short subject`.
+    pub fn log_between(&self, from: &str, to: &str, path: Option<&str>) -> Result<Vec<String>> {
+        let range = format!("{from}..{to}");
+        let mut args = vec!["log", "--format=%h %s", &range, "--"];
+        args.extend(path);
+        Ok(self
+            .unattended(&args)?
+            .lines()
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// What changed in `path` (everything if none) from commit `from` to
+    /// commit `to`, as a diff.
+    pub fn diff_between(&self, from: &str, to: &str, path: Option<&str>) -> Result<String> {
+        let mut args = vec!["diff", from, to, "--"];
+        args.extend(path);
+        self.unattended(&args)
+    }
+
     /// Forget the worktrees whose directories are gone.
     pub fn prune_worktrees(&self) -> Result<()> {
         self.git(&["worktree", "prune"]).map(|_| ())
@@ -821,6 +842,22 @@ mod tests {
         repo.fetch_all().unwrap();
         assert_eq!(repo.resolve(Some("main")).unwrap(), third);
         assert_eq!(repo.resolve(None).unwrap(), third);
+        let log = repo.log_between(&first, &third, None).unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].ends_with(" third"), "{log:?}");
+        assert!(
+            repo.log_between(&first, &third, Some("init.mlisp"))
+                .unwrap()
+                .is_empty()
+        );
+        let diff = repo
+            .diff_between(&first, &second, Some("init.mlisp"))
+            .unwrap();
+        assert!(diff.contains("+(module zen :export (x))"), "{diff}");
+        let diff = repo
+            .diff_between(&first, &third, Some("init.mlisp"))
+            .unwrap();
+        assert!(diff.is_empty(), "{diff}");
         // The remote's default branch changes: so does what none names.
         remote.repo.checkout("next").unwrap();
         repo.fetch_all().unwrap();
