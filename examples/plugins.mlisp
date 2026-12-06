@@ -212,7 +212,8 @@
                 :padding-x 8 :color 'muted-foreground)
           (rows (plugins-rows) :grow true :reveal plugins-selected
             (fn (plugin index)
-              (row :height 22 :padding-x 8 :gap 12 :nowrap true :align 'center
+              (row :height 22 :width 'full :padding-x 8 :gap 12 :nowrap true
+                   :align 'center
                    :bg (when (= index plugins-selected) 'list-active)
                    :on-click (fn ()
                                (set! plugins-selected index)
@@ -248,7 +249,8 @@
             :size 11 :color 'muted-foreground :shrink false :padding-x 4))
     (rows plugins-found :grow true :reveal plugins-found-selected
       (fn (found index)
-        (row :height 22 :padding-x 8 :gap 12 :nowrap true :align 'center
+        (row :height 22 :width 'full :padding-x 8 :gap 12 :nowrap true
+             :align 'center
              :bg (when (= index plugins-found-selected) 'list-active)
              :on-click (fn () (set! plugins-found-selected index))
           (text (get found :repo) :width 240 :shrink false :clip true)
