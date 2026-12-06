@@ -454,6 +454,167 @@ impl Repo {
     pub fn stash_drop(&self, index: usize) -> Result<String> {
         self.git_verbose(&["stash", "drop", &format!("stash@{{{index}}}")])
     }
+
+    // ---- a store of repositories, with no working tree ----------------
+
+    /// Clone `url` into `dir` with no working tree and no file contents
+    /// until a commit is checked out: a store for [`Repo::add_worktree`].
+    /// Its branches are kept as the remote has them.
+    pub fn clone_bare(url: &str, dir: &Path) -> Result<Repo> {
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot make {}", parent.display()))?;
+        }
+        let mut cmd = Command::new("git");
+        unattended(&mut cmd);
+        let out = cmd
+            .args(["clone", "--bare", "--quiet", "--filter=blob:none", url])
+            .arg(dir)
+            .output()
+            .context("failed to run git")?;
+        if !out.status.success() {
+            bail!("git clone: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(Repo::at(dir))
+    }
+
+    /// The repository whose git directory is `dir`, as it is: nothing is
+    /// asked of git.
+    pub fn at(dir: &Path) -> Repo {
+        Repo {
+            root: dir.to_path_buf(),
+        }
+    }
+
+    /// Bring a store made by [`Repo::clone_bare`] up to date with its
+    /// remote: every branch as it is there, and its tags.
+    pub fn fetch_all(&self) -> Result<()> {
+        self.unattended(&[
+            "fetch",
+            "--quiet",
+            "--prune",
+            "--tags",
+            "--force",
+            "origin",
+            "+refs/heads/*:refs/heads/*",
+        ])?;
+        // The remote's default branch may be another now: HEAD follows it.
+        let head = self.unattended(&["ls-remote", "--symref", "origin", "HEAD"])?;
+        let branch = head.lines().find_map(|line| {
+            let (target, name) = line.strip_prefix("ref: ")?.split_once('\t')?;
+            (name == "HEAD" && target.starts_with("refs/heads/")).then_some(target)
+        });
+        if let Some(branch) = branch {
+            self.git(&["symbolic-ref", "HEAD", branch])?;
+        }
+        Ok(())
+    }
+
+    /// Run git for the store, where it may use the network and no one is
+    /// there to answer: it must neither ask nor wait for ever.
+    fn unattended(&self, args: &[&str]) -> Result<String> {
+        let mut cmd = self.command();
+        unattended(&mut cmd);
+        let out = cmd.args(args).output().context("failed to run git")?;
+        if !out.status.success() {
+            bail!(
+                "git {}: {}",
+                args.first().unwrap_or(&""),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// The commit `rev` names (a branch, tag or commit), or `HEAD`'s if
+    /// none is given, in full.
+    pub fn resolve(&self, rev: Option<&str>) -> Result<String> {
+        let rev = rev.unwrap_or("HEAD");
+        let out = self
+            .run(
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{rev}^{{commit}}"),
+                ],
+                &[0, 1],
+            )?
+            .trim()
+            .to_string();
+        if out.is_empty() {
+            bail!("there is no {rev}");
+        }
+        Ok(out)
+    }
+
+    /// Whether the commit `sha` is here, without asking the remote for
+    /// it (a partial clone would).
+    pub fn has_commit(&self, sha: &str) -> bool {
+        let mut cmd = self.command();
+        // Older git has no GIT_NO_LAZY_FETCH, and may ask the remote.
+        unattended(&mut cmd);
+        cmd.env("GIT_NO_LAZY_FETCH", "1")
+            .args(["cat-file", "-e", &format!("{sha}^{{commit}}")])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// The text of `path` as it is in commit `sha`.
+    pub fn file_at(&self, sha: &str, path: &str) -> Result<String> {
+        self.unattended(&["show", &format!("{sha}:{path}")])
+    }
+
+    /// Check commit `sha` out at `path`, detached, as a worktree of this
+    /// repository.
+    pub fn add_worktree(&self, path: &Path, sha: &str) -> Result<()> {
+        let path = path.to_string_lossy();
+        self.unattended(&["worktree", "add", "--quiet", "--detach", &path, sha])
+            .map(|_| ())
+    }
+
+    /// Forget the worktrees whose directories are gone.
+    pub fn prune_worktrees(&self) -> Result<()> {
+        self.git(&["worktree", "prune"]).map(|_| ())
+    }
+}
+
+/// Make `cmd` ask no one anything: no password or passphrase prompt (ssh
+/// asks on the terminal, not stdin), and give up on a connection that has
+/// stalled.
+fn unattended(cmd: &mut Command) {
+    cmd.args([
+        "-c",
+        "http.lowSpeedLimit=1000",
+        "-c",
+        "http.lowSpeedTime=60",
+    ])
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GCM_INTERACTIVE", "never")
+    .env("SSH_ASKPASS_REQUIRE", "never")
+    .stdin(Stdio::null());
+    // Not over an ssh the user set up themselves.
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if !set("GIT_SSH_COMMAND") && !set("GIT_SSH") && !ssh_configured() {
+        cmd.env(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=30",
+        );
+    }
+}
+
+/// Whether git's configuration names an ssh command of the user's.
+fn ssh_configured() -> bool {
+    static CONFIGURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CONFIGURED.get_or_init(|| {
+        Command::new("git")
+            .args(["config", "--get", "core.sshCommand"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|out| out.status.success() && !out.stdout.trim_ascii().is_empty())
+    })
 }
 
 #[cfg(test)]
@@ -600,6 +761,78 @@ mod tests {
         repo.stash_pop(0).unwrap();
         assert_eq!(repo.status().unwrap().len(), 1);
         assert!(repo.stashes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_store_clones_fetches_and_checks_out_commits() {
+        let remote = TempRepo::new();
+        remote.write("init.mlisp", "(module zen)\n");
+        remote.repo.stage_all().unwrap();
+        remote.repo.commit("first", false).unwrap();
+        let first = remote.repo.resolve(None).unwrap();
+        remote
+            .repo
+            .git(&["tag", "v1"])
+            .and_then(|_| remote.repo.create_branch("next"))
+            .unwrap();
+        remote.write("init.mlisp", "(module zen :export (x))\n");
+        remote.repo.stage_all().unwrap();
+        remote.repo.commit("second", false).unwrap();
+        let second = remote.repo.resolve(None).unwrap();
+        remote.repo.checkout("main").unwrap();
+
+        let store =
+            std::env::temp_dir().join(format!("med-git-store-{}-{}", std::process::id(), line!()));
+        let _ = fs::remove_dir_all(&store);
+        let url = format!("file://{}", remote.dir.display());
+        let repo = Repo::clone_bare(&url, &store.join("me/zen/git")).unwrap();
+        assert_eq!(repo.resolve(None).unwrap(), first);
+        assert_eq!(repo.resolve(Some("v1")).unwrap(), first);
+        assert_eq!(repo.resolve(Some("next")).unwrap(), second);
+        assert_eq!(repo.resolve(Some(&second[..10])).unwrap(), second);
+        assert_eq!(
+            repo.resolve(Some("nope")).unwrap_err().to_string(),
+            "there is no nope"
+        );
+        assert!(repo.has_commit(&second));
+        assert!(!repo.has_commit(&"0".repeat(40)));
+        assert_eq!(
+            repo.file_at(&second, "init.mlisp").unwrap(),
+            "(module zen :export (x))\n"
+        );
+
+        // Checkouts sit beside the git directory, one to a commit.
+        let at = store.join("me/zen/worktrees").join(&first);
+        repo.add_worktree(&at, &first).unwrap();
+        assert_eq!(
+            fs::read_to_string(at.join("init.mlisp")).unwrap(),
+            "(module zen)\n"
+        );
+        let other = store.join("me/zen/worktrees").join(&second);
+        repo.add_worktree(&other, &second).unwrap();
+        assert!(other.join("init.mlisp").is_file());
+
+        // What the remote does since is there once fetched.
+        remote.write("more.mlisp", "1\n");
+        remote.repo.stage_all().unwrap();
+        remote.repo.commit("third", false).unwrap();
+        let third = remote.repo.resolve(None).unwrap();
+        assert!(!repo.has_commit(&third));
+        repo.fetch_all().unwrap();
+        assert_eq!(repo.resolve(Some("main")).unwrap(), third);
+        assert_eq!(repo.resolve(None).unwrap(), third);
+        // The remote's default branch changes: so does what none names.
+        remote.repo.checkout("next").unwrap();
+        repo.fetch_all().unwrap();
+        assert_eq!(repo.resolve(None).unwrap(), second);
+
+        assert!(
+            Repo::clone_bare("file:///nowhere/at/all", &store.join("x/y/git"))
+                .unwrap_err()
+                .to_string()
+                .starts_with("git clone: ")
+        );
+        let _ = fs::remove_dir_all(&store);
     }
 
     #[test]
