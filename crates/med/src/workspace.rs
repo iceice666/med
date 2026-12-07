@@ -59,6 +59,11 @@ pub struct Workspace {
     /// Keep what is open as the project's session on quitting: it was
     /// opened with no files named, as it would be restored.
     keeps_session: bool,
+    /// The `:` line for when a panel has the keyboard, which has no line
+    /// of its own: made the first time it is opened.
+    line: Option<Entity<Editor>>,
+    /// What had the keyboard before the line took it, to give it back.
+    line_return: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -437,6 +442,8 @@ impl Workspace {
             jump_index: 0,
             seen: None,
             keeps_session: files.is_empty(),
+            line: None,
+            line_return: None,
             _subscriptions: subscriptions,
         };
         // With no file named, what the project had open when med last quit.
@@ -678,6 +685,109 @@ impl Workspace {
         cx.notify();
     }
 
+    // ---- the `:` line of the workspace -----------------------------------
+
+    /// Open the `:` line for the pane being edited, wherever the keyboard
+    /// is. In the editor being edited, its own line, which knows its
+    /// lines; elsewhere (a panel's tab, a panel with the keyboard) the
+    /// workspace's, which takes the keyboard until it is done.
+    fn open_command_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.active_editor().cloned()
+            && editor.focus_handle(cx).is_focused(window)
+        {
+            editor.update(cx, |editor, cx| editor.open_ex_line(cx));
+            return;
+        }
+        let line = match &self.line {
+            Some(line) => line.clone(),
+            None => {
+                let line = cx.new(Editor::line_only);
+                line.update(cx, |line, _| line.root = Some(self.root.clone()));
+                self._subscriptions
+                    .push(cx.subscribe_in(&line, window, Self::on_line_event));
+                // Clicked away from, it is put away, as escape does.
+                let handle = line.focus_handle(cx);
+                self._subscriptions
+                    .push(cx.on_blur(&handle, window, |this, window, cx| {
+                        this.put_line_away(window, cx);
+                    }));
+                self.line = Some(line.clone());
+                line
+            }
+        };
+        let handle = line.focus_handle(cx);
+        if !handle.is_focused(window) {
+            self.line_return = window.focused(cx);
+        }
+        line.update(cx, |line, cx| line.open_ex_line(cx));
+        handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The workspace's `:` line, while it is open.
+    fn open_line(&self, cx: &App) -> Option<&Entity<Editor>> {
+        self.line
+            .as_ref()
+            .filter(|line| line.read(cx).vim.cmdline().is_some())
+    }
+
+    /// The editor whose `:` line the status bar shows: the workspace's
+    /// while it is open, else the one being edited.
+    fn cmdline_editor(&self, cx: &App) -> Option<&Entity<Editor>> {
+        self.open_line(cx).or_else(|| self.active_editor())
+    }
+
+    fn on_line_event(
+        &mut self,
+        _: &Entity<Editor>,
+        event: &EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // The keyboard goes back first, for the command to act on
+            // the pane it came from, and to move it on (`:e` to the file
+            // it opens).
+            EditorEvent::Ex(command) => {
+                self.give_back_keys(window, cx);
+                self.run_ex(command, window, cx);
+            }
+            EditorEvent::Command { name, args } => self.run_command(name, args, window, cx),
+            EditorEvent::Message(message) => self.set_message(message.clone(), cx),
+            EditorEvent::Changed => {
+                if self.open_line(cx).is_none() {
+                    self.give_back_keys(window, cx);
+                }
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// The line is done with: the keyboard goes back to what had it,
+    /// unless it has gone somewhere else already.
+    fn give_back_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.line_return.take();
+        let Some(line) = &self.line else {
+            return;
+        };
+        if !line.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        match back {
+            Some(back) => back.focus(window, cx),
+            None => self.focus_editor(window, cx),
+        }
+    }
+
+    /// Close the workspace's `:` line, as escape does, if it is open.
+    fn put_line_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(line) = self.open_line(cx).cloned() {
+            line.update(cx, |line, cx| line.press(med_vim::Key::Esc, cx));
+        }
+        self.give_back_keys(window, cx);
+    }
+
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
@@ -810,11 +920,26 @@ impl Workspace {
             ("errors", Value::from(errors as i64)),
             ("warnings", Value::from(warnings as i64)),
         ];
+        // The workspace's own `:` line, open where there is no editor's
+        // (a panel has the keyboard): a command line all the same.
+        let line_open = self.open_line(cx).is_some();
         let Some(editor) = self.active_editor().map(|editor| editor.read(cx)) else {
+            if line_open {
+                let mode = Mode::Command;
+                vars.extend([
+                    ("mode", Value::symbol(crate::buffer_api::mode_name(mode))),
+                    ("mode-label", Value::from(mode.label())),
+                ]);
+                vars.extend(self.cmdline_vars(cx));
+            }
             return vars;
         };
         let (line, col) = editor.cursor_position();
-        let mode = editor.vim.mode;
+        let mode = if line_open {
+            Mode::Command
+        } else {
+            editor.vim.mode
+        };
         vars.extend([
             ("mode", Value::symbol(crate::buffer_api::mode_name(mode))),
             ("mode-label", Value::from(mode.label())),
@@ -830,27 +955,9 @@ impl Workspace {
             ("line", Value::from(line as i64)),
             ("col", Value::from(col as i64)),
             ("language", Value::from(editor.language_name())),
-            (
-                "cmdline",
-                editor.vim.cmdline().map_or(Value::Nil, |(kind, text)| {
-                    Value::from(format!("{kind}{text}"))
-                }),
-            ),
         ]);
-        // The command line on each side of its cursor, which `:cmdline`
-        // is the two of, and what the input method is composing there.
-        let (before, after) = match editor.vim.cmdline() {
-            Some((kind, text)) => {
-                let at = editor.vim.cmdline_cursor().unwrap_or(text.len());
-                let (head, tail) = text.split_at(at.min(text.len()));
-                (Value::from(format!("{kind}{head}")), Value::from(tail))
-            }
-            None => (Value::Nil, Value::Nil),
-        };
+        vars.extend(self.cmdline_vars(cx));
         vars.extend([
-            ("cmdline-before", before),
-            ("cmdline-after", after),
-            ("cmdline-preedit", text(editor.cmdline_preedit.clone())),
             ("pending", text(Some(editor.vim.pending_display()))),
             ("recording", text(editor.vim.recording().map(String::from))),
             (
@@ -867,6 +974,31 @@ impl Workspace {
             ),
         ]);
         vars
+    }
+
+    /// The `:` line for a bar: whole, on each side of its cursor, which
+    /// `:cmdline` is the two of, and what the input method is composing
+    /// there. All nil while no line is open.
+    fn cmdline_vars(&self, cx: &App) -> [(&'static str, Value); 4] {
+        let editor = self.cmdline_editor(cx).map(|editor| editor.read(cx));
+        let open = editor.and_then(|editor| Some((editor, editor.vim.cmdline()?)));
+        let Some((editor, (kind, text))) = open else {
+            return [
+                ("cmdline", Value::Nil),
+                ("cmdline-before", Value::Nil),
+                ("cmdline-after", Value::Nil),
+                ("cmdline-preedit", Value::Nil),
+            ];
+        };
+        let at = editor.vim.cmdline_cursor().unwrap_or(text.len());
+        let (head, tail) = text.split_at(at.min(text.len()));
+        let preedit = editor.cmdline_preedit.clone().filter(|t| !t.is_empty());
+        [
+            ("cmdline", Value::from(format!("{kind}{text}"))),
+            ("cmdline-before", Value::from(format!("{kind}{head}"))),
+            ("cmdline-after", Value::from(tail)),
+            ("cmdline-preedit", preedit.map_or(Value::Nil, Value::from)),
+        ]
     }
 
     fn relative(&self, path: &Path) -> String {
@@ -2734,7 +2866,7 @@ impl Workspace {
     /// bound, until it is put away, and not while `:` is being typed.
     pub(crate) fn welcome_shown(&self, cx: &App) -> bool {
         let typing = self
-            .active_editor()
+            .cmdline_editor(cx)
             .is_some_and(|editor| editor.read(cx).vim.cmdline().is_some());
         !self.welcome_closed && !typing && defaults::no_keys_reason(cx).is_some()
     }
@@ -2857,6 +2989,15 @@ impl Workspace {
             .flex_shrink_0()
             .child(bar)
             .child(measure)
+            // The workspace's `:` line has the keyboard while it is open,
+            // and so is drawn, to nothing: the bar shows it.
+            .children(self.open_line(cx).map(|line| {
+                div()
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden()
+                    .child(line.clone())
+            }))
             .children(
                 self.render_cmdline_menu(cx)
                     .map(|menu| div().absolute().top_0().left_0().child(menu)),
@@ -2868,7 +3009,7 @@ impl Workspace {
     /// from the bar under the word they go in, the one on the line
     /// highlighted.
     fn render_cmdline_menu(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let editor = self.active_editor()?.read(cx);
+        let editor = self.cmdline_editor(cx)?.read(cx);
         let (matches, selected) = editor.cmdline_matches()?;
         // The names line up with the word they go in, where the bar has a
         // caret to tell where that is; else the menu is at the bar's left.
@@ -2938,7 +3079,7 @@ impl Workspace {
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (fg, muted, border) = (theme.foreground, theme.muted_foreground, theme.border);
+        let (muted, border) = (theme.muted_foreground, theme.border);
         let bar = div()
             .flex()
             .flex_shrink_0()
@@ -2951,6 +3092,19 @@ impl Workspace {
             .border_color(border)
             .text_size(rems(0.75))
             .font(crate::mono_font(cx));
+        // The workspace's `:` line, opened where there is no editor's.
+        if let Some(line) = self.open_line(cx).cloned() {
+            return bar
+                .child(
+                    div()
+                        .px_2()
+                        .rounded_sm()
+                        .bg(theme.primary)
+                        .text_color(theme.background)
+                        .child(Mode::Command.label()),
+                )
+                .child(render_cmdline(line, cx));
+        }
         if let Some(terminal) = self.active_item().and_then(Item::live_terminal) {
             let title = terminal.read(cx).title();
             return bar
@@ -3007,42 +3161,9 @@ impl Workspace {
             .and_then(|path| self.lsp.read(cx).status(path));
 
         // The command line takes over the left side while it is open.
-        let left = match editor.vim.cmdline() {
-            Some((kind, text)) => {
-                let at = editor.vim.cmdline_cursor().unwrap_or(text.len());
-                let (head, tail) = text.split_at(at);
-                // Where the cursor is drawn is where the input method puts
-                // its window; it is told again when that moves.
-                let caret = canvas(
-                    move |bounds, window, cx| {
-                        if let Some(editor) = editor_entity {
-                            editor
-                                .update(cx, |editor, _| editor.place_cmdline_caret(bounds, window));
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .w(px(0.))
-                .h(px(14.));
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(fg)
-                    .child(format!("{kind}{head}"))
-                    .child(caret)
-                    .children(
-                        editor
-                            .cmdline_preedit
-                            .clone()
-                            .map(|preedit| div().underline().child(preedit)),
-                    )
-                    .child(format!("▏{tail}"))
-            }
-            None => {
+        let left = match (editor.vim.cmdline(), editor_entity) {
+            (Some(_), Some(entity)) => render_cmdline(entity, cx),
+            _ => {
                 let hint = self
                     .message
                     .clone()
@@ -3259,7 +3380,8 @@ impl Render for Workspace {
             }))
             // Escape puts a popup away before any view gets to see it.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" {
+                // The workspace's `:` line has escape before any popup.
+                if event.keystroke.key != "escape" || this.open_line(cx).is_some() {
                     return;
                 }
                 let ws = cx.entity_id();
@@ -3279,6 +3401,41 @@ impl Render for Workspace {
             .children(popups)
             .children(self.render_welcome(cx))
     }
+}
+
+/// The `:` line of `editor`, which is open, with its cursor, for the left
+/// of the status bar.
+fn render_cmdline(editor_entity: Entity<Editor>, cx: &App) -> Div {
+    let editor = editor_entity.read(cx);
+    let Some((kind, text)) = editor.vim.cmdline() else {
+        return div().flex_1();
+    };
+    let at = editor.vim.cmdline_cursor().unwrap_or(text.len());
+    let (head, tail) = text.split_at(at);
+    let preedit = editor.cmdline_preedit.clone();
+    let (head, tail) = (format!("{kind}{head}"), format!("▏{tail}"));
+    // Where the cursor is drawn is where the input method puts its
+    // window; it is told again when that moves.
+    let caret = canvas(
+        move |bounds, window, cx| {
+            editor_entity.update(cx, |editor, _| editor.place_cmdline_caret(bounds, window));
+        },
+        |_, _, _, _| {},
+    )
+    .w(px(0.))
+    .h(px(14.));
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_color(cx.theme().foreground)
+        .child(head)
+        .child(caret)
+        .children(preedit.map(|preedit| div().underline().child(preedit)))
+        .child(tail)
 }
 
 pub(crate) fn register(commands: &mut Commands) {
@@ -3309,6 +3466,11 @@ pub(crate) fn register(commands: &mut Commands) {
             }
             ws.set_message(format!("{saved} file(s) written"), cx);
         }),
+    );
+    commands.register(
+        "workspace.command_line",
+        "Open the : command line for the pane being edited, wherever the keyboard is (a panel's tab, a panel)",
+        W(|ws, _, window, cx| ws.open_command_line(window, cx)),
     );
     commands.register(
         "workspace.edit",

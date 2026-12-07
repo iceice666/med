@@ -28,7 +28,9 @@
 //! ```
 //!
 //! A tab has the keyboard while it is shown in the pane being edited. It
-//! looks its keys up in its own tables, then in `panel-tab`'s.
+//! looks its keys up in its own tables, then in `panel-tab`'s, then in
+//! `panel`'s, which every panel with the keyboard but a popup looks in
+//! last: where `:` opens the command line (`workspace.command_line`).
 //!
 //! A panel is at the `'left` or `'right` of the editor, at the `'bottom`
 //! of the window, as tall as what is in it, a `'popup` over the editor,
@@ -60,12 +62,19 @@ use gpui::component::input::{InputEvent, InputState};
 use gpui::prelude::*;
 use gpui::*;
 use med_lisp::{Arity, Error, ErrorKind, Interp, Value};
+use med_vim::Key;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// The key table every panel in a tab looks its keys up in last, after its
 /// own: for keys that leave the tab (`<C-w>l`), wherever it is.
 pub(crate) const TAB_TABLE: &str = "panel-tab";
+
+/// The key table every panel with the keyboard looks its keys up in last,
+/// a tab's after `panel-tab`, but for a popup: for keys that are not the
+/// panel's (`:`). While one of the panel's inputs has the keyboard, the
+/// keys that type there are left to it.
+pub(crate) const PANEL_TABLE: &str = "panel";
 
 /// Where a panel is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +256,7 @@ impl UserPanels {
     /// its name and a part after a dot (`git.files`).
     pub fn has_context(&self, context: &str) -> bool {
         context == TAB_TABLE
+            || context == PANEL_TABLE
             || self.names().any(|name| {
                 context
                     .strip_prefix(name)
@@ -439,6 +449,11 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         if name == TAB_TABLE {
             return Err(failed(format!(
                 "{name} is the table of keys of every panel in a tab, and no name for a panel"
+            )));
+        }
+        if name == PANEL_TABLE {
+            return Err(failed(format!(
+                "{name} is the table of keys of every panel, and no name for a panel"
             )));
         }
         let cx = script::app(call)?;
@@ -915,15 +930,16 @@ impl PanelView {
         }
     }
 
-    /// The key tables to look a key up in, the first to know it deciding.
-    fn contexts(&self, cx: &mut Context<Self>) -> Vec<String> {
+    /// The key tables to look `key` up in, the first to know it deciding.
+    /// A key that types in the input that has the keyboard is not looked
+    /// up in the tables every panel shares, but for one that goes on with
+    /// keys typed already (`l` of `<C-w>l`).
+    fn contexts(&self, key: &Key, window: &Window, cx: &mut Context<Self>) -> Vec<String> {
         let own = || vec![self.name.to_string()];
         let panels = cx.global::<UserPanels>();
-        let contexts = panels
-            .panels
-            .iter()
-            .find(|panel| panel.name == self.name)
-            .map(|panel| panel.contexts.clone());
+        let panel = panels.panels.iter().find(|panel| panel.name == self.name);
+        let popup = panel.is_some_and(|panel| panel.at == At::Popup);
+        let contexts = panel.map(|panel| panel.contexts.clone());
         let mut contexts = match contexts {
             None | Some(Contexts::Own) => own(),
             Some(Contexts::Named(names)) => names,
@@ -932,8 +948,18 @@ impl PanelView {
                 .and_then(|names| context_names(&names))
                 .unwrap_or_else(|_| own()),
         };
+        let typing = matches!(key, Key::Char(_))
+            && self.keys.is_empty()
+            && !self.focus_handle.is_focused(window)
+            && self.has_focus(window, cx);
+        if typing {
+            return contexts;
+        }
         if self.tab.is_some() {
             contexts.push(TAB_TABLE.to_string());
+        }
+        if !popup {
+            contexts.push(PANEL_TABLE.to_string());
         }
         contexts
     }
@@ -944,7 +970,7 @@ impl PanelView {
         let Some(key) = panel_key(&event.keystroke) else {
             return;
         };
-        let contexts = self.contexts(cx);
+        let contexts = self.contexts(&key, window, cx);
         let contexts: Vec<&str> = contexts.iter().map(String::as_str).collect();
         let was_pending = !self.keys.is_empty();
         let press = self.keys.press(key, &contexts, cx);

@@ -450,6 +450,9 @@ pub struct Editor {
     pub scratch: Option<Scratch>,
     /// A tab that shows a Markdown file rendered.
     pub preview: Option<Preview>,
+    /// Only a `:` line, the workspace's, for when the keyboard is not in
+    /// an editor (a panel has it): no text of its own is drawn.
+    line_only: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1014,6 +1017,7 @@ impl Editor {
             git_diff_task: None,
             scratch: None,
             preview: None,
+            line_only: false,
             _subscriptions: Vec::new(),
         };
         if let Some(lsp) = this.lsp.clone() {
@@ -1049,6 +1053,22 @@ impl Editor {
             this.set_path(path, cx);
         }
         this
+    }
+
+    /// An editor that is only a `:` line, the workspace's for when a panel
+    /// has the keyboard: the status bar shows the line, and the commands
+    /// typed on it go to the workspace as an editor's do.
+    pub(crate) fn line_only(cx: &mut Context<Self>) -> Self {
+        Self {
+            line_only: true,
+            ..Self::new(None, "", None, cx)
+        }
+    }
+
+    /// Open the `:` line, as `:` does in normal mode.
+    pub(crate) fn open_ex_line(&mut self, cx: &mut Context<Self>) {
+        self.vim.open_prompt(':');
+        self.after_change(cx);
     }
 
     /// Announce the file to the language server again, as after the
@@ -1292,6 +1312,33 @@ impl Editor {
         if found && let Some(preview) = &mut self.preview {
             preview.line = Some(line);
         }
+    }
+
+    /// What takes the keys and the input method's text for a `:` line
+    /// that the status bar draws: nothing to see.
+    fn render_line_only(&self, key_context: KeyContext, cx: &mut Context<Self>) -> AnyElement {
+        let entity = cx.entity();
+        let focus_handle = self.focus_handle.clone();
+        div()
+            .id("command-line")
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .key_context(key_context)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        window.handle_input(
+                            &focus_handle,
+                            ElementInputHandler::new(bounds, entity),
+                            cx,
+                        );
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element()
     }
 
     fn render_preview(
@@ -5193,6 +5240,9 @@ impl Render for Editor {
         );
         if let Some(preview) = &self.preview {
             return self.render_preview(preview, key_context, cx);
+        }
+        if self.line_only {
+            return self.render_line_only(key_context, cx);
         }
         let prepaint_entity = cx.entity();
         let paint_entity = cx.entity();

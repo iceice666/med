@@ -77,6 +77,11 @@
 (bind 'panel-tab "<C-w>c" "workspace.close_pane")
 (bind 'panel-tab "<C-w>o" "workspace.only_pane")
 (bind 'panel-tab "<C-w>q" "workspace.quit")
+; The `:` command line from any panel that has the keyboard, a tab or one
+; beside the editor (not a popup): the commands typed on it act on the
+; pane being edited, so `:q` closes the panel's tab, `:e` opens a file
+; there. An input of the panel keeps the `:` it types.
+(bind 'panel ":" "workspace.command_line")
 
 ; To text on screen, by typing some of it and then its label. In place of
 ; vim's `s`, which `cl` and `c` also are; after an operator `s` is
