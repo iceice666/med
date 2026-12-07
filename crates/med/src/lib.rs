@@ -3,6 +3,7 @@
 pub mod buffer_api;
 mod cmdline;
 pub mod commands;
+mod curl_http;
 pub mod defaults;
 pub mod editor;
 pub mod env;
@@ -366,6 +367,8 @@ pub fn run() {
     let (root, files) = parse_args();
     gpui::application()
         .with_assets(gpui::assets::Assets)
+        // What a Markdown preview's images on the web are fetched with.
+        .with_http_client(std::sync::Arc::new(curl_http::CurlHttpClient))
         .run(move |cx| {
             init(cx);
             let settings = cx.global_mut::<Settings>();
