@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.8](https://github.com/iceice666/med/compare/v0.2.7...v0.2.8) - 2026-12-07
+
+### Added
+
+- *(med/examples)* add a picture viewer plugin
+- *(med/workspace)* let programs open files by extension
+- *(med/panel)* keep each panel's images its own
+- *(med/panel)* draw images in panels
+- *(med/preview)* fetch images on the web with curl
+- *(med/preview)* draw images beside a Markdown file
+- *(med/git)* open commits in tabs to compare them
+- *(med/panel)* take :split nil as no split
+- *(med/panel)* open the command line from panels
+- *(med/panel)* tell programs when a panel tab closes
+- *(med/panel)* give panel tabs the keys
+- *(med/panel)* open panels in tabs of the panes
+
+### Fixed
+
+- *(med/panel)* let key sequences past an input method
+
+### Other
+
+- Merge branch 'claude/relaxed-shaw-0370a1'
+- *(med/panel)* document panels in tabs
+
 ## [0.2.7](https://github.com/iceice666/med/compare/v0.2.6...v0.2.7) - 2026-12-06
 
 ### Added
