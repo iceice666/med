@@ -24,7 +24,7 @@
 (bind 'normal "<Space>n" "user.notes")
 ```
 
-`defpanel` 接受一個名稱、選項 `:at`（`'left`、`'right`、`'bottom`、`'popup`、`'full`，或用於[狀態列與標題列](#狀態列與標題列)的 `'status` 和 `'title`）、`:width`、`:shown`（一開始就顯示）和 `:contexts`（見下文），以及一個版面。`show-panel`、`hide-panel` 和 `toggle-panel` 顯示與收起面板，`panel-shown?` 則查詢它是否顯示中。彈出視窗的高度等於其內容的高度，點擊它旁邊或按 escape 會將它收起。底部面板的高度同樣等於其內容的高度，橫跨整個視窗、位於狀態列上方，並在 `'full` 面板之下仍然保留；它不會搶走上方內容的按鍵與點擊，因此適合用來顯示輸入命令時的資訊。`set-layout` 可替已定義的面板換上另一個版面。
+`defpanel` 接受一個名稱、選項 `:at`（`'left`、`'right`、`'bottom`、`'popup`、`'full`、用於[狀態列與標題列](#狀態列與標題列)的 `'status` 和 `'title`，或用於[分頁](#分頁中的面板)的 `'tab`）、`:width`、`:shown`（一開始就顯示）和 `:contexts`（見下文），以及一個版面。`show-panel`、`hide-panel` 和 `toggle-panel` 顯示與收起面板，`panel-shown?` 則查詢它是否顯示中。彈出視窗的高度等於其內容的高度，點擊它旁邊或按 escape 會將它收起。底部面板的高度同樣等於其內容的高度，橫跨整個視窗、位於狀態列上方，並在 `'full` 面板之下仍然保留；它不會搶走上方內容的按鍵與點擊，因此適合用來顯示輸入命令時的資訊。`set-layout` 可替已定義的面板換上另一個版面。
 
 ### 狀態列與標題列
 
@@ -112,7 +112,43 @@
 (bind 'notes "q" "user.close-notes")
 ```
 
-`:contexts` 指定其他的表，最具體的放在最前面：可以是一個清單，或回傳清單的函式，適用於按鍵依顯示內容而定的面板。git 畫面的是 `(fn () (list (str "git." git-section) "git"))`。沒有任何表認得的按鍵會交給面板的輸入框。
+`:contexts` 指定其他的表，最具體的放在最前面：可以是一個清單，或回傳清單的函式，適用於按鍵依顯示內容而定的面板。git 畫面的是 `(fn () (list (str "git." git-section) "git"))`。沒有任何表認得的按鍵會交給面板的輸入框。開著輸入法（例如中文或日文）時，輸入框持有鍵盤期間打的字母，macOS 會先交給輸入框，任何表都看不到：有輸入框的面板，按鍵最好用 ctrl 鍵，或不會打出字的鍵（`<Up>`）。像 `<C-w>h` 這種以 ctrl 鍵開頭、要再等下一個鍵的組合仍然會送到表：在它按完之前，面板會把鍵盤從輸入框拿回來。輸入法正在組字時（文字有底線），所有按鍵都歸輸入法，ctrl 鍵也是。
+
+### 分頁中的面板
+
+以 `:at 'tab` 定義的面板會像檔案一樣，開在窗格的分頁裡，而不是放在編輯器旁邊。它可以有很多個分頁，每個分頁開啟時都帶著自己的值，版面以 `:arg` 讀取。因此同一個面板可以把兩樣東西並排顯示。
+
+```lisp
+(defpanel 'pr :at 'tab
+  (fn (panel)
+    (col :width 'full :height 'full :padding-x 12
+      (text (str "Pull request " (get panel :arg)) :bold true :height 32))))
+
+(open-panel-tab 'pr 12 :title "#12")                ; 開在這裡的分頁
+(open-panel-tab 'pr 15 :title "#15" :split 'right)  ; 開在旁邊新的窗格
+```
+
+| 函式 | 做的事，或回傳的值 |
+| --- | --- |
+| `(open-panel-tab name [arg] [:title t] [:split 'right\|'down])` | 切換到這個面板以 `arg` 開啟的分頁，沒有就開一個，開在正在編輯的窗格，或往右、往下分割出的新窗格：回傳分頁的編號 |
+| `(panel-tab)` | 正在編輯的分頁若是面板的分頁：`(:id :name :arg :title)`，否則為 `nil` |
+| `(panel-tabs)` | 所有面板的分頁，從左上角的窗格開始，不論是否顯示 |
+| `(set-panel-tab-title id title)` | 把分頁改名為 `title`，給 `nil` 則改回面板的名稱；沒有這個分頁時為 `false` |
+| `(close-panel-tab id)` | 關閉分頁；沒有這個分頁時為 `false` |
+
+以同一個面板和相等的值再次開啟時（`'(2 "b")` 等於 `(list 2 "b")`），會是同一個分頁，並像檔案的分頁一樣移到正在編輯的窗格。沒給標題時，分頁以面板的名稱命名；沒給值時，一個面板只有一個分頁。分頁中的版面會拿到 `:arg`，以及分頁的編號 `:tab`；`:file` 為 `nil`，因為分頁不是檔案，在裡面 `workspace.save`（範例按鍵中的 `cmd-s`）也沒有東西可寫。`show-panel` 和 `focus-panel` 不能用在分頁用的面板上，`open-panel-tab` 則只能用在這種面板上；`input-text` 和 `set-input` 可以用分頁的編號取代名稱。`(panes)` 以 `:panel` 給出窗格所顯示的分頁編號。
+
+分頁顯示在正在編輯的窗格時會持有鍵盤；若有輸入框，則交給輸入框。它先在自己的表（或它的 `:contexts`）中查找按鍵，再查所有分頁共用的 `panel-tab` 表：範例按鍵在那裡綁了 `<C-w>`，用來在窗格之間移動。分頁中打 `:` 不會開啟命令列，因為那裡沒有可以輸入它的文字。命令可以用 `(panel-tab)` 知道按鍵是在哪個分頁按下的：
+
+```lisp
+(defcommand "user.pr-refresh" "Fetch the pull request again"
+  (fn () (message (str "Fetching #" (get (panel-tab) :arg)))))
+(bind 'pr "r" "user.pr-refresh")
+(add-hook 'panel-tab-closed
+  (fn (id name arg) (when (= name "pr") (message (str "#" arg " closed")))))
+```
+
+分頁關閉時（`close-panel-tab`、`:q`、關閉其他分頁）會以分頁的編號、面板的名稱和它的值呼叫 `panel-tab-closed` hook，讓程式釋放為它保存的東西；關閉視窗時則不會呼叫。面板的分頁不會保留到下次開啟。重新執行 init 檔時分頁會留著：重新定義的面板會畫出它們，面板沒有重新定義的分頁則會說明原因。
 
 ### 程式可以查詢的資訊
 
@@ -158,7 +194,7 @@
 
 每個視窗就是一個專案。`:project dir`（`workspace.open_project`）會在新視窗中開啟另一個專案；如果已經有視窗開在那個目錄上，就把它叫到前面；點擊標題列上的目錄（`workspace.switch_project`）也可以切換專案。在最後一個分頁上 `:q`、`:qa`（`workspace.quit_window`），或關閉視窗，都只會關掉那一個視窗；`cmd-q`（`workspace.quit_all`）則會結束所有視窗，並保存每個視窗的 session。哪些 panel 開著由各個視窗各自決定；init 檔開啟的 panel 會出現在每個視窗。開過的專案列在 `MED_STATE_DIR` 底下的 `projects`。所有視窗共用同一個直譯器，所以程式中的名稱在每個視窗裡都相同：要保存某個專案的資料，應以 `(project-root)` 區分，就像 `tree.mlisp` 和 `picker.mlisp` 那樣。命令、hook 與點擊都在它們來自的視窗中執行；layout 則從 `:root` 得知所屬視窗的專案。
 
-hook 有 `opened`（視窗已開啟，且有專案）、`files-changed`（有檔案被儲存、視窗回到前景，或執行了 `workspace.sync`）、`locations`（一份可供選擇的位置清單，例如某個名稱的參照、它的實作，或檔案中的符號）、`keys-pending`（見下文）、`terminal-exited`（見 Terminal 一節）、`theme-changed`（見「版面」一節），以及與正在編輯的檔案相關的 hook（見後文）。
+hook 有 `opened`（視窗已開啟，且有專案）、`files-changed`（有檔案被儲存、視窗回到前景，或執行了 `workspace.sync`）、`locations`（一份可供選擇的位置清單，例如某個名稱的參照、它的實作，或檔案中的符號）、`keys-pending`（見下文）、`terminal-exited`（見 Terminal 一節）、`theme-changed`（見「版面」一節）、`panel-tab-closed`（見「分頁中的面板」一節），以及與正在編輯的檔案相關的 hook（見後文）。
 
 ### 依結構找程式碼
 
@@ -258,7 +294,7 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 (scratch-name)                               ; 它顯示時為 "notes"，否則為 nil
 (rename-scratch "memo")                      ; 顯示中的分頁改名為 "memo"，位置與文字都不變
 (forget-undo)                                ; 清除顯示中分頁的復原紀錄，例如它改顯示別的內容時
-(panes)                                      ; ((:focused true :scratch "notes" :path nil :terminal nil)...)
+(panes)                                      ; ((:focused true :scratch "notes" :path nil :terminal nil :panel nil)...)
 (scratch-tabs)                               ; 每個這樣的分頁，不論是否顯示：((:name "notes" :modified false :text "one\ntwo\n")...)
 (with-pane 1 (fn () (scratch-name)))         ; 在第二個窗格中，按鍵焦點不動
 ```

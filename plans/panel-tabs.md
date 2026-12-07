@@ -132,7 +132,7 @@ tab 用的 `PanelView` 由 `Item` 擁有，不放進 `user_panels`。`user_panel
 - [x] **M1 `Item::Panel` 和開關 tab**：`At::Tab`、`PanelTab`、`Item::Panel`，補齊所有 match；`open-panel-tab`（含 `(名字, arg)` 判斷是否同一個 tab 和 `:split`）、`close-panel-tab`；layout 拿到 `:arg :tab`；session 跳過。測試 1、2、3、8、9。
 - [x] **M2 鍵盤與查詢**：（tab 成為作用中時拿到鍵盤，M1 的 `activate` 已經做到）panel 有 input 時把鍵盤交給 input（`activate` 不經過 `take_focus`，所以 `wants_input` 沒被設）；`panel-tab` 共用表，在那之前 panel tab 裡沒有 vim 鍵能離開（`<C-w>`、`:` 是 editor 的綁定）；`(panel-tab)`、`(panel-tabs)`、`(panes)` 的 `:panel`；`set-panel-tab-title`。測試 4、5。另外：M1 讓 `input-text`、`set-input` 對 tab panel 回錯誤（它們用名字找 view，tab panel 一個名字有好幾個 view），M2 要讓它們也能用 tab 的 id。
 - [x] **M3 生命週期**：`panel-tab-closed` hook；重載時的行為。測試 6、7。
-- [ ] **M4 文件與範例**：`docs/lisp.md` 和 `docs/lisp.zh-TW.md`；GUI 實際測試；`(panes)` 的範例要加上 `:panel`（`docs/lisp.md` 約第 429 行）。（`examples/keys.mlisp` 的 `panel-tab` 表在 M2 已經加了。）
+- [x] **M4 文件與範例**：`docs/lisp.md` 和 `docs/lisp.zh-TW.md`；GUI 實際測試；`(panes)` 的範例要加上 `:panel`（`docs/lisp.md` 約第 429 行）。（`examples/keys.mlisp` 的 `panel-tab` 表在 M2 已經加了。）GUI 實測時發現：開著輸入法（使用者用 Rime）時，panel 的 input 持有鍵盤期間打的字母會先交給輸入法，panel 的表看不到，所以 `<C-w>h` 的 `h` 被打進 input。修法：按鍵組合等下一個鍵時，panel 先把鍵盤從 input 拿回來，組合結束再還給 input（`PanelView::typing_in`）。單一字母的綁定在有 input 的 panel 裡仍然會被打進 input，這是輸入法的行為，側欄和 popup 也一樣，已寫進 `docs/lisp.md` 的「The keyboard」。
 - [ ] **M5（可選）一個用到比較的範例**：例如把兩個 git commit 的變更開成兩個 tab 並排比較，驗證 API 夠不夠用。
 
 ## 7. 待確認

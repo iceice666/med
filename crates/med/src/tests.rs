@@ -8806,6 +8806,40 @@ fn programs_drive_terminals(cx: &mut TestAppContext) {
     assert_eq!(running(cx), "(false true)");
 }
 
+/// The panels in tabs of docs/lisp.md, and their keys and hook.
+#[gpui::test]
+fn the_panel_tabs_of_the_docs_run(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    let docs = include_str!("../../../docs/lisp.md");
+    let example = |start: &str| {
+        let rest = docs
+            .split(start)
+            .nth(1)
+            .expect("the example is in the docs");
+        format!("{start}{}", rest.split("```").next().unwrap())
+    };
+    let tabs = example("(defpanel 'pr :at 'tab");
+    let keys = example("(defcommand \"user.pr-refresh\"");
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    eval_here(&ws, &format!("(do {tabs} {keys})"), cx);
+    assert_eq!(tab_titles(&ws, cx), ["#15"]);
+    assert_eq!(panes(&ws, cx).len(), 2);
+
+    cx.simulate_keystrokes("r");
+    cx.run_until_parked();
+    assert_eq!(message(&ws, cx), "Fetching #15");
+    ws.update_in(cx, |ws, window, cx| {
+        ws.run_command(
+            "workspace.quit",
+            &crate::commands::Args::default(),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(message(&ws, cx), "#15 closed");
+}
+
 /// The `:make` of docs/lisp.md, with a build that fails at once.
 #[gpui::test]
 fn the_make_of_the_docs_runs(cx: &mut TestAppContext) {

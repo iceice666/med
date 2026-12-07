@@ -27,7 +27,8 @@ its place.
 ```
 
 `defpanel` takes a name, the options `:at` (`'left`, `'right`, `'bottom`,
-`'popup`, `'full`, or `'status` and `'title` for [the bars](#the-bars)), `:width`, `:shown` (up from the start) and
+`'popup`, `'full`, `'status` and `'title` for [the bars](#the-bars), or
+`'tab` for [tabs](#panels-in-tabs)), `:width`, `:shown` (up from the start) and
 `:contexts` (below), and a layout. `show-panel`, `hide-panel` and `toggle-panel` put it up and
 away, and `panel-shown?` asks. A popup is as tall as what is in it, and a
 click beside it or escape puts it away. A panel at the bottom is as tall as
@@ -211,7 +212,72 @@ A panel with the keyboard looks its keys up in the table of its own name:
 `:contexts` names other tables, most specific first: a list, or a function
 that gives one, for a panel whose keys depend on what it is showing. The
 git screen's is `(fn () (list (str "git." git-section) "git"))`. A key that
-no table knows goes on to the panel's input.
+no table knows goes on to the panel's input. With an input method on (for
+Chinese or Japanese, say), macOS gives a letter typed while the input has
+the keyboard to the input first, and no table sees it: a key of a panel
+with an input is better a ctrl key or one that types nothing (`<Up>`). Keys
+that start with a ctrl key and wait for more, as `<C-w>h`, still reach the
+tables: the panel takes the keyboard from its input until they are done.
+While the input method is putting a word together (the text underlined),
+every key is its own, ctrl keys too.
+
+### Panels in tabs
+
+A panel defined `:at 'tab` opens in a tab of a pane, as a file does,
+and not beside the editor. It can have many tabs, each opened with a
+value of its own that its layout reads as `:arg`, so that the same panel
+can show two things side by side.
+
+```lisp
+(defpanel 'pr :at 'tab
+  (fn (panel)
+    (col :width 'full :height 'full :padding-x 12
+      (text (str "Pull request " (get panel :arg)) :bold true :height 32))))
+
+(open-panel-tab 'pr 12 :title "#12")                ; in a tab here
+(open-panel-tab 'pr 15 :title "#15" :split 'right)  ; in a new pane beside it
+```
+
+| Function | Does, or gives |
+| --- | --- |
+| `(open-panel-tab name [arg] [:title t] [:split 'right\|'down])` | goes to the tab of the panel opened with `arg`, or opens one, in the pane being edited or in a pane split off to the right or below: its number |
+| `(panel-tab)` | the tab being edited, if it is a panel's: `(:id :name :arg :title)`, else `nil` |
+| `(panel-tabs)` | every panel's tab, from the top left pane, shown or not |
+| `(set-panel-tab-title id title)` | calls the tab `title`, or after its panel for `nil`; `false` if there is no such tab |
+| `(close-panel-tab id)` | closes the tab; `false` if there is no such tab |
+
+Opened again with the same panel and an equal value (`'(2 "b")` is
+`(list 2 "b")`), a tab is the same tab, brought over to the pane being
+edited as a file's is. Without a title a tab is called after its panel;
+without a value a panel has one tab. A layout in a tab is told `:arg`
+and the tab's number as `:tab`, and `:file` is `nil`: a tab is no file,
+and `workspace.save` (`cmd-s` in the example keys) has nothing to write there. `show-panel` and `focus-panel` are
+not for a panel for tabs, and `open-panel-tab` is only for one;
+`input-text` and `set-input` take a tab's number in place of a name.
+`(panes)` gives the number of the tab a pane shows as `:panel`.
+
+A tab has the keyboard while it is shown in the pane being edited, and
+hands it on to its input if it has one. It looks its keys up in its own
+table, or its `:contexts`, and then in `panel-tab`, which every tab
+shares: the example keys bind `<C-w>` there, to move between panes. `:`
+does not open the command line in a tab, which has no text to type it
+over. A command finds out with `(panel-tab)` which tab its key was typed
+in:
+
+```lisp
+(defcommand "user.pr-refresh" "Fetch the pull request again"
+  (fn () (message (str "Fetching #" (get (panel-tab) :arg)))))
+(bind 'pr "r" "user.pr-refresh")
+(add-hook 'panel-tab-closed
+  (fn (id name arg) (when (= name "pr") (message (str "#" arg " closed")))))
+```
+
+The `panel-tab-closed` hook is called with a tab's number, its panel's
+name and its value when the tab is closed (`close-panel-tab`, `:q`,
+closing the other tabs), for a program to let go of what it kept for it;
+not when the window closes. Tabs of panels are not kept for next time.
+Running the init file again leaves them open: the panel defined anew
+draws them, and a tab whose panel is not says why.
 
 ### What a program can find out
 
@@ -278,8 +344,9 @@ The hooks are `opened` (a window is up, and there is a project),
 `workspace.sync` was run), `locations` (a list of places to choose
 from, such as the references to a name, its implementations or the
 symbols of the file), `keys-pending` (below),
-`terminal-exited` (see Terminals), `theme-changed` (see Layouts), and
-the ones about the file being edited (further below).
+`terminal-exited` (see Terminals), `theme-changed` (see Layouts),
+`panel-tab-closed` (see Panels in tabs), and the ones about the file
+being edited (further below).
 
 ### Code by its shape
 
@@ -426,7 +493,7 @@ own:
 (scratch-name)                               ; "notes" while it is up, else nil
 (rename-scratch "memo")                      ; the tab up is "memo" now, where it was, text and all
 (forget-undo)                                ; nothing in the tab up to undo, as for another text
-(panes)                                      ; ((:focused true :scratch "notes" :path nil :terminal nil)...)
+(panes)                                      ; ((:focused true :scratch "notes" :path nil :terminal nil :panel nil)...)
 (scratch-tabs)                               ; every such tab, shown or not: ((:name "notes" :modified false :text "one\ntwo\n")...)
 (with-pane 1 (fn () (scratch-name)))         ; in the second pane, the keys staying
 ```
