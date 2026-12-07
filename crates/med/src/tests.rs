@@ -5504,6 +5504,7 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "structural",
             "git",
             "git-prompt",
+            "git-commit",
             "statusline",
             "titlebar",
             "titlebar-branches",
@@ -5608,6 +5609,7 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "structural",
             "git",
             "git-prompt",
+            "git-commit",
             "statusline",
             "titlebar",
             "titlebar-branches",
@@ -5971,6 +5973,73 @@ fn stages_and_commits_from_the_git_screen(cx: &mut TestAppContext) {
     assert!(!shown("git", cx));
     cx.simulate_keystrokes("shift-g");
     assert_eq!(cursor(&ws, cx), (2, 1));
+}
+
+#[gpui::test]
+fn opens_commits_side_by_side_from_the_git_screen(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    fs::write(project.path("a.txt"), "one\ntwo\n").unwrap();
+    project.git(&["commit", "-q", "-am", "second"]);
+
+    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    // Whose hash the tab being edited has: 0 for the last commit.
+    let on = |n: usize, ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let form = format!("(= (get (panel-tab) :arg) (get (nth {n} git-commits) :hash))");
+        eval_here(ws, &form, cx) == "true"
+    };
+
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| lisp("(length git-commits)", cx) == "2"));
+    // enter in the commits opens the selected one in a tab, here, and
+    // leaves the git screen.
+    cx.simulate_keystrokes("4 enter");
+    cx.run_until_parked();
+    assert!(!shown("git", cx));
+    assert!(on(0, &ws, cx));
+    assert!(eval_here(&ws, "(get (panel-tab) :title)", cx).contains("second"));
+    assert!(wait_for(cx, |cx| {
+        lisp(
+            "(member? \"+two\" (get git-commit-texts (get (nth 0 git-commits) :hash)))",
+            cx,
+        ) == "true"
+    }));
+    // The tab has the keys: j scrolls it.
+    cx.simulate_keystrokes("j j k");
+    cx.run_until_parked();
+    assert_eq!(lisp("(nth 1 git-commit-tops)", cx), "1");
+
+    // v opens the other one in a pane to the right, to compare.
+    cx.simulate_keystrokes("cmd-shift-g");
+    cx.run_until_parked();
+    assert!(shown("git", cx));
+    cx.simulate_keystrokes("j v");
+    assert!(wait_for(cx, |cx| lisp("(length git-commit-texts)", cx) == "4"));
+    assert!(on(1, &ws, cx));
+    assert_eq!(eval_here(&ws, "(length (panes))", cx), "2");
+    assert_eq!(eval_here(&ws, "(length (panel-tabs))", cx), "2");
+    // Opened again, a commit is the tab it has.
+    cx.simulate_keystrokes("cmd-shift-g");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(on(1, &ws, cx));
+    assert_eq!(eval_here(&ws, "(length (panel-tabs))", cx), "2");
+
+    // q closes the tab, and what was kept for it goes.
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert_eq!(eval_here(&ws, "(length (panel-tabs))", cx), "1");
+    assert_eq!(lisp("(length git-commit-texts)", cx), "2");
+    assert_eq!(
+        lisp(
+            "(= (first git-commit-texts) (get (nth 0 git-commits) :hash))",
+            cx
+        ),
+        "true"
+    );
 }
 
 #[gpui::test]

@@ -8,7 +8,9 @@
 ; P pushes, f fetches, q closes. In the files: space stages and unstages,
 ; a does so for all of them, c commits, A amends, d discards, s stashes,
 ; enter opens the file. In the branches: space checks out, n makes a new
-; one, d deletes. In the stash: space applies, g pops, d drops.
+; one, d deletes. In the commits: enter or o opens the commit's changes in
+; a tab, v in a pane to the right, to put two commits side by side. In the
+; stash: space applies, g pops, d drops.
 ;
 ; Git is slow enough to be asked off the main thread, so everything that
 ; reads the repository gives a function to be called with the answer.
@@ -48,7 +50,7 @@
   '(status "p pull  P push  f fetch  R refresh"
     files "space stage  a all  c commit  A amend  d discard  s stash  enter open"
     branches "space checkout  n new  d delete"
-    commits "J/K scroll diff"
+    commits "enter open in a tab  v open to the right  J/K scroll diff"
     stash "space apply  g pop  d drop"))
 
 ; ---- what is selected
@@ -512,6 +514,96 @@
 (defcommand "git.no" "Do not go ahead with what was asked"
   (fn () (set! git-question nil)))
 
+; ---- a commit in a tab of its own
+
+; A tab's value is its commit's hash, so a commit opened twice is one tab.
+(def git-commit-texts nil) ; a hash to the lines of the commit's changes
+(def git-commit-tops nil)  ; a hash to the line at the top of its tab
+
+; A list of names and values, without one of them.
+(defn git-drop (pairs name)
+  (cond ((nil? pairs) nil)
+        ((= (first pairs) name) (rest (rest pairs)))
+        (true (cons (first pairs)
+                    (cons (nth 1 pairs) (git-drop (rest (rest pairs)) name))))))
+
+(defn git-read-commit (hash)
+  (git 'show hash
+    (fn (text problem)
+      (set! git-commit-texts
+            (git-put git-commit-texts hash
+                     (lines (replace (or text problem "") "\t" "    ")))))))
+
+(defpanel 'git-commit :at 'tab
+  (fn (panel)
+    (let ((hash (get panel :arg))
+          (shown (get git-commit-texts hash)))
+      (col :width 'full :height 'full
+           :bg 'background :color 'foreground :mono true :size 12
+        (rows (or shown '("Reading the commit…")) :grow true
+              :top (get git-commit-tops hash 0)
+          (fn (line)
+            (text line :height 18 :padding-x 8 :nowrap true
+                  :color (git-line-color line))))
+        (row :height 24 :shrink false :padding-x 8 :align 'center
+             :border-top 1 :border-color 'border :nowrap true :clip true
+          (text "j/k scroll  ctrl-d/u by more  gg/G top/end  R read again  q close"
+                :color 'muted-foreground))))))
+
+; Opens the selected commit in a tab, in the pane being edited or in one
+; split off from it, and reads it the first time.
+(defn git-open-commit (split)
+  (let ((commit (git-current)))
+    (when commit
+      (let ((hash (get commit :hash)))
+        (hide-panel 'git)
+        (open-panel-tab 'git-commit hash
+                        :title (str (get commit :short) " "
+                                    (get commit :subject))
+                        :split split)
+        (unless (get git-commit-texts hash) (git-read-commit hash))))))
+
+(git-command "git.open_commit" "Open the selected commit's changes in a tab"
+  (fn () (git-open-commit nil)))
+(git-command "git.open_commit_right"
+  "Open the selected commit's changes in a pane to the right"
+  (fn () (git-open-commit 'right)))
+
+; The commit of the tab the key was typed in.
+(defn git-tab-commit () (get (panel-tab) :arg))
+
+(defn git-commit-scroll (delta)
+  (let ((hash (git-tab-commit))
+        (count (length (get git-commit-texts hash))))
+    (set! git-commit-tops
+          (git-put git-commit-tops hash
+                   (max 0 (min (+ (get git-commit-tops hash 0) delta)
+                               (- count 1)))))))
+
+(defcommand "git.commit_down" "Scroll the commit down"
+  (fn () (git-commit-scroll 1)))
+(defcommand "git.commit_up" "Scroll the commit up"
+  (fn () (git-commit-scroll -1)))
+(defcommand "git.commit_page_down" "Scroll the commit down by more"
+  (fn () (git-commit-scroll 15)))
+(defcommand "git.commit_page_up" "Scroll the commit up by more"
+  (fn () (git-commit-scroll -15)))
+(defcommand "git.commit_top" "Scroll to the top of the commit"
+  (fn () (set! git-commit-tops (git-drop git-commit-tops (git-tab-commit)))))
+(defcommand "git.commit_end" "Scroll to the end of the commit"
+  (fn () (git-commit-scroll (length (get git-commit-texts (git-tab-commit))))))
+(defcommand "git.commit_reload" "Read the commit again"
+  (fn () (git-read-commit (git-tab-commit))))
+(defcommand "git.commit_close" "Close the commit's tab"
+  (fn () (close-panel-tab (get (panel-tab) :id))))
+
+; What was kept for a tab goes with it.
+(add-hook 'panel-tab-closed
+  (fn (id name hash)
+    (when (= name "git-commit")
+      (set! git-commit-texts (git-drop git-commit-texts hash))
+      (set! git-commit-tops (git-drop git-commit-tops hash)))))
+
 ; ---- its keys
 
 (defn git-keys (table command & keys)
@@ -549,6 +641,18 @@
 (git-keys 'git.branches "git.checkout" "<Space>" "<CR>")
 (git-keys 'git.branches "git.new_branch" "n")
 (git-keys 'git.branches "git.delete_branch" "d")
+
+(git-keys 'git.commits "git.open_commit" "<CR>" "o")
+(git-keys 'git.commits "git.open_commit_right" "v")
+
+(git-keys 'git-commit "git.commit_down" "j" "<Down>")
+(git-keys 'git-commit "git.commit_up" "k" "<Up>")
+(git-keys 'git-commit "git.commit_page_down" "<C-d>" "<PageDown>")
+(git-keys 'git-commit "git.commit_page_up" "<C-u>" "<PageUp>")
+(git-keys 'git-commit "git.commit_top" "gg")
+(git-keys 'git-commit "git.commit_end" "G")
+(git-keys 'git-commit "git.commit_reload" "R")
+(git-keys 'git-commit "git.commit_close" "q")
 
 (git-keys 'git.stash "git.stash_apply" "<Space>")
 (git-keys 'git.stash "git.stash_pop" "g")
