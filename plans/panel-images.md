@@ -134,8 +134,11 @@ GIF、動態 WebP 交給 GPUI 的 `img` 照常播放，med 不另外處理。系
 
 - `Workspace::open_path`（`workspace.rs:1125`）在 `read_file` 之前，先看副檔名（不分大小寫）有沒有登記。有的話就呼叫函式並傳入絕對路徑，不建立 editor。`:e`、picker、tree、oil、dired 最後都經過 `open_path`，所以都適用（M3 要逐一確認）。
 - 只看副檔名，不看內容是不是 UTF-8。所以 SVG 這種是文字的檔案也可以登記給看圖的插件。
-- 同一個副檔名登記第二次就取代前一次。重載 init 時清空，跟 `defpanel` 一樣。
+- 同一個副檔名登記第二次就取代前一次。函式給 `nil` 就取消登記。重載 init 時清空，跟 `defpanel` 一樣。
 - 函式出錯時，在狀態列顯示錯誤，不建立 editor。
+- 檔案已經在某個 editor tab 裡開著（例如先用 `open-as-text` 開過）時，切到那個 tab，不呼叫函式。
+- 函式是延後呼叫的（`script::call_later`，跟 hook 一樣用 `start`），因為 `open_path` 執行時 workspace 正被借用，函式裡的 `open-panel-tab` 不能馬上動它。`open-file` 在交給函式時回傳 `true`。
+- 每個副檔名記成一個 `Thing::Opener`，所以兩個插件登記同一個副檔名時，`plugin.check` 會列出衝突；`plugin-info` 的 `:did` 裡是 `(:kind opener :extension "png")`。
 
 另外新增 `(open-as-text path)` 函式和 `workspace.open_as_text` 指令，用 editor 打開檔案，跳過 `open-with`（Q4，已確認）：
 
@@ -179,8 +182,8 @@ GIF、動態 WebP 交給 GPUI 的 `img` 照常播放，med 不另外處理。系
 
 - [x] **M1 `image` 節點**：`Content::Image`、`:fit`、loading 和 fallback、經過共用的 hover 和 on-click（`panel::finish`，`Div` 和 `Img` 共用）；`inputs()` 和 `describe` 的錯誤訊息；量 D6 的 layout 呼叫次數，寫進 D6。這一步先用全域的 asset 快取。M2 的一部分提前做了：`PreviewImages::from_dir`、相對路徑從根目錄算，`PanelView::sync_sources` 在每次畫之前比對根目錄，換了就重建。測試 1、2、3、8 在 `panels_draw_images`，`from_dir` 的單元測試在 `preview_images.rs`。
 - [x] **M2 來源與快取**：（`from_dir` 和相對路徑在 M1 做了）`PanelView` 自己的 `RetainAllImageCache`，包住整個 panel；檔案改了要重新載入（D5，下一次 render 才拿掉）；panel 的 `markdown` 用同一個來源；`image-size` 和 `imagesize` 相依套件（`Cargo.lock` 只多一行，沒有新的 crate）。測試 4、5、6、7、10 在 `a_panels_images_are_its_own`；「只有改過的檔案會被拿掉」和 `size` 的單元測試在 `preview_images.rs`。
-- [ ] **M3（可選）`open-with` 和 `open-as-text`**：D9。測試 9。
-- [ ] **M4 文件與範例**：`docs/lisp.md`、`docs/lisp.zh-TW.md`；`examples/images.mlisp`：一個側欄 panel 用 `rows` 列出專案裡的圖片和縮圖，enter 或點一下開成 tab，v 開在右邊的 pane；tab 裡用 `+`、`-`、`0` 縮放（D7 的 `image-size` 加上 `:width`、`:height`）；有 M3 的話，再用 `open-with` 讓 `:e` 打開圖片。GUI 實測（§5 最後一段）。範例需要的 API 如果不夠，在這一步補上並記錄下來，跟 panel-tabs 的 M5 一樣。
+- [x] **M3（可選）`open-with` 和 `open-as-text`**：D9。`Workspace::open`（`open_path`、`open_at`、`open_as_text` 共用）回傳 `Opened::{Editor, ByProgram, Failed}`。`:e`、`open-file`（picker、tree、oil、dired 都用它）、跳到定義都經過它。測試 9 在 `programs_open_files_of_their_own`。
+- [ ] **M4 文件與範例**：`docs/lisp.md`、`docs/lisp.zh-TW.md`；`docs/plugins.md`、`docs/plugins.zh-TW.md` 的 `:did` 種類加上 `opener`；`examples/images.mlisp`：一個側欄 panel 用 `rows` 列出專案裡的圖片和縮圖，enter 或點一下開成 tab，v 開在右邊的 pane；tab 裡用 `+`、`-`、`0` 縮放（D7 的 `image-size` 加上 `:width`、`:height`）；有 M3 的話，再用 `open-with` 讓 `:e` 打開圖片。GUI 實測（§5 最後一段）。範例需要的 API 如果不夠，在這一步補上並記錄下來，跟 panel-tabs 的 M5 一樣。
 
 ## 7. 已確認（2026-12-07）
 
