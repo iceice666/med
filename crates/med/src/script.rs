@@ -2268,10 +2268,10 @@ fn define_functions(interp: &mut Interp) {
     });
 
     // (panes): the panes, from the top left, each as what it shows:
-    // (:focused :scratch :path :terminal), the focused one's :focused
-    // true, the others' false; :scratch the name of its tab if
+    // (:focused :scratch :path :terminal :panel), the focused one's
+    // :focused true, the others' false; :scratch the name of its tab if
     // `open-scratch` made it, :path its file, :terminal the number of its
-    // terminal, or nil.
+    // terminal, :panel the number of its panel's tab, or nil.
     interp.define_native("panes", 0, |call, _| {
         let cx = app(call)?;
         let infos = origin(cx).and_then(|origin| {
@@ -2292,6 +2292,10 @@ fn define_functions(interp: &mut Interp) {
                         "terminal",
                         info.terminal
                             .map_or(Value::Nil, |id| Value::from(id as i64)),
+                    ),
+                    (
+                        "panel",
+                        info.panel.map_or(Value::Nil, |id| Value::from(id as i64)),
                     ),
                 ])
             },

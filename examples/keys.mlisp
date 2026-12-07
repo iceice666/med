@@ -63,6 +63,20 @@
 (bind 'normal "<C-w>c" "workspace.close_pane")
 (bind 'normal "<C-w>o" "workspace.only_pane")
 (bind 'normal "<C-w>q" "workspace.quit")
+; The same from a panel's tab (`open-panel-tab`), which has no text to
+; type in: a key its own table does not know goes on to `panel-tab`.
+(bind 'panel-tab "<C-w>v" "workspace.split_right")
+(bind 'panel-tab "<C-w>s" "workspace.split_down")
+(bind 'panel-tab "<C-w>h" "workspace.pane_left")
+(bind 'panel-tab "<C-w>j" "workspace.pane_down")
+(bind 'panel-tab "<C-w>k" "workspace.pane_up")
+(bind 'panel-tab "<C-w>l" "workspace.pane_right")
+(bind 'panel-tab "<C-w>w" "workspace.next_pane")
+(bind 'panel-tab "<C-w><C-w>" "workspace.next_pane")
+(bind 'panel-tab "<C-w>W" "workspace.prev_pane")
+(bind 'panel-tab "<C-w>c" "workspace.close_pane")
+(bind 'panel-tab "<C-w>o" "workspace.only_pane")
+(bind 'panel-tab "<C-w>q" "workspace.quit")
 
 ; To text on screen, by typing some of it and then its label. In place of
 ; vim's `s`, which `cl` and `c` also are; after an operator `s` is

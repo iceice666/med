@@ -22,8 +22,13 @@
 //! ```lisp
 //! (defpanel 'pr :at 'tab (fn (panel) (text (str "PR " (get panel :arg)))))
 //! (def tab (open-panel-tab 'pr 12 :title "PR 12" :split 'right))
+//! (panel-tab)    (panel-tabs)    (set-panel-tab-title tab "PR 12, merged")
+//! (bind 'pr "m" "user.merge")    ; which looks at (panel-tab)
 //! (close-panel-tab tab)
 //! ```
+//!
+//! A tab has the keyboard while it is shown in the pane being edited. It
+//! looks its keys up in its own tables, then in `panel-tab`'s.
 //!
 //! A panel is at the `'left` or `'right` of the editor, at the `'bottom`
 //! of the window, as tall as what is in it, a `'popup` over the editor,
@@ -57,6 +62,10 @@ use gpui::*;
 use med_lisp::{Arity, Error, ErrorKind, Interp, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+
+/// The key table every panel in a tab looks its keys up in last, after its
+/// own: for keys that leave the tab (`<C-w>l`), wherever it is.
+pub(crate) const TAB_TABLE: &str = "panel-tab";
 
 /// Where a panel is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,11 +246,12 @@ impl UserPanels {
     /// Whether `context` is a key table of one of the panels: its name, or
     /// its name and a part after a dot (`git.files`).
     pub fn has_context(&self, context: &str) -> bool {
-        self.names().any(|name| {
-            context
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        })
+        context == TAB_TABLE
+            || self.names().any(|name| {
+                context
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
     }
 }
 
@@ -332,6 +342,33 @@ fn view_of(name: &SharedString, cx: &mut App) -> Result<Entity<PanelView>, Error
         .ok_or_else(|| failed(format!("there is no window with the panel {name}")))
 }
 
+/// The view whose inputs `value` means: a panel beside the editor, by its
+/// name, or a panel's tab, by its number.
+fn view_with_inputs(value: &Value, cx: &mut App) -> Result<Entity<PanelView>, Error> {
+    let Value::Int(id) = value else {
+        let name = beside(value, cx)?;
+        return view_of(&name, cx);
+    };
+    let id = *id;
+    let view = script::in_workspace(cx, |workspace, _, _| {
+        u64::try_from(id)
+            .ok()
+            .and_then(|id| workspace.panel_tab_view(id))
+    });
+    view.flatten()
+        .ok_or_else(|| failed(format!("there is no tab of a panel numbered {id}")))
+}
+
+/// A panel's tab, as a program is told of it.
+fn tab_record(tab: crate::workspace::PanelTabInfo) -> Value {
+    crate::host::record([
+        ("id", Value::from(tab.id as i64)),
+        ("name", Value::from(tab.name.as_ref())),
+        ("arg", tab.arg),
+        ("title", Value::from(tab.title.as_ref())),
+    ])
+}
+
 pub(crate) fn define_functions(interp: &mut Interp) {
     // (defpanel name options... function): options are :at ('left 'right
     // 'bottom 'popup 'full, 'status and 'title for the window's bars, and
@@ -399,6 +436,11 @@ pub(crate) fn define_functions(interp: &mut Interp) {
             )));
         }
 
+        if name == TAB_TABLE {
+            return Err(failed(format!(
+                "{name} is the table of keys of every panel in a tab, and no name for a panel"
+            )));
+        }
         let cx = script::app(call)?;
         // Its keys would go to the buffers' table of that name.
         if cx.global::<crate::VimGlobal>().0.keymap.has_table(&name) {
@@ -532,27 +574,61 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         Ok(Value::Bool(closed.unwrap_or(false)))
     });
 
-    // (input-text panel input): what is typed in an input of the panel.
+    // (panel-tab): the tab being edited, if it is a panel's, as
+    // (:id :name :arg :title); nil if it is not. A command bound in a
+    // panel's table finds out with it which tab the key was typed in.
+    interp.define_native("panel-tab", 0, |call, _| {
+        let cx = script::app(call)?;
+        let tab = script::in_workspace(cx, |workspace, _, cx| workspace.active_panel_tab(cx));
+        Ok(tab.flatten().map_or(Value::Nil, tab_record))
+    });
+
+    // (panel-tabs): every tab of a panel, in every pane from the top left,
+    // shown or not, as `panel-tab` gives one.
+    interp.define_native("panel-tabs", 0, |call, _| {
+        let cx = script::app(call)?;
+        let tabs = script::in_workspace(cx, |workspace, _, cx| workspace.panel_tabs(cx));
+        Ok(Value::list(
+            tabs.unwrap_or_default().into_iter().map(tab_record),
+        ))
+    });
+
+    // (set-panel-tab-title id title): call the panel's tab numbered `id`
+    // `title`, or after its panel for nil. False if there is no such tab.
+    interp.define_native("set-panel-tab-title", 2, |call, args| {
+        let id = args[0].as_int()?;
+        let title = match &args[1] {
+            Value::Nil => None,
+            title => Some(SharedString::from(title.display())),
+        };
+        let cx = script::app(call)?;
+        let set = script::in_workspace(cx, |workspace, window, cx| {
+            u64::try_from(id).is_ok_and(|id| workspace.set_panel_tab_title(id, title, window, cx))
+        });
+        Ok(Value::Bool(set.unwrap_or(false)))
+    });
+
+    // (input-text panel input): what is typed in an input of the panel,
+    // or of the panel's tab of that number.
     interp.define_native("input-text", 2, |call, args| {
         let cx = script::app(call)?;
-        let name = beside(&args[0], cx)?;
         let Some(input) = panel::word(&args[1]) else {
             return Err(panel::wrong("input-text", "the name of an input", &args[1]));
         };
-        let view = view_of(&name, cx)?;
+        let view = view_with_inputs(&args[0], cx)?;
         Ok(Value::from(view.read(cx).input_text(&input, cx)))
     });
 
-    // (set-input panel input text): put text in an input of the panel.
-    // This is not typing: the input's `:on-change` is not called.
+    // (set-input panel input text): put text in an input of the panel, or
+    // of the panel's tab of that number. This is not typing: the input's
+    // `:on-change` is not called.
     interp.define_native("set-input", 3, |call, args| {
         let text = args[2].display();
         let cx = script::app(call)?;
-        let name = beside(&args[0], cx)?;
         let Some(input) = panel::word(&args[1]) else {
             return Err(panel::wrong("set-input", "the name of an input", &args[1]));
         };
-        let view = view_of(&name, cx)?;
+        let view = view_with_inputs(&args[0], cx)?;
         view.update(cx, |view, cx| view.set_input(input.into(), text, cx));
         Ok(Value::Nil)
     });
@@ -702,6 +778,17 @@ impl PanelView {
         cx.notify();
     }
 
+    /// Give a tab the keyboard, which goes on to its input if it has one,
+    /// unless it has it already.
+    pub(crate) fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focus(window, cx) {
+            return;
+        }
+        self.focus_handle.focus(window, cx);
+        self.wants_input = true;
+        cx.notify();
+    }
+
     /// Where the keyboard was before the panel took it, to give it back.
     pub(crate) fn take_return(&mut self) -> Option<FocusHandle> {
         self.wants_input = false;
@@ -833,14 +920,18 @@ impl PanelView {
             .iter()
             .find(|panel| panel.name == self.name)
             .map(|panel| panel.contexts.clone());
-        match contexts {
+        let mut contexts = match contexts {
             None | Some(Contexts::Own) => own(),
             Some(Contexts::Named(names)) => names,
             // A function that fails leaves the panel with its own table.
             Some(Contexts::Function(function)) => script::call_to_draw(&function, &[], cx)
                 .and_then(|names| context_names(&names))
                 .unwrap_or_else(|_| own()),
+        };
+        if self.tab.is_some() {
+            contexts.push(TAB_TABLE.to_string());
         }
+        contexts
     }
 
     /// A key on its way to the panel or to one of its inputs: the panel's

@@ -2806,6 +2806,114 @@ fn panels_open_in_tabs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn panel_tabs_take_the_keys(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "abc\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_here(&ws, source, cx);
+    let keys = |keys: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
+    let file = |cx: &mut VisualTestContext| {
+        let path = project.path("a.txt");
+        ws.read_with(cx, |ws, cx| {
+            ws.find_editor(&path, cx).unwrap().read(cx).buf.text()
+        })
+    };
+
+    // A command bound in the panel's table is told which tab the key was
+    // typed in.
+    eval("(def pressed nil)", cx);
+    eval(
+        r#"(defpanel 'pr :at 'tab
+             (fn (panel) (col (text (str "PR " (get panel :arg))))))"#,
+        cx,
+    );
+    eval(
+        r#"(defcommand "user.which" "Note the tab"
+             (fn () (set! pressed (get (panel-tab) :arg))))"#,
+        cx,
+    );
+    eval(r#"(bind 'pr "x" "user.which")"#, cx);
+    let one = eval("(open-panel-tab 'pr 1)", cx);
+    let two = eval("(open-panel-tab 'pr 2 :split 'right)", cx);
+    keys("x", cx);
+    assert_eq!(eval("pressed", cx), "2");
+    // A key the panel's own table does not know goes on to panel-tab's:
+    // ctrl-w moves to the pane on the left, whose tab has the keys.
+    keys("ctrl-w h", cx);
+    keys("x", cx);
+    assert_eq!(eval("pressed", cx), "1");
+    // Keys no table knows do nothing to the file beside it.
+    keys("d d", cx);
+    assert_eq!(file(cx), "abc\n");
+
+    // What the panes show, and every tab of a panel, by number.
+    assert_eq!(
+        eval("(map (fn (pane) (get pane :panel)) (panes))", cx),
+        format!("({one} {two})")
+    );
+    assert_eq!(
+        eval("(panel-tab)", cx),
+        format!("(:id {one} :name \"pr\" :arg 1 :title \"pr\")")
+    );
+    assert_eq!(
+        eval(&format!("(set-panel-tab-title {two} \"Two\")"), cx),
+        "true"
+    );
+    assert_eq!(eval("(set-panel-tab-title 1 \"x\")", cx), "false");
+    assert_eq!(
+        eval("(map (fn (tab) (get tab :title)) (panel-tabs))", cx),
+        "(\"pr\" \"Two\")"
+    );
+    // nil calls it after its panel again.
+    eval(&format!("(set-panel-tab-title {two} nil)"), cx);
+    assert_eq!(
+        eval("(map (fn (tab) (get tab :title)) (panel-tabs))", cx),
+        "(\"pr\" \"pr\")"
+    );
+    // The file's tab is no panel's.
+    eval("(run \"workspace.prev_tab\")", cx);
+    assert_eq!(eval("(panel-tab)", cx), "nil");
+    keys("x", cx);
+    assert_eq!(file(cx), "bc\n");
+
+    // A tab with an input gives it the keys, and a program reads and fills
+    // it by the tab's number.
+    eval("(def typed nil)", cx);
+    eval(
+        r#"(defpanel 'ask :at 'tab
+             (fn (panel)
+               (col :width 'full
+                 (input 'answer :on-change (fn (text) (set! typed text))))))"#,
+        cx,
+    );
+    let ask = eval("(open-panel-tab 'ask)", cx);
+    cx.simulate_input("hello");
+    cx.run_until_parked();
+    assert_eq!(eval("typed", cx), "\"hello\"");
+    assert_eq!(file(cx), "bc\n");
+    assert_eq!(
+        eval(&format!("(input-text {ask} 'answer)"), cx),
+        "\"hello\""
+    );
+    eval(&format!("(set-input {ask} 'answer \"bye\")"), cx);
+    assert_eq!(eval(&format!("(input-text {ask} 'answer)"), cx), "\"bye\"");
+    // ctrl-w leaves it all the same, nothing of it typed in the input.
+    keys("ctrl-w l", cx);
+    assert_eq!(eval("(get (panel-tab) :arg)", cx), "2");
+    assert_eq!(eval("typed", cx), "\"hello\"");
+    assert_eq!(eval(&format!("(input-text {ask} 'answer)"), cx), "\"bye\"");
+    assert!(eval("(input-text 'ask 'answer)", cx).contains("open-panel-tab opens it"));
+    assert!(eval("(input-text 7 'answer)", cx).contains("no tab of a panel numbered 7"));
+    // Its name is no panel's.
+    assert!(
+        eval("(defpanel 'panel-tab :at 'tab (fn (panel) (col)))", cx)
+            .contains("no name for a panel")
+    );
+}
+
+#[gpui::test]
 fn panels_take_the_keyboard(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "abcdef\n")]);
     let (ws, cx) = open(&project, &["a.txt"], cx);

@@ -214,6 +214,16 @@ impl Item {
         }
     }
 
+    /// Give it the keys. A panel's go on to its input, if it has one,
+    /// unless it has them already: a click in another of its inputs keeps
+    /// them there.
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Item::Panel(view) => view.update(cx, |view, cx| view.focus_tab(window, cx)),
+            item => item.focus_handle(cx).focus(window, cx),
+        }
+    }
+
     /// Its tab is going.
     fn close(&self, cx: &mut App) {
         match self {
@@ -243,6 +253,29 @@ pub(crate) struct PaneInfo {
     pub path: Option<PathBuf>,
     /// The terminal it shows, by its number.
     pub terminal: Option<u64>,
+    /// The tab of a panel it shows, by its number.
+    pub panel: Option<u64>,
+}
+
+/// What a program is told of a panel's tab: see `(panel-tabs)`.
+pub(crate) struct PanelTabInfo {
+    pub id: u64,
+    pub name: SharedString,
+    pub arg: med_lisp::Value,
+    pub title: SharedString,
+}
+
+impl PanelTabInfo {
+    fn of(view: &Entity<PanelView>, cx: &App) -> Option<Self> {
+        let read = view.read(cx);
+        let tab = read.panel_tab()?;
+        Some(Self {
+            id: panel_tab_id(view),
+            name: read.name().clone(),
+            arg: tab.arg.clone(),
+            title: tab.title.clone(),
+        })
+    }
 }
 
 /// What a program is told of a terminal: see `(terminals)`.
@@ -639,7 +672,7 @@ impl Workspace {
 
     pub(crate) fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_item() {
-            Some(item) => item.focus_handle(cx).focus(window, cx),
+            Some(item) => item.focus(window, cx),
             None => self.focus_handle.focus(window, cx),
         }
         cx.notify();
@@ -860,7 +893,7 @@ impl Workspace {
         pane.active = index.min(pane.tabs.len() - 1);
         let item = pane.tabs[pane.active].clone();
         pane.show(&item);
-        item.focus_handle(cx).focus(window, cx);
+        item.focus(window, cx);
         window.set_window_title(&self.title(cx));
         self.editor_changed(window, cx);
         cx.notify();
@@ -1892,9 +1925,54 @@ impl Workspace {
                     scratch: editor.and_then(|e| e.scratch.as_ref().map(|s| s.name.clone())),
                     path: editor.and_then(|e| e.path.clone()),
                     terminal: item.and_then(Item::terminal).map(terminal_id),
+                    panel: item.and_then(Item::panel).map(panel_tab_id),
                 }
             })
             .collect()
+    }
+
+    /// The tab being edited, if it is a panel's: `(panel-tab)`.
+    pub(crate) fn active_panel_tab(&self, cx: &App) -> Option<PanelTabInfo> {
+        PanelTabInfo::of(self.active_item()?.panel()?, cx)
+    }
+
+    /// Every tab of a panel, in every pane from the top left.
+    pub(crate) fn panel_tabs(&self, cx: &App) -> Vec<PanelTabInfo> {
+        self.layout
+            .panes()
+            .iter()
+            .filter_map(|id| self.pane_index(*id))
+            .flat_map(|index| self.panes[index].tabs.iter())
+            .filter_map(|item| PanelTabInfo::of(item.panel()?, cx))
+            .collect()
+    }
+
+    /// The view of the panel's tab numbered `id`.
+    pub(crate) fn panel_tab_view(&self, id: u64) -> Option<Entity<PanelView>> {
+        let (pane, tab) =
+            self.find_item(|item| item.panel().is_some_and(|v| panel_tab_id(v) == id))?;
+        self.panes[pane].tabs[tab].panel().cloned()
+    }
+
+    /// Call the panel's tab numbered `id` `title`, or after its panel for
+    /// `None`. False if there is no such tab.
+    pub(crate) fn set_panel_tab_title(
+        &mut self,
+        id: u64,
+        title: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(view) = self.panel_tab_view(id) else {
+            return false;
+        };
+        view.update(cx, |view, _| {
+            let title = title.unwrap_or_else(|| view.name().clone());
+            view.set_title(title);
+        });
+        window.set_window_title(&self.title(cx));
+        cx.notify();
+        true
     }
 
     /// Every tab of text `open-scratch` made, in every pane from the top
