@@ -46,8 +46,8 @@ cargo test --workspace
 ```
 
 `med` takes a project directory, files to open, or nothing (the current
-directory). `scripts/bundle.sh [debug|release]` wraps the binary in a
-`med.app`.
+directory). `med --version` prints the version and exits.
+`scripts/bundle.sh [debug|release]` wraps the binary in a `med.app`.
 
 Environment variables: `MED_FONT`, `MED_FONT_SIZE` (default 14),
 `MED_NO_LSP`, `MED_NO_PROJECT_ENV`, `MED_NO_SESSION`, `MED_CONFIG_DIR`

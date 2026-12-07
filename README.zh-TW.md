@@ -29,7 +29,7 @@ cargo run -p med -- path/to/project
 cargo test --workspace
 ```
 
-`med` 接受一個專案目錄、要開啟的檔案，或什麼都不給（即目前目錄）。`scripts/bundle.sh [debug|release]` 會把執行檔包成 `med.app`。
+`med` 接受一個專案目錄、要開啟的檔案，或什麼都不給（即目前目錄）。`med --version` 會印出版本後結束。`scripts/bundle.sh [debug|release]` 會把執行檔包成 `med.app`。
 
 環境變數：`MED_FONT`、`MED_FONT_SIZE`（預設 14）、`MED_NO_LSP`、`MED_NO_PROJECT_ENV`、`MED_NO_SESSION`、`MED_CONFIG_DIR`（預設為 `$XDG_CONFIG_HOME/med`，否則為 `~/.config/med`）、`MED_STATE_DIR`（預設為 `$XDG_STATE_HOME/med`，否則為 `~/.local/state/med`）。
 

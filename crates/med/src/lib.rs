@@ -364,6 +364,11 @@ pub fn init(cx: &mut App) {
 
 /// Run the editor: parse the command line, open the window, block until quit.
 pub fn run() {
+    // Answered before GPUI starts, so it needs no window or display.
+    if std::env::args_os().skip(1).any(|arg| arg == "--version") {
+        println!("med {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let (root, files) = parse_args();
     gpui::application()
         .with_assets(gpui::assets::Assets)
