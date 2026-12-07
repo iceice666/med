@@ -2450,6 +2450,98 @@ fn scripts_define_commands(cx: &mut TestAppContext) {
     assert_eq!(ran, "1:1: there is no window to run workspace.save in");
 }
 
+/// A picture a pixel wide and high.
+const PNG: &str = "data:image/png;base64,\
+    iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/// A picture a pixel wide and high that goes black, white, black…
+const GIF: &str = "data:image/gif;base64,\
+    R0lGODlhAQABAIAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAA\
+    AALAAAAAABAAEAAAICTAEAOw==";
+
+#[gpui::test]
+fn panels_draw_images(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    let png = data_url::DataUrl::process(PNG)
+        .unwrap()
+        .decode_to_vec()
+        .unwrap()
+        .0;
+    fs::write(project.path("shot.png"), png).unwrap();
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| {
+        let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(&format!("eval {source}"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| ws.message.clone().unwrap_or_default())
+    };
+    // Draw again, and wait for what is loaded.
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+
+    // What it takes, and what it does not.
+    assert!(
+        eval(r#"(image "a.png" :fit 'bogus)"#, cx)
+            .contains("fit: expected 'contain, 'cover, 'fill, 'scale-down, 'none, got bogus")
+    );
+    assert!(eval(r#"(image "")"#, cx).contains("image: expected a path or a URL"));
+    assert!(eval(r#"(image "a.png" :bogus 1)"#, cx).contains("bogus is not a style"));
+    assert!(eval(r#"(image "a.png" "b")"#, cx).contains("image: expected a style, got \"b\""));
+
+    // A file, by a path from the project's folder: as large as it is.
+    eval(r#"(def pic "shot.png")"#, cx);
+    eval("(def clicks 0)", cx);
+    eval(
+        r#"(defpanel 'pics :at 'right :width 200 :shown true
+             (fn (panel)
+               (col :width 'full :height 'full :align 'start
+                 (image pic :fit 'cover))))"#,
+        cx,
+    );
+    redraw(cx);
+    let drawn = cx
+        .debug_bounds("image shot.png")
+        .expect("the image is drawn");
+    assert_eq!(drawn.size, gpui::size(px(1.), px(1.)));
+    assert_eq!(cx.debug_bounds("image-failed"), None);
+
+    // One that is not there says so.
+    eval(r#"(set! pic "gone.png")"#, cx);
+    redraw(cx);
+    assert!(cx.debug_bounds("image-failed").is_some());
+
+    // A picture that moves is drawn too, from a `data:` URL; with a size,
+    // it is that size. A click on it is the layout's.
+    eval(&format!("(set! pic {GIF:?})"), cx);
+    eval(
+        r#"(set-layout 'pics
+             (fn (panel)
+               (col :width 'full :height 'full :align 'start
+                 (image pic :width 40 :height 30
+                        :on-click (fn () (set! clicks (+ clicks 1)))))))"#,
+        cx,
+    );
+    redraw(cx);
+    let drawn = cx
+        .debug_bounds("image a data: URL")
+        .expect("the gif is drawn");
+    assert_eq!(drawn.size, gpui::size(px(40.), px(30.)));
+    assert_eq!(cx.debug_bounds("image-failed"), None);
+    cx.simulate_click(
+        point(px(width - 200. + 20.), px(TITLE + 15.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(eval("clicks", cx), "1");
+}
+
 #[gpui::test]
 fn the_user_defines_panels(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);

@@ -2,7 +2,7 @@
 //!
 //! A layout is a function. Each time the panel is drawn it is called with
 //! what the editor knows about the panel, and gives back a tree of rows,
-//! columns, text, lists of rows and inputs, made with the functions
+//! columns, text, lists of rows, inputs and images, made with the functions
 //! defined here:
 //!
 //! ```lisp
@@ -76,6 +76,48 @@ enum Content {
     /// Where a bar draws the command line's cursor: nothing to see, but
     /// the input method puts its window there.
     Caret,
+    /// A picture: from a file, a `data:` URL or the web.
+    Image {
+        /// As the layout gave it. A relative path is from the project's
+        /// folder.
+        src: SharedUri,
+        fit: Fit,
+    },
+}
+
+/// How a picture fills its box, when the two are not the same shape.
+#[derive(Clone, Copy)]
+enum Fit {
+    /// All of it, as large as fits.
+    Contain,
+    /// All of the box, cutting off what does not fit.
+    Cover,
+    /// Stretched to the box.
+    Fill,
+    /// As `Contain`, but never larger than it is.
+    ScaleDown,
+    /// As large as it is.
+    None,
+}
+
+impl Fit {
+    const CHOICES: [(&str, Fit); 5] = [
+        ("contain", Fit::Contain),
+        ("cover", Fit::Cover),
+        ("fill", Fit::Fill),
+        ("scale-down", Fit::ScaleDown),
+        ("none", Fit::None),
+    ];
+
+    fn object_fit(self) -> ObjectFit {
+        match self {
+            Fit::Contain => ObjectFit::Contain,
+            Fit::Cover => ObjectFit::Cover,
+            Fit::Fill => ObjectFit::Fill,
+            Fit::ScaleDown => ObjectFit::ScaleDown,
+            Fit::None => ObjectFit::None,
+        }
+    }
 }
 
 /// An input as a layout described it. The text in it is the panel's.
@@ -486,8 +528,11 @@ impl Node {
                 children.iter().for_each(|child| child.inputs(into));
             }
             Content::Input(spec) => into.push(spec),
-            Content::Text(_) | Content::Rows { .. } | Content::Markdown { .. } | Content::Caret => {
-            }
+            Content::Text(_)
+            | Content::Rows { .. }
+            | Content::Markdown { .. }
+            | Content::Caret
+            | Content::Image { .. } => {}
         }
     }
 }
@@ -606,6 +651,38 @@ pub(crate) fn define_functions(interp: &mut Interp) {
                 format!("caret: expected a style, got {extra}"),
             )),
         }
+    });
+
+    // (image src styles...): a picture. `src` is a path (from the
+    // project's folder unless it starts at `/`), a `file:` or `data:` URL,
+    // or one on the web. Besides styles it takes `:fit`: how the picture
+    // fills a box of another shape. Without a width or a height it is as
+    // large as the picture.
+    interp.define_native("image", Arity::at_least(1), |_, args| {
+        let src = args[0].display();
+        if src.trim().is_empty() {
+            return Err(wrong("image", "a path or a URL", &args[0]));
+        }
+        let mut fit = Fit::Contain;
+        let mut node = Node::new(Content::Text(SharedString::default()));
+        let rest = node.take_styles(&args[1..], |key, value| {
+            match key {
+                "fit" => fit = choice(key, value, &Fit::CHOICES)?,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        if let [extra, ..] = rest {
+            return Err(Error::new(
+                ErrorKind::Raised,
+                format!("image: expected a style, got {extra}"),
+            ));
+        }
+        node.content = Content::Image {
+            src: SharedUri::from(src),
+            fit,
+        };
+        Ok(Value::foreign(node))
     });
 
     // (input name styles...): a line to type in, named so that the panel
@@ -850,7 +927,10 @@ fn describe(function: &Value, args: &[Value], cx: &mut App) -> Result<Rc<Node>, 
     node_of(&value).ok_or_else(|| {
         Error::new(
             ErrorKind::Type,
-            format!("a layout gives back a row, col, text, rows, input or caret, not {value}"),
+            format!(
+                "a layout gives back a row, col, text, rows, input, markdown, image or caret, \
+                 not {value}"
+            ),
         )
     })
 }
@@ -890,6 +970,13 @@ fn build(
 ) -> AnyElement {
     let mut el = match &node.content {
         Content::Rows { .. } => return build_rows(node, view, draw, cx),
+        Content::Image { src, fit } => {
+            let el = image(src, *fit, view, cx);
+            // Always an id: an image without one does not play, as GPUI
+            // keeps the frame it is at by it.
+            let id = row.unwrap_or_else(|| next(&draw.ids));
+            return finish(el, node, Some(id), cx);
+        }
         Content::Input(spec) => {
             let el = node.style.apply(div(), cx);
             return match view.input(&spec.name) {
@@ -929,10 +1016,6 @@ fn build(
             }
         }
     };
-    el = node.style.apply(el, cx);
-    if let Some(hover) = &node.hover {
-        el = el.hover(|style| hover.apply(style, cx));
-    }
     if let Content::Row(children) | Content::Col(children) = &node.content {
         el = el.children(
             children
@@ -944,9 +1027,25 @@ fn build(
     // Only a node that is clicked needs an id, and a row: without one, the
     // ids inside two rows would be the same.
     let id = match (row, &node.on_click) {
-        (Some(index), _) => index,
-        (None, Some(_)) => next(&draw.ids),
-        (None, None) => return el.into_any_element(),
+        (Some(index), _) => Some(index),
+        (None, Some(_)) => Some(next(&draw.ids)),
+        (None, None) => None,
+    };
+    finish(el, node, id, cx)
+}
+
+/// What every node has: its styles, the style under the pointer, and what
+/// a click does, which needs `id`.
+fn finish<E>(el: E, node: &Node, id: Option<usize>, cx: &Context<PanelView>) -> AnyElement
+where
+    E: Element + Styled + InteractiveElement,
+{
+    let mut el = node.style.apply(el, cx);
+    if let Some(hover) = &node.hover {
+        el = el.hover(|style| hover.apply(style, cx));
+    }
+    let Some(id) = id else {
+        return el.into_any_element();
     };
     let mut el = el.id(id);
     if let Some(action) = node.on_click.clone() {
@@ -955,6 +1054,33 @@ fn build(
         }));
     }
     el.into_any_element()
+}
+
+/// The picture `src` points to. Until it is loaded the box is empty; if
+/// it cannot be, it says so.
+fn image(src: &SharedUri, fit: Fit, view: &PanelView, cx: &Context<PanelView>) -> Img {
+    let danger = cx.theme().danger;
+    // A `data:` URL is the picture itself: too long to show.
+    let name: SharedString = match src.starts_with("data:") {
+        true => "a data: URL".into(),
+        false => src.to_string().into(),
+    };
+    img(view.image_source(src))
+        // Only kept in tests: elsewhere this is not even called.
+        .debug_selector(|| format!("image {name}"))
+        .object_fit(fit.object_fit())
+        .with_loading(|| {
+            div()
+                .debug_selector(|| "image-loading".into())
+                .into_any_element()
+        })
+        .with_fallback(move || {
+            div()
+                .debug_selector(|| "image-failed".into())
+                .text_color(danger)
+                .child(format!("cannot load {name}"))
+                .into_any_element()
+        })
 }
 
 fn build_rows(node: &Node, view: &PanelView, draw: &Draw, cx: &Context<PanelView>) -> AnyElement {

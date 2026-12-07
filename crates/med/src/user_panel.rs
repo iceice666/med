@@ -56,6 +56,7 @@ use crate::commands::Args;
 use crate::keymap::{KeySequence, Press, panel_key};
 use crate::pane::Axis;
 use crate::panel::{self, Click, InputSpec, Layouts, Node, Vars};
+use crate::preview_images::PreviewImages;
 use crate::script;
 use crate::workspace::Workspace;
 use gpui::component::input::{InputEvent, InputState};
@@ -65,6 +66,7 @@ use med_lisp::{Arity, Error, ErrorKind, Interp, Value};
 use med_vim::Key;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// The key table every panel in a tab looks its keys up in last, after its
 /// own: for keys that leave the tab (`<C-w>l`), wherever it is.
@@ -706,6 +708,9 @@ pub struct PanelView {
     /// The input that had the keyboard when keys that wait for more were
     /// typed, to have it back once they are done.
     typing_in: Option<FocusHandle>,
+    /// Where its images come from: relative paths are from the project's
+    /// folder. Made when first drawn, and again if the folder changes.
+    sources: Option<Arc<PreviewImages>>,
 }
 
 /// What one tab of a panel for tabs has that another of the same panel
@@ -735,6 +740,7 @@ impl PanelView {
             return_to: None,
             tab: None,
             typing_in: None,
+            sources: None,
         }
     }
 
@@ -1063,6 +1069,30 @@ impl PanelView {
         self.workspace.clone()
     }
 
+    /// What GPUI draws for an image's `src`.
+    pub(crate) fn image_source(&self, src: &SharedUri) -> ImageSource {
+        match &self.sources {
+            Some(sources) => sources.source(src),
+            None => src.clone().into(),
+        }
+    }
+
+    /// Have the images' relative paths be from the project's folder, as
+    /// it is now.
+    fn sync_sources(&mut self, cx: &App) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let root = workspace.read(cx).root();
+        if self
+            .sources
+            .as_ref()
+            .is_none_or(|sources| sources.dir() != root)
+        {
+            self.sources = Some(PreviewImages::from_dir(root.to_path_buf()));
+        }
+    }
+
     /// A node was clicked.
     pub(crate) fn click(&mut self, action: &Click, window: &mut Window, cx: &mut Context<Self>) {
         match action.clone() {
@@ -1121,6 +1151,7 @@ impl Render for PanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vars = self.vars(window, cx);
         let name = self.name.clone();
+        self.sync_sources(cx);
         let body = match panel::layout(&name, vars, cx) {
             Ok(node) => {
                 self.sync_inputs(&node, window, cx);

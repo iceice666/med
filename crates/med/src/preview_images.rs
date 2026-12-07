@@ -31,11 +31,21 @@ enum Place {
 impl PreviewImages {
     /// The images of the Markdown file at `file`.
     pub fn of(file: &Path) -> Arc<Self> {
-        let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        Self::from_dir(file.parent().map(Path::to_path_buf).unwrap_or_default())
+    }
+
+    /// Images whose relative paths are from `dir`: a panel's, from the
+    /// project's folder.
+    pub fn from_dir(dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             dir,
             embedded: Mutex::default(),
         })
+    }
+
+    /// The folder relative paths are from.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// The image `url` gives.
@@ -150,6 +160,18 @@ mod tests {
         );
         // A drive letter is no scheme.
         assert!(matches!(place(dir, "C:/x.png"), Place::File(_)));
+    }
+
+    #[test]
+    fn a_panels_paths_are_from_its_folder() {
+        let images = PreviewImages::from_dir(PathBuf::from("/project"));
+        assert_eq!(images.dir(), Path::new("/project"));
+        let ImageSource::Resource(gpui::Resource::Path(path)) =
+            images.source(&SharedUri::from("shots/a.png"))
+        else {
+            panic!("not a file");
+        };
+        assert_eq!(&*path, Path::new("/project/shots/a.png"));
     }
 
     #[test]
