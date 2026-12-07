@@ -733,6 +733,14 @@ impl Vim {
         }
     }
 
+    /// Open the command line of `kind` (`:`, `/`, `?`), empty, as its key
+    /// does in normal mode: for a host that opens it with no key typed.
+    pub fn open_prompt(&mut self, kind: char) {
+        self.exit_visual();
+        self.reset_pending();
+        self.open_cmdline(kind, String::new());
+    }
+
     /// Where the cursor is on the open command line: a byte offset into
     /// its text.
     pub fn cmdline_cursor(&self) -> Option<usize> {

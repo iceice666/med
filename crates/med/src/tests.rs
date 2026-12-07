@@ -2914,6 +2914,132 @@ fn panel_tabs_take_the_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn panels_open_the_command_line(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "abc\n"), ("b.txt", "xyz\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_here(&ws, source, cx);
+    let keys = |keys: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
+    // The `:` line as a status bar of one's own is told it.
+    let line = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let vars = ws.bar_vars(cx);
+            let get = |name| {
+                vars.iter()
+                    .find(|(var, _)| *var == name)
+                    .map_or("nil".to_string(), |(_, value)| value.to_string())
+            };
+            (get("cmdline"), get("mode"))
+        })
+    };
+    let path = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            ws.active_editor()
+                .and_then(|editor| editor.read(cx).path.clone())
+        })
+    };
+
+    eval("(def pressed 0)", cx);
+    eval(
+        r#"(defpanel 'pr :at 'tab
+             (fn (panel) (col (text (str "PR " (get panel :arg))))))"#,
+        cx,
+    );
+    eval(
+        r#"(defcommand "user.press" "Count the keys"
+             (fn () (set! pressed (+ pressed 1))))"#,
+        cx,
+    );
+    eval(r#"(bind 'pr "x" "user.press")"#, cx);
+    let one = eval("(open-panel-tab 'pr 1)", cx);
+
+    // `:` in a panel's tab opens the workspace's line, which the status
+    // bar shows, and which has the keyboard until it is done.
+    keys(":", cx);
+    assert_eq!(line(cx), (r#"":""#.into(), "command".into()));
+    cx.simulate_input("ab");
+    keys("left", cx);
+    assert_eq!(line(cx).0, r#"":ab""#);
+    assert_eq!(eval("pressed", cx), "0");
+    // Escape puts it away, and the tab has the keys again.
+    keys("escape", cx);
+    assert_eq!(line(cx).0, "nil");
+    keys("x", cx);
+    assert_eq!(eval("pressed", cx), "1");
+    // So does backspace on an empty line.
+    keys(": backspace x", cx);
+    assert_eq!(line(cx).0, "nil");
+    assert_eq!(eval("pressed", cx), "2");
+    // A command acts on the pane being edited: `:e` opens a file there,
+    // which then has the keys, beside the tab. `Tab` completes its name
+    // from the project.
+    keys(":", cx);
+    cx.simulate_input("e b.");
+    keys("tab", cx);
+    assert_eq!(line(cx).0, r#"":e b.txt""#);
+    keys("enter", cx);
+    assert_eq!(line(cx).0, "nil");
+    assert_eq!(path(cx), Some(project.path("b.txt")));
+    keys("x", cx);
+    assert_eq!(text(&ws, cx), "yz\n");
+    assert_eq!(eval("pressed", cx), "2");
+    assert_eq!(
+        eval("(map (fn (tab) (get tab :id)) (panel-tabs))", cx),
+        format!("({one})")
+    );
+    // `:q` in the panel's tab closes it, and only it.
+    eval("(run \"workspace.prev_tab\")", cx);
+    assert_eq!(eval("(get (panel-tab) :id)", cx), one);
+    keys(": q enter", cx);
+    assert_eq!(eval("(panel-tabs)", cx), "nil");
+    let open = |name: &str, cx: &mut VisualTestContext| {
+        let path = project.path(name);
+        ws.read_with(cx, |ws, cx| ws.find_editor(&path, cx).is_some())
+    };
+    assert!(open("a.txt", cx) && open("b.txt", cx));
+    assert!(path(cx).is_some());
+
+    // An input of the panel keeps the `:` it types.
+    eval("(def typed nil)", cx);
+    eval(
+        r#"(defpanel 'ask :at 'tab
+             (fn (panel)
+               (col :width 'full
+                 (input 'answer :on-change (fn (text) (set! typed text))))))"#,
+        cx,
+    );
+    eval("(open-panel-tab 'ask)", cx);
+    keys("a : b", cx);
+    assert_eq!(eval("typed", cx), "\"a:b\"");
+    assert_eq!(line(cx).0, "nil");
+    // The table every panel shares is no name for one.
+    assert!(
+        eval("(defpanel 'panel :at 'tab (fn (panel) (col)))", cx).contains("no name for a panel")
+    );
+
+    // A screen in place of the editor has the line too, and has the keys
+    // back after it. What is typed there acts on the tab being edited.
+    eval(
+        r#"(defpanel 'screen :at 'full
+             (fn (panel) (col (text "screen"))))"#,
+        cx,
+    );
+    eval(r#"(bind 'screen "x" "user.press")"#, cx);
+    eval("(run \"workspace.prev_tab\")", cx);
+    eval("(focus-panel 'screen)", cx);
+    keys(":", cx);
+    cx.simulate_input("eval (set! pressed 10)");
+    keys("enter", cx);
+    assert_eq!(line(cx).0, "nil");
+    assert_eq!(eval("pressed", cx), "10");
+    keys("x", cx);
+    assert_eq!(eval("pressed", cx), "11");
+    assert_eq!(eval("(panel-focused? 'screen)", cx), "true");
+}
+
+#[gpui::test]
 fn panels_take_the_keyboard(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "abcdef\n")]);
     let (ws, cx) = open(&project, &["a.txt"], cx);
@@ -3285,9 +3411,10 @@ fn programs_follow_the_keys_being_typed(cx: &mut TestAppContext) {
     assert!(shown("screen", cx));
     cx.simulate_keystrokes("g");
     cx.run_until_parked();
+    // Last, the table every panel shares (`:` is bound there).
     assert_eq!(
         lisp("(car seen)", cx),
-        r#"(:tables ("screen.deep" "screen") :keys "g" :typed "g" :awaiting nil)"#
+        r#"(:tables ("screen.deep" "screen" "panel") :keys "g" :typed "g" :awaiting nil)"#
     );
     assert_eq!(
         lisp(
@@ -3295,7 +3422,7 @@ fn programs_follow_the_keys_being_typed(cx: &mut TestAppContext) {
                     (get (car seen) :tables))"#,
             cx
         ),
-        r#"(("gd") ("gg"))"#
+        r#"(("gd") ("gg") nil)"#
     );
     cx.simulate_keystrokes("g");
     cx.run_until_parked();
