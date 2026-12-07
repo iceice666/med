@@ -84,7 +84,7 @@ tab 用的 `PanelView` 由 `Item` 擁有，不放進 `user_panels`。`user_panel
 ### D5. 鍵盤
 
 - panel tab 成為作用中的 tab 時就拿到鍵盤，跟終端機一樣，不需要 `focus-panel`。如果 panel 有 input，鍵盤交給 input，跟 `take_focus` 的 `wants_input` 規則相同。
-- 查表順序：先查 panel 自己的表（或 `:contexts`），最後查共用的 `panel-tab` 表。`examples/keys.mlisp` 在 `panel-tab` 表裡綁 `<C-w>h/j/k/l…` 和 `:`，讓使用者不用離開 tab 就能換 pane、打指令。（見 §7 Q3）
+- 查表順序：先查 panel 自己的表（或 `:contexts`），最後查共用的 `panel-tab` 表。`examples/keys.mlisp` 在 `panel-tab` 表裡綁 `<C-w>h/j/k/l…`，讓使用者不用離開 tab 就能換 pane。`:` 沒有放進去：命令列是 editor 裡 vim 的 `cmdline.ex`，沒有 editor 的 tab 開不了，現有的全螢幕 panel 拿到鍵盤時也一樣。要支援得另外做一個 workspace 層級的命令列，不在這次範圍。
 - 要特別測試：panel 有 input 時，ctrl-a/c/e/f/h/v/x/y/z 會被 input 吃掉（見記憶 panel-input-steals-ctrl-keys）；另外 Root 會吃掉測試抓不到的按鍵，所以要在 GUI 裡實際按過。
 
 ### D6. 關閉與 hook
@@ -109,7 +109,7 @@ tab 用的 `PanelView` 由 `Item` 擁有，不放進 `user_panels`。`user_panel
 | `crates/med/src/script.rs` | `open-panel-tab`、`panel-tab`、`panel-tabs`、`set-panel-tab-title`、`close-panel-tab`；`(panes)` 加 `:panel`；`panel-tab-closed` hook |
 | `crates/med/src/tests.rs` | 見 §5 |
 | `docs/lisp.md`、`docs/lisp.zh-TW.md` | Panels 底下新增「Panels in tabs」一節；hook 列表；`(panes)` 的欄位 |
-| `examples/keys.mlisp` | `panel-tab` 表的 `<C-w>` 和 `:` |
+| `examples/keys.mlisp` | `panel-tab` 表的 `<C-w>` |
 
 ## 5. 測試
 
@@ -130,13 +130,13 @@ tab 用的 `PanelView` 由 `Item` 擁有，不放進 `user_panels`。`user_panel
 ## 6. Milestones
 
 - [x] **M1 `Item::Panel` 和開關 tab**：`At::Tab`、`PanelTab`、`Item::Panel`，補齊所有 match；`open-panel-tab`（含 `(名字, arg)` 判斷是否同一個 tab 和 `:split`）、`close-panel-tab`；layout 拿到 `:arg :tab`；session 跳過。測試 1、2、3、8、9。
-- [ ] **M2 鍵盤與查詢**：（tab 成為作用中時拿到鍵盤，M1 的 `activate` 已經做到）panel 有 input 時把鍵盤交給 input（`activate` 不經過 `take_focus`，所以 `wants_input` 沒被設）；`panel-tab` 共用表，在那之前 panel tab 裡沒有 vim 鍵能離開（`<C-w>`、`:` 是 editor 的綁定）；`(panel-tab)`、`(panel-tabs)`、`(panes)` 的 `:panel`；`set-panel-tab-title`。測試 4、5。另外：M1 讓 `input-text`、`set-input` 對 tab panel 回錯誤（它們用名字找 view，tab panel 一個名字有好幾個 view），M2 要讓它們也能用 tab 的 id。
+- [x] **M2 鍵盤與查詢**：（tab 成為作用中時拿到鍵盤，M1 的 `activate` 已經做到）panel 有 input 時把鍵盤交給 input（`activate` 不經過 `take_focus`，所以 `wants_input` 沒被設）；`panel-tab` 共用表，在那之前 panel tab 裡沒有 vim 鍵能離開（`<C-w>`、`:` 是 editor 的綁定）；`(panel-tab)`、`(panel-tabs)`、`(panes)` 的 `:panel`；`set-panel-tab-title`。測試 4、5。另外：M1 讓 `input-text`、`set-input` 對 tab panel 回錯誤（它們用名字找 view，tab panel 一個名字有好幾個 view），M2 要讓它們也能用 tab 的 id。
 - [ ] **M3 生命週期**：`panel-tab-closed` hook；重載時的行為。測試 6、7。
-- [ ] **M4 文件與範例**：`docs/lisp.md` 和 `docs/lisp.zh-TW.md`；`examples/keys.mlisp`；GUI 實際測試。
+- [ ] **M4 文件與範例**：`docs/lisp.md` 和 `docs/lisp.zh-TW.md`；GUI 實際測試；`(panes)` 的範例要加上 `:panel`（`docs/lisp.md` 約第 429 行）。（`examples/keys.mlisp` 的 `panel-tab` 表在 M2 已經加了。）
 - [ ] **M5（可選）一個用到比較的範例**：例如把兩個 git commit 的變更開成兩個 tab 並排比較，驗證 API 夠不夠用。
 
 ## 7. 待確認
 
 - **Q1** 要用專門的 `:at 'tab`（D2，建議），還是讓任何 panel 都能開成 tab？後者比較彈性，但 layout 得自己處理「沒有 arg」的情況。
 - **Q2** session 第一版不存 panel tab（D7）可以嗎？如果需要，比較可行的做法是 `defpanel :restore true`，讓 arg 必須是可以序列化的值，並且在插件載入之後才還原。
-- **Q3** 共用的 `panel-tab` 表（D5）要放在 `examples/keys.mlisp`，還是讓 med 內建幾個鍵？med 現在沒有內建鍵，所以建議照現狀放在 examples。
+- **Q3** 共用的 `panel-tab` 表（D5）要放在 `examples/keys.mlisp`，還是讓 med 內建幾個鍵？已決定：放在 examples（M2）。
