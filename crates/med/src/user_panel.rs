@@ -685,6 +685,9 @@ pub struct PanelView {
     /// What a panel in a tab is of its own, `None` for one beside the
     /// editor.
     tab: Option<PanelTab>,
+    /// The input that had the keyboard when keys that wait for more were
+    /// typed, to have it back once they are done.
+    typing_in: Option<FocusHandle>,
 }
 
 /// What one tab of a panel for tabs has that another of the same panel
@@ -713,6 +716,7 @@ impl PanelView {
             wants_input: false,
             return_to: None,
             tab: None,
+            typing_in: None,
         }
     }
 
@@ -944,6 +948,19 @@ impl PanelView {
         let contexts: Vec<&str> = contexts.iter().map(String::as_str).collect();
         let was_pending = !self.keys.is_empty();
         let press = self.keys.press(key, &contexts, cx);
+        // Keys that wait for more (`<C-w>`) take the keyboard from the
+        // input until they are done: with an input method on, macOS hands
+        // a letter to the input that has the keyboard before any table
+        // sees it, so the `h` of `<C-w>h` would be typed there.
+        if press == Press::Pending {
+            if let Some(input) = self.focused_input(window, cx) {
+                self.typing_in = Some(input);
+                self.focus_handle.focus(window, cx);
+            }
+        } else if let Some(input) = self.typing_in.take() {
+            // Before the command runs, which may move the keyboard on.
+            input.focus(window, cx);
+        }
         // What the keys typed so far wait for, when that has changed.
         if press == Press::Pending {
             // The tables that can have bindings: a panel's own.
@@ -978,6 +995,14 @@ impl PanelView {
             }
         }
         cx.stop_propagation();
+    }
+
+    /// The input of the panel that has the keyboard, if one has.
+    fn focused_input(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        self.inputs
+            .values()
+            .map(|slot| slot.state.focus_handle(cx))
+            .find(|handle| handle.is_focused(window))
     }
 
     /// Tell the programs that asked what the keys typed so far wait for,

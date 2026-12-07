@@ -2899,6 +2899,22 @@ fn panel_tabs_take_the_keys(cx: &mut TestAppContext) {
     );
     eval(&format!("(set-input {ask} 'answer \"bye\")"), cx);
     assert_eq!(eval(&format!("(input-text {ask} 'answer)"), cx), "\"bye\"");
+    // Keys that wait for more take the keyboard from the input until they
+    // are done (with an input method on, the letter after ctrl-w would go
+    // to the input first), and give it back.
+    let input_focused = |cx: &mut VisualTestContext| {
+        let id: u64 = ask.parse().unwrap();
+        cx.update(|window, cx| {
+            let view = ws.read(cx).panel_tab_view(id).unwrap();
+            let input = view.read(cx).input("answer").unwrap().clone();
+            gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window)
+        })
+    };
+    assert!(input_focused(cx));
+    keys("ctrl-w", cx);
+    assert!(!input_focused(cx));
+    keys("escape", cx);
+    assert!(input_focused(cx));
     // ctrl-w leaves it all the same, nothing of it typed in the input.
     keys("ctrl-w l", cx);
     assert_eq!(eval("(get (panel-tab) :arg)", cx), "2");
