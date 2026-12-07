@@ -82,8 +82,8 @@ panel tab 的 `:file` 是 `nil`，側欄的 `:file` 會隨著作用中的 tab �
 
 `Node` 每畫一次就重做（§2），所以快取要放在 `PanelView`：
 
-- `sources: Arc<PreviewImages>`：`data:` 解碼後的快取，跟 D3 的根目錄。
-- `images: Entity<RetainAllImageCache>`：這個 panel 載入過的圖。每個 `image` 節點用 `.image_cache(&view.images)`。
+- `sources: Option<Arc<PreviewImages>>`：`data:` 解碼後的快取、D3 的根目錄，和 D5 的修改時間。第一次畫時建立。
+- `images: Entity<RetainAllImageCache>`：這個 panel 載入過的圖。`PanelView::render` 用 GPUI 的 `image_cache(...)` 元素把整個 panel 包起來，所以裡面每個 `img` 都用它，包括 `markdown` 節點裡的圖，不用每個節點各自設定。
 
 結果是：看圖的 tab 關掉、側欄 panel 被重設，它載入的圖就跟著釋放，不會像全域 asset 快取那樣越看越多。代價是兩個 panel 顯示同一張圖會各載入一次，可以接受。
 
@@ -93,9 +93,10 @@ panel tab 的 `:file` 是 `nil`，側欄的 `:file` 會隨著作用中的 tab �
 
 GPUI 用路徑當快取的 key，檔案改了還是顯示舊的。`Workspace::files_changed`（`workspace.rs:658`，也是 `files-changed` hook 的來源）只說「硬碟上有東西變了」，**不會說是哪些檔案**。所以：
 
-- `PanelView` 記下每個本機圖片檔載入時的修改時間（`HashMap<PathBuf, SystemTime>`，在 `build` 第一次看到這個路徑時記）。
-- `files_changed` 時，對每個 `PanelView` 呼叫 `forget_changed_images`：重新讀這些檔案的修改時間，跟記下的不一樣（或檔案不見了）就 `images.remove(resource)`，然後 `cx.notify()`。
-- 只有 `files_changed` 有被觸發時才會檢查，所以跟其他開著的檔案一樣，靠 watcher 和切回視窗時的檢查。網路上的圖和 `data:` 不處理。
+- `PreviewImages::source` 第一次看到一個本機檔案時，記下它的修改時間。記在 `PreviewImages` 裡而不是 `PanelView`，因為 `markdown` 節點的 `image_source` 是一個 `'static` 的 closure，只拿得到 `Arc<PreviewImages>`。
+- `files_changed` 時，workspace 對每個 `PanelView`（側欄、bar、popup 和所有 panel tab）呼叫 `forget_changed_images`。它用 `PreviewImages::changed_files` 找出修改時間跟記下的不一樣（或檔案不見了）的檔案，從記錄裡拿掉，放進 `stale_images`，然後 `cx.notify()`。
+- 真正從快取拿掉是在下一次 `render`：`RetainAllImageCache::remove` 需要 `&mut Window`，而 `files_changed` 只有 `&Window`。改用 `cx.drop_image(image, None)` 也不行，因為它不會處理目前正在更新的視窗。
+- med 沒有 file watcher。`files_changed` 只在三種時候發生：視窗回到前景、`workspace.sync`、med 自己寫了檔案（`:w`、取代）。跟其他開著的檔案一樣。網路上的圖和 `data:` 不處理。
 
 ### D6. 動畫照常播放
 
@@ -115,7 +116,8 @@ GIF、動態 WebP 交給 GPUI 的 `img` 照常播放，med 不另外處理。系
 
 - 只看本機檔案和 `data:`，用 `imagesize` 讀檔案開頭，不解碼整張圖，同步回傳。網路上的圖回傳 `nil`。
 - `imagesize` 用 `Cargo.lock` 裡已經有的 0.14，不會多編譯新的東西。
-- 相對路徑的規則跟 D3 一樣，從根目錄算。
+- 相對路徑的規則跟 D3 一樣，從根目錄算（`script::project_root`；沒有專案時從目前的資料夾算）。
+- `imagesize` 不認得 SVG，所以 SVG 回傳 `nil`。
 
 ### D8. 在 `rows` 裡要給高度
 
@@ -176,7 +178,7 @@ GIF、動態 WebP 交給 GPUI 的 `img` 照常播放，med 不另外處理。系
 ## 6. Milestones
 
 - [x] **M1 `image` 節點**：`Content::Image`、`:fit`、loading 和 fallback、經過共用的 hover 和 on-click（`panel::finish`，`Div` 和 `Img` 共用）；`inputs()` 和 `describe` 的錯誤訊息；量 D6 的 layout 呼叫次數，寫進 D6。這一步先用全域的 asset 快取。M2 的一部分提前做了：`PreviewImages::from_dir`、相對路徑從根目錄算，`PanelView::sync_sources` 在每次畫之前比對根目錄，換了就重建。測試 1、2、3、8 在 `panels_draw_images`，`from_dir` 的單元測試在 `preview_images.rs`。
-- [ ] **M2 來源與快取**：（`from_dir` 和相對路徑在 M1 做了）`PanelView` 自己的 `RetainAllImageCache`；檔案改了要重新載入；panel 的 `markdown` 用同一個來源；`image-size` 和 `imagesize` 相依套件。測試 4、5、6、7、10。
+- [x] **M2 來源與快取**：（`from_dir` 和相對路徑在 M1 做了）`PanelView` 自己的 `RetainAllImageCache`，包住整個 panel；檔案改了要重新載入（D5，下一次 render 才拿掉）；panel 的 `markdown` 用同一個來源；`image-size` 和 `imagesize` 相依套件（`Cargo.lock` 只多一行，沒有新的 crate）。測試 4、5、6、7、10 在 `a_panels_images_are_its_own`；「只有改過的檔案會被拿掉」和 `size` 的單元測試在 `preview_images.rs`。
 - [ ] **M3（可選）`open-with` 和 `open-as-text`**：D9。測試 9。
 - [ ] **M4 文件與範例**：`docs/lisp.md`、`docs/lisp.zh-TW.md`；`examples/images.mlisp`：一個側欄 panel 用 `rows` 列出專案裡的圖片和縮圖，enter 或點一下開成 tab，v 開在右邊的 pane；tab 裡用 `+`、`-`、`0` 縮放（D7 的 `image-size` 加上 `:width`、`:height`）；有 M3 的話，再用 `open-with` 讓 `:e` 打開圖片。GUI 實測（§5 最後一段）。範例需要的 API 如果不夠，在這一步補上並記錄下來，跟 panel-tabs 的 M5 一樣。
 
