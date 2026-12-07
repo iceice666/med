@@ -253,7 +253,8 @@ can show two things side by side.
 Opened again with the same panel and an equal value (`'(2 "b")` is
 `(list 2 "b")`), a tab is the same tab, brought over to the pane being
 edited as a file's is. Without a title a tab is called after its panel;
-without a value a panel has one tab. A layout in a tab is told `:arg`
+without a value a panel has one tab. `:title nil` and `:split nil` are
+as if not given. A layout in a tab is told `:arg`
 and the tab's number as `:tab`, and `:file` is `nil`: a tab is no file,
 and `workspace.save` (`cmd-s` in the example keys) has nothing to
 write there. `show-panel` and `focus-panel` are

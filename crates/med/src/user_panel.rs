@@ -531,8 +531,8 @@ pub(crate) fn define_functions(interp: &mut Interp) {
 
     // (open-panel-tab name [arg] [:title title] [:split 'right|'down]): go
     // to the tab of the panel `name` (one with `:at 'tab`) opened with
-    // `arg`, or open one, in the pane being edited, or with :split in a
-    // pane split off from it. Its layout reads `arg` as `:arg`. The tab is
+    // `arg`, or open one, in the pane being edited, or with :split (not nil)
+    // in a pane split off from it. Its layout reads `arg` as `:arg`. The tab is
     // called `title`, or the panel's name. Gives the tab's number.
     interp.define_native("open-panel-tab", Arity::at_least(1), |call, args| {
         // An odd number after the name: the first is the value.
@@ -558,7 +558,10 @@ pub(crate) fn define_functions(interp: &mut Interp) {
                 }
                 "split" => {
                     let ways = [("right", Axis::Row), ("down", Axis::Column)];
-                    split = Some(panel::choice("split", value, &ways)?);
+                    split = match value {
+                        Value::Nil => None,
+                        value => Some(panel::choice("split", value, &ways)?),
+                    }
                 }
                 other => {
                     return Err(failed(format!(
