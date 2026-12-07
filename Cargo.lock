@@ -3972,6 +3972,7 @@ name = "med"
 version = "0.2.7"
 dependencies = [
  "anyhow",
+ "data-url",
  "frizbee",
  "futures",
  "gpui-kit",
@@ -3988,6 +3989,7 @@ dependencies = [
  "med-term",
  "med-vim",
  "nucleo-matcher",
+ "percent-encoding",
  "regex",
  "ropey 1.6.1",
  "serde",

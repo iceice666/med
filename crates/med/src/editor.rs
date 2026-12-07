@@ -471,6 +471,8 @@ pub struct Preview {
     /// other is an edit made here.
     version: u64,
     view: Entity<TextViewState>,
+    /// The images in it, from beside the file.
+    images: Arc<crate::preview_images::PreviewImages>,
     /// The line the view last followed the cursor to.
     line: Option<usize>,
     _subscriptions: Vec<Subscription>,
@@ -1190,6 +1192,7 @@ impl Editor {
         });
         // Once the text is parsed, the view can find the cursor's line.
         let parsed = cx.observe(&view, |this, _, cx| this.follow_cursor_in_preview(cx));
+        let images = crate::preview_images::PreviewImages::of(&path);
         this.preview = Some(Preview {
             source_path: path,
             source: source.downgrade(),
@@ -1197,6 +1200,7 @@ impl Editor {
             source_version: 0,
             version: this.buf.version(),
             view,
+            images,
             line: None,
             _subscriptions: vec![parsed],
         });
@@ -1351,6 +1355,8 @@ impl Editor {
         let focus_handle = self.focus_handle.clone();
         // The file's text, rendered, at the size it is edited at.
         let size = px(cx.global::<Settings>().font_size);
+        let images = preview.images.clone();
+        let view = TextView::new(&preview.view).image_source(move |url| images.source(url));
         div()
             .id("editor")
             .relative()
@@ -1382,7 +1388,7 @@ impl Editor {
             )
             .child(
                 div().size_full().px_6().py_2().text_size(size).child(
-                    in_editor_font(TextView::new(&preview.view), size, cx)
+                    in_editor_font(view, size, cx)
                         .scrollable(true)
                         .selectable(false)
                         .size_full(),

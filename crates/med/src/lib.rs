@@ -15,6 +15,7 @@ pub mod lsp_config;
 mod pane;
 pub mod panel;
 mod plugins;
+mod preview_images;
 mod projects;
 pub mod script;
 pub mod search;
