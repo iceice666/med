@@ -128,6 +128,8 @@ const DRAW_STEP_LIMIT: u64 = 200_000;
 ///   about a file; the function is called with the file's path.
 /// - `theme-changed`: a theme was put on that brought other colors; the
 ///   function is called with its name.
+/// - `panel-tab-closed`: a panel's tab was closed; the function is called
+///   with its number, its panel's name and the value it was opened with.
 const HOOKS: &[&str] = &[
     "opened",
     "files-changed",
@@ -140,7 +142,10 @@ const HOOKS: &[&str] = &[
     "diagnostics-changed",
     "terminal-exited",
     THEME_CHANGED,
+    PANEL_TAB_CLOSED,
 ];
+
+pub(crate) const PANEL_TAB_CLOSED: &str = "panel-tab-closed";
 
 pub(crate) const THEME_CHANGED: &str = "theme-changed";
 

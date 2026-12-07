@@ -2044,7 +2044,7 @@ impl Workspace {
             self.set_message("No write since last change (add ! to override)", cx);
             return false;
         }
-        item.close(cx);
+        self.close_item(&item, window, cx);
         let pane = self.pane_mut();
         pane.tabs.remove(index);
         if pane.tabs.is_empty() {
@@ -2089,6 +2089,20 @@ impl Workspace {
         }
     }
 
+    /// A tab is going, out of its pane: a panel's tells the programs that
+    /// asked, so that they can let go of what they kept for it.
+    fn close_item(&mut self, item: &Item, window: &Window, cx: &mut Context<Self>) {
+        item.close(cx);
+        if let Some(tab) = item.panel().and_then(|view| PanelTabInfo::of(view, cx)) {
+            let args = vec![
+                med_lisp::Value::from(tab.id as i64),
+                med_lisp::Value::from(tab.name.as_ref()),
+                tab.arg,
+            ];
+            script::run_hook(script::PANEL_TAB_CLOSED, args, window, cx);
+        }
+    }
+
     /// Close every tab of the focused pane but the one shown. Unless
     /// `force`, the ones with unsaved changes stay.
     fn close_other_tabs(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2102,7 +2116,7 @@ impl Workspace {
             .cloned()
             .partition(|tab| *tab == shown || (!force && tab.is_dirty(cx)));
         for tab in &closed {
-            tab.close(cx);
+            self.close_item(tab, window, cx);
         }
         let unsaved = kept.len() - 1;
         let index = kept.iter().position(|tab| *tab == shown).unwrap_or(0);
@@ -2123,6 +2137,14 @@ impl Workspace {
     }
 
     fn save_active(&mut self, args: &Args, window: &Window, cx: &mut Context<Self>) -> bool {
+        if let Some(panel @ Item::Panel(_)) = self.active_item() {
+            let message = format!(
+                "{} is a panel's tab, with nothing to be written",
+                panel.title(cx)
+            );
+            self.set_message(message, cx);
+            return false;
+        }
         let Some(editor) = self.active_editor().cloned() else {
             return false;
         };

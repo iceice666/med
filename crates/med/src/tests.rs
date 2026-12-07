@@ -2914,6 +2914,93 @@ fn panel_tabs_take_the_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn panel_tabs_say_when_they_go_and_outlive_a_reload(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "abc\n"),
+        (
+            "config/again.mlisp",
+            r#"(def clicked nil)
+               (defpanel 'pr :at 'tab
+                 (fn (panel)
+                   (col :width 'full :height 'full
+                     (text "again" :height 300
+                           :on-click (fn () (set! clicked (get panel :arg)))))))"#,
+        ),
+        ("config/none.mlisp", "(def clicked nil)\n"),
+    ]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_here(&ws, source, cx);
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        ws.update_in(cx, |ws, window, cx| {
+            ws.run_command(command, &crate::commands::Args::default(), window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+
+    // Every way a tab closes tells the programs that asked: its number,
+    // its panel and its value.
+    eval("(def gone nil)", cx);
+    eval(
+        "(add-hook 'panel-tab-closed (fn (id name arg) (set! gone (cons (list id name arg) gone))))",
+        cx,
+    );
+    eval("(defpanel 'pr :at 'tab (fn (panel) (col)))", cx);
+    let one = eval("(open-panel-tab 'pr 1)", cx);
+    let two = eval("(open-panel-tab 'pr '(2 \"b\"))", cx);
+    let three = eval("(open-panel-tab 'pr 3)", cx);
+    eval(&format!("(close-panel-tab {one})"), cx);
+    assert_eq!(eval("gone", cx), format!("(({one} \"pr\" 1))"));
+    // :q, from the tab shown.
+    run("workspace.quit", cx);
+    assert_eq!(eval("(car gone)", cx), format!("({three} \"pr\" 3)"));
+    // The other tabs of a pane, closed from the file's.
+    run("workspace.prev_tab", cx);
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "pr"]);
+    run("workspace.close_other_tabs", cx);
+    assert_eq!(tab_titles(&ws, cx), ["a.txt"]);
+    assert_eq!(eval("(car gone)", cx), format!("({two} \"pr\" (2 \"b\"))"));
+    assert_eq!(eval("(length gone)", cx), "3");
+
+    // A tab has nothing to write, and is no file.
+    let four = eval("(open-panel-tab 'pr 4 :title \"Four\")", cx);
+    run("workspace.save", cx);
+    assert_eq!(
+        message(&ws, cx),
+        "Four is a panel's tab, with nothing to be written"
+    );
+    assert_eq!(eval("(current-file)", cx), "nil");
+
+    // Running the init file again leaves the tab open, with its value. Its
+    // panel defined anew draws it.
+    cx.update(|_, cx| {
+        crate::script::run_init(&project.path("config/again.mlisp"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "Four"]);
+    cx.simulate_click(point(px(width / 2.), px(TITLE + 120.)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(eval("clicked", cx), "4");
+    // The hooks were forgotten with the rest.
+    assert!(eval("gone", cx).contains("gone"));
+
+    // A panel that is not defined again leaves its tab saying so, and the
+    // tab can still be closed.
+    cx.update(|_, cx| {
+        crate::script::run_init(&project.path("config/none.mlisp"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "Four"]);
+    assert_eq!(
+        eval("(map (fn (tab) (get tab :arg)) (panel-tabs))", cx),
+        "(4)"
+    );
+    assert!(eval("(open-panel-tab 'pr 4)", cx).contains("is not a panel"));
+    assert_eq!(eval(&format!("(close-panel-tab {four})"), cx), "true");
+    assert_eq!(tab_titles(&ws, cx), ["a.txt"]);
+}
+
+#[gpui::test]
 fn panels_take_the_keyboard(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "abcdef\n")]);
     let (ws, cx) = open(&project, &["a.txt"], cx);
@@ -4801,7 +4888,7 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
         error("(add-hook 'closed (fn () 1))", cx),
         "1:1: closed is not a hook (opened files-changed locations keys-pending \
          buffer-entered buffer-changed cursor-moved mode-changed diagnostics-changed \
-         terminal-exited theme-changed)"
+         terminal-exited theme-changed panel-tab-closed)"
     );
     assert!(
         error("(load \"/nowhere/at/all.mlisp\")", cx).starts_with("1:1: /nowhere/at/all.mlisp: ")
