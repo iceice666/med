@@ -211,9 +211,13 @@ A panel with the keyboard looks its keys up in the table of its own name:
 
 `:contexts` names other tables, most specific first: a list, or a function
 that gives one, for a panel whose keys depend on what it is showing. The
-git screen's is `(fn () (list (str "git." git-section) "git"))`. A key that
-no table knows goes on to the panel's input. With an input method on (for
-Chinese or Japanese, say), macOS gives a letter typed while the input has
+git screen's is `(fn () (list (str "git." git-section) "git"))`. After
+them every panel but a popup looks in `panel`, a table they all share: the
+example keys bind `:` there to `workspace.command_line`, which opens the
+command line of the pane being edited. A key that types a character skips
+`panel` while the panel's input has the keyboard, so an input keeps the `:`
+typed in it. A key that no table knows goes on to the panel's input. With
+an input method on (for Chinese or Japanese, say), macOS gives a letter typed while the input has
 the keyboard to the input first, and no table sees it: a key of a panel
 with an input is better a ctrl key or one that types nothing (`<Up>`). Keys
 that start with a ctrl key and wait for more, as `<C-w>h`, still reach the
@@ -251,17 +255,19 @@ Opened again with the same panel and an equal value (`'(2 "b")` is
 edited as a file's is. Without a title a tab is called after its panel;
 without a value a panel has one tab. A layout in a tab is told `:arg`
 and the tab's number as `:tab`, and `:file` is `nil`: a tab is no file,
-and `workspace.save` (`cmd-s` in the example keys) has nothing to write there. `show-panel` and `focus-panel` are
+and `workspace.save` (`cmd-s` in the example keys) has nothing to
+write there. `show-panel` and `focus-panel` are
 not for a panel for tabs, and `open-panel-tab` is only for one;
 `input-text` and `set-input` take a tab's number in place of a name.
 `(panes)` gives the number of the tab a pane shows as `:panel`.
 
 A tab has the keyboard while it is shown in the pane being edited, and
 hands it on to its input if it has one. It looks its keys up in its own
-table, or its `:contexts`, and then in `panel-tab`, which every tab
-shares: the example keys bind `<C-w>` there, to move between panes. `:`
-does not open the command line in a tab, which has no text to type it
-over. A command finds out with `(panel-tab)` which tab its key was typed
+table, or its `:contexts`, then in `panel-tab`, which every tab shares,
+and last in `panel`. The example keys bind `<C-w>` in `panel-tab`, to move
+between panes, and `:` in `panel`: the commands typed on that command line
+act on the tab's pane, so `:q` closes the tab and `:e` opens a file beside
+it. A command finds out with `(panel-tab)` which tab its key was typed
 in:
 
 ```lisp
