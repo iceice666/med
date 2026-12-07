@@ -71,6 +71,7 @@ cargo test --workspace
 | `dired.mlisp` | Emacs 風格的 dired 與 wdired（`space -`）；`init.mlisp` 不會載入 |
 | `statusline.mlisp`、`titlebar.mlisp` | 以可編輯版面呈現的狀態列與標題列 |
 | `rss.mlisp` | 訂閱閱讀器（`:newsticker`）；`init.mlisp` 不會載入 |
+| `images.mlisp` | 側欄列出專案的圖片，每張圖開成一個分頁來看（`space i`）；`init.mlisp` 不會載入 |
 
 `:help`（`:h`）會說明任一命令，並列出綁定到它的按鍵。
 

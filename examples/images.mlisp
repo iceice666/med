@@ -1,0 +1,198 @@
+; Images: the project's pictures in a sidebar, and a tab to look at each.
+;
+;   (use "med:images")
+;
+; space i puts up the list of the project's pictures and goes to it, and
+; from the list puts it away. In the list: j k move, enter or o opens the
+; picture in a tab, v in a pane to the right, R reads the project again,
+; q or escape puts the list away. A click opens the picture too.
+;
+; In a picture's tab: + and - zoom, 0 fits the picture to the tab, 1
+; shows it as large as it is, t opens the file as text (an SVG, say), q
+; closes the tab. A picture larger than its tab is cut off at its edges.
+; :e of a picture, the file tree's enter and the picker's open it here
+; too, by `open-with`.
+;
+; It shows what `image`, `image-size` and `open-with` are for; see
+; docs/lisp.md.
+
+(module images
+  :description "The project's pictures, in a sidebar and in tabs"
+  :export (images-extensions images-zoom-step))
+
+; The files that are pictures, and that :e opens here.
+(def images-extensions
+  '("png" "jpg" "jpeg" "gif" "webp" "bmp" "ico" "tif" "tiff" "avif" "svg"))
+
+(def images-zoom-step 125)    ; how much + and - zoom by, in percent
+
+(def images-files nil)        ; the project's pictures, from its root
+(def images-selected 0)       ; which of them
+(def images-zooms nil)        ; a tab's zoom in percent, by path; none fits it
+(def images-sizes nil)        ; a picture's (width height), by path
+
+; ---- the pictures
+
+(defn images-put (pairs key value)
+  (cond ((nil? pairs) (list key value))
+        ((= (first pairs) key) (cons key (cons value (rest (rest pairs)))))
+        (true (cons (first pairs)
+                    (cons (nth 1 pairs) (images-put (rest (rest pairs)) key value))))))
+
+(defn images-drop (pairs key)
+  (cond ((nil? pairs) nil)
+        ((= (first pairs) key) (rest (rest pairs)))
+        (true (cons (first pairs)
+                    (cons (nth 1 pairs) (images-drop (rest (rest pairs)) key))))))
+
+(defn images-picture? (path)
+  (member? (last (split (lowercase (path-name path)) ".")) images-extensions))
+
+; A path from the project's root made whole: a picture has one tab, however
+; it was opened.
+(defn images-whole (path)
+  (if (starts-with? path "/") path (path-join (project-root) path)))
+
+(defn images-refresh ()
+  (walk-files
+    (fn (files)
+      (set! images-files (filter images-picture? files))
+      (set! images-selected
+            (max 0 (min images-selected (- (length images-files) 1)))))))
+
+; ---- the list
+
+(defpanel 'images :at 'left :width 260
+  (fn (panel)
+    (col :width 'full :height 'full
+         :bg 'sidebar :color 'sidebar-foreground
+      (row :height 32 :shrink false :padding-x 12 :align 'center
+           :border-bottom 1 :border-color 'sidebar-border :bold true
+           :color (if (get panel :focused) 'sidebar-foreground 'muted-foreground)
+        (text (str "Pictures (" (length images-files) ")")))
+      (rows images-files :grow true :reveal images-selected
+        (fn (path index)
+          (row :height 40 :width 'full :align 'center :gap 8 :padding-x 8
+               :nowrap true :clip true
+               :bg (when (= index images-selected)
+                     (if (get panel :focused) 'list-active 'list-hover))
+               :hover (list :bg 'list-hover)
+               :on-click (fn ()
+                           (set! images-selected index)
+                           (images-open (nth index images-files) nil))
+            ; In a list a picture needs a size: every row is as tall.
+            (image path :width 32 :height 32 :fit 'contain :shrink false)
+            (text path)))))))
+
+(defn images-move (delta)
+  (set! images-selected
+        (max 0 (min (+ images-selected delta) (- (length images-files) 1)))))
+
+; Opens the picture in a tab: in the pane being edited, or in one split
+; off from it.
+(defn images-open (path split)
+  (when path
+    (let ((path (images-whole path)))
+      (unless (get images-sizes path)
+        (set! images-sizes (images-put images-sizes path (image-size path))))
+      (open-panel-tab 'image path :title (path-name path) :split split))))
+
+(defn images-open-selected (split)
+  (images-open (nth images-selected images-files) split))
+
+(defcommand "images.down" "Select the next picture" (fn () (images-move 1)))
+(defcommand "images.up" "Select the previous picture" (fn () (images-move -1)))
+(defcommand "images.open" "Open the selected picture in a tab"
+  (fn () (images-open-selected nil)))
+(defcommand "images.open_right" "Open the selected picture in a pane to the right"
+  (fn () (images-open-selected 'right)))
+(defcommand "images.refresh" "Look for the project's pictures again" images-refresh)
+(defcommand "images.close" "Put the list of pictures away"
+  (fn () (hide-panel 'images)))
+(defcommand "images.focus" "Go to the list of pictures, or put it away"
+  (fn ()
+    (if (panel-focused? 'images)
+        (hide-panel 'images)
+        (do (images-refresh)
+            (focus-panel 'images)))))
+
+; ---- a picture's tab
+
+; The size it is drawn at: as large as it is times its zoom, or fitted to
+; the tab with no zoom (or no size known, as for one on the web).
+(defn images-picture (path zoom size)
+  (if (and zoom size)
+      (image path :width (/ (* zoom (first size)) 100)
+                  :height (/ (* zoom (nth 1 size)) 100)
+             :shrink false)
+      (image path :width 'full :height 'full :fit 'scale-down)))
+
+(defpanel 'image :at 'tab
+  (fn (panel)
+    (let ((path (get panel :arg))
+          (zoom (get images-zooms path))
+          (size (get images-sizes path)))
+      (col :width 'full :height 'full :bg 'background :color 'foreground
+        (col :grow true :align 'center :justify 'center :clip true
+          (images-picture path zoom size))
+        (row :height 24 :shrink false :padding-x 8 :gap 16 :align 'center
+             :border-top 1 :border-color 'border :nowrap true :clip true
+             :color 'muted-foreground
+          (text (if size (str (first size) " × " (nth 1 size)) "size unknown"))
+          (text (if zoom (str zoom "%") "fit"))
+          (text "+/- zoom  0 fit  1 actual size  t as text  q close"))))))
+
+; The picture of the tab the key was typed in.
+(defn images-tab-path () (get (panel-tab) :arg))
+
+(defn images-set-zoom (zoom)
+  (let ((path (images-tab-path)))
+    (set! images-zooms
+          (if zoom (images-put images-zooms path zoom) (images-drop images-zooms path)))))
+
+; From fitted, zooming starts from as large as it is.
+(defn images-zoom (by divide-by)
+  (let ((zoom (or (get images-zooms (images-tab-path)) 100)))
+    (images-set-zoom (max 1 (/ (* zoom by) divide-by)))))
+
+(defcommand "images.zoom_in" "Make the picture larger"
+  (fn () (images-zoom images-zoom-step 100)))
+(defcommand "images.zoom_out" "Make the picture smaller"
+  (fn () (images-zoom 100 images-zoom-step)))
+(defcommand "images.fit" "Fit the picture to its tab" (fn () (images-set-zoom nil)))
+(defcommand "images.actual_size" "Show the picture as large as it is"
+  (fn () (images-set-zoom 100)))
+(defcommand "images.close_tab" "Close the picture's tab"
+  (fn () (close-panel-tab (get (panel-tab) :id))))
+
+; What was kept for a tab goes with it.
+(add-hook 'panel-tab-closed
+  (fn (id name path)
+    (when (= name "image")
+      (set! images-zooms (images-drop images-zooms path))
+      (set! images-sizes (images-drop images-sizes path)))))
+
+; :e of a picture, and the file tree's and the picker's, opens its tab.
+(open-with images-extensions (fn (path) (images-open path nil)))
+
+; ---- its keys
+
+(defn images-keys (table command & keys)
+  (map (fn (key) (bind table key command)) keys))
+
+(images-keys 'images "images.down" "j" "<Down>")
+(images-keys 'images "images.up" "k" "<Up>")
+(images-keys 'images "images.open" "<CR>" "o")
+(images-keys 'images "images.open_right" "v")
+(images-keys 'images "images.refresh" "R")
+(images-keys 'images "images.close" "q" "<Esc>")
+(images-keys 'images "images.focus" "<Space>i")
+
+(images-keys 'image "images.zoom_in" "+" "=")
+(images-keys 'image "images.zoom_out" "-")
+(images-keys 'image "images.fit" "0")
+(images-keys 'image "images.actual_size" "1")
+(images-keys 'image "workspace.open_as_text" "t")
+(images-keys 'image "images.close_tab" "q")
+
+(bind 'normal "<Space>i" "images.focus")

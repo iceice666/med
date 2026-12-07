@@ -48,6 +48,8 @@ commands and its keys:
 | | `space d` | the directory at a path typed in: whole, from `~`, or from the listing's or the file's directory |
 | | `enter` / `-` | in a listing: open the line's file or directory / go up |
 | | `i` | in a listing: edit the names, as wdired |
+| `images.mlisp` | `space i` | not loaded by `init.mlisp`: the project's pictures in a sidebar (`j k`, `enter` opens one in a tab, `v` in a pane to the right, `R` refresh, `q` put away) |
+| | `+` `-` / `0` / `1` | in a picture's tab: zoom / fit to the tab / as large as it is; `t` opens the file as text, `q` closes; `:e` of a picture opens it there too |
 | `statusline.mlisp` | | the status bar, as a layout to change: the one the window draws without it |
 | `titlebar.mlisp` | | the title bar: what is being edited, the project's directory (a click switches project) and its branch |
 | | click the branch | switch branch (also `:titlebar.branches`) |
@@ -103,8 +105,8 @@ unless it has changes not written. Oil.nvim's own key for it is `-`,
 which `vim.mlisp` gives to a motion: `(bind 'normal "-" "oil.open")` has
 it the oil way.
 
-`tree.mlisp` and `dired.mlisp` are not loaded by `init.mlisp`; a `(load
-...)` of one after it has it.
+`tree.mlisp`, `dired.mlisp` and `images.mlisp` are not loaded by
+`init.mlisp`; a `(load ...)` of one after it has it.
 
 With `dired.mlisp` (as Emacs's dired), a directory is a tab of names, one
 to a line, a directory's with `/` after it, what git ignores among them,

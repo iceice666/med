@@ -222,14 +222,16 @@ A screen of one's own can be made with what `med:plugins` uses:
 - `(plugin-info name)`: all of that for one plugin, with what its
   `module` form says (`:description :requires :med`), its `:entry`
   file, the names it `:exports`, and what it `:did`: each a command,
-  key, panel, hook or option, as `(:kind command :name "harpoon.mark"
-  :counts true)` (a key has `:table` and `:keys`), `:counts` being false
+  key, panel, hook, option or `open-with` extension, as `(:kind command
+  :name "harpoon.mark" :counts true)` (a key has `:table` and `:keys`, an
+  extension `(:kind opener :extension "png")`), `:counts` being false
   where another did the same since. `nil` if no plugin is called that.
 - `(plugin-owner kind name)`: who last defined a command, a panel or an
-  option, or bound a key: `(:plugin :module :file)`, `:plugin` being
-  `nil` for one that is no plugin's, as the init file's own. Kind is
-  `'command`, `'panel`, `'option` or `'key`; a key is named as `bind`
-  names it, `'(normal "<Space>g")`. `nil` if no program did.
+  option, bound a key, or gave `open-with` an extension: `(:plugin
+  :module :file)`, `:plugin` being `nil` for one that is no plugin's, as
+  the init file's own. Kind is `'command`, `'panel`, `'option`, `'key` or
+  `'opener`; a key is named as `bind` names it, `'(normal "<Space>g")`.
+  `nil` if no program did.
 - `(plugin-updates function)`: fetches the plugins installed from
   repositories, off the main thread, and calls the function with a list
   of `(:name :source :from :to :log)` (`:log` `nil` for one that has not

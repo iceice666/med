@@ -12,8 +12,9 @@
 ; `:install_default_config` writes does. This one needs all of them:
 ; with one turned off, or taken out, it is not loaded. To change one,
 ; `:plugin.eject picker` copies it beside your init file. The file tree
-; in a sidebar (med:tree), Emacs's dired (med:dired) and the feed reader
-; (med:rss) are here too, but not used: a (use ...) of one has it.
+; in a sidebar (med:tree), Emacs's dired (med:dired), the feed reader
+; (med:rss) and the picture viewer (med:images) are here too, but not
+; used: a (use ...) of one has it.
 
 (module init
   :description "Most of med's examples at once"

@@ -115,6 +115,7 @@ panel is drawn and describes it.
 | `(rows list styles... function)` | a list that scrolls; the function describes a row |
 | `(input name styles...)` | a line to type in |
 | `(markdown value styles...)` | text read as Markdown: headings, lists, code, tables, links |
+| `(image src styles...)` | a picture: see [Pictures](#pictures) |
 | `(caret styles...)` | where a bar draws the command line's cursor, for the input method |
 
 Styles are `:name value` pairs: `width` and `height` (pixels or `'full`),
@@ -285,6 +286,61 @@ closing the other tabs), for a program to let go of what it kept for it;
 not when the window closes. Tabs of panels are not kept for next time.
 Running the init file again leaves them open: the panel defined anew
 draws them, and a tab whose panel is not says why.
+
+### Pictures
+
+`(image src styles...)` draws a picture: a file, by a path from the
+project's folder or from `/`, a `file:` or `data:` URL, or one on the
+web, which curl fetches. It can be a png, jpeg, gif, webp, svg, bmp,
+tiff, ico or avif. Besides styles it takes `:fit`, how the picture fills
+a box of another shape: `'contain` (all of it, as large as fits; the
+default), `'cover` (all of the box, cutting off what does not fit),
+`'fill` (stretched), `'scale-down` (as `'contain`, but never larger than
+it is) or `'none` (as large as it is). Without `:width` and `:height` it
+is as large as the picture; in `rows`, where every row is as tall, give
+it a height. Until it is loaded its box is empty, and one that cannot be
+loaded says so. `:hover` and `:on-click` are as for anything else.
+
+```lisp
+(defpanel 'shots :at 'right :width 220
+  (fn (panel)
+    (col :gap 8 :padding-x 8
+      (image "docs/shot.png" :width 'full :height 120 :fit 'cover)
+      (image "https://example.com/logo.svg" :height 32))))
+```
+
+`(image-size src)` is `(width height)` of the picture in a file or a
+`data:` URL, read from the start of the file, or `nil`: for one on the
+web, an SVG, or what is no picture. A layout scales a picture by it, as
+`(image src :width (* 2 (first size)) :height (* 2 (nth 1 size)))`.
+
+A panel keeps the pictures it has loaded until it is closed, or for a
+tab until the tab is. When med reads the disk again (the window comes to
+the front, `workspace.sync`, med writes a file), a picture whose file
+changed is read again. A picture that moves, a gif or a webp, plays while
+the window is in front, and the panel's layout is called for every frame
+of it, about a hundred times a second: keep the layout of such a panel
+quick. The pictures in a panel's `markdown` are found from the project's
+folder too.
+
+`(open-with extensions function)` hands the files with those extensions
+(a string or a list of them, in any case, with or without the dot) to the
+function, with their whole path, in place of an editor: `:e`,
+`open-file`, the file tree and the picker open them by it. `nil` for the
+function gives them back to editors. A file already open in an editor
+stays there. `(open-as-text path)`, and the command
+`workspace.open_as_text`, open a file in an editor all the same: an SVG,
+say, to change. With no file name the command opens the one the panel's
+tab it is run in was opened with, if that is a path.
+
+```lisp
+(open-with '("png" "jpg" "svg")
+  (fn (path) (open-panel-tab 'viewer path :title (path-name path))))
+```
+
+[`examples/images.mlisp`](../examples/images.mlisp) is such a viewer:
+the project's pictures in a sidebar, and a tab for each, zoomed with `+`
+and `-`.
 
 ### What a program can find out
 

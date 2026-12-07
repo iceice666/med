@@ -117,6 +117,7 @@ from a checkout as they are, not installed.
 | `dired.mlisp` | Emacs-style dired and wdired (`space -`); not loaded by `init.mlisp` |
 | `statusline.mlisp`, `titlebar.mlisp` | the status and title bars as editable layouts |
 | `rss.mlisp` | a feed reader (`:newsticker`); not loaded by `init.mlisp` |
+| `images.mlisp` | the project's pictures in a sidebar, and a tab to look at each (`space i`); not loaded by `init.mlisp` |
 
 `:help` (`:h`) describes any command and lists the keys bound to it.
 

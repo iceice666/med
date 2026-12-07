@@ -69,13 +69,17 @@ pub(super) fn define_functions(interp: &mut Interp) {
             Some(kind) if &*kind == "command" => Thing::Command(args[1].as_str()?.to_string()),
             Some(kind) if &*kind == "panel" => Thing::Panel(panel_name(&args[1])?),
             Some(kind) if &*kind == "option" => Thing::Option(panel_name(&args[1])?),
+            // As `open-with` takes one: any case, with or without the dot.
+            Some(kind) if &*kind == "opener" => {
+                Thing::Opener((args[1].as_str()?.trim().trim_start_matches('.')).to_lowercase())
+            }
             Some(kind) if &*kind == "key" => match args[1].to_vec()?.as_slice() {
                 [table, keys] => script::key_thing(table, keys, cx)?,
                 _ => return Err(failed("plugin-owner: a key is (table keys)")),
             },
             _ => {
                 return Err(failed(format!(
-                    "plugin-owner: expected 'command, 'panel, 'option or 'key, got {}",
+                    "plugin-owner: expected 'command, 'panel, 'option, 'opener or 'key, got {}",
                     args[0]
                 )));
             }

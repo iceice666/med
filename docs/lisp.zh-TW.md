@@ -73,6 +73,7 @@
 | `(rows list styles... function)` | 可捲動的清單；函式描述每一列 |
 | `(input name styles...)` | 一行輸入框 |
 | `(markdown value styles...)` | 以 Markdown 解讀的文字：標題、清單、程式碼、表格、連結 |
+| `(image src styles...)` | 一張圖片：見「圖片」一節 |
 | `(caret styles...)` | 列畫出命令列游標的位置，供輸入法使用 |
 
 樣式是 `:name value` 成對的值：`width` 和 `height`（像素或 `'full`）、`grow`（`true`，或與其他同樣會伸展的元素分配剩餘空間時的比例）、`shrink`、`padding-x` `padding-y` `padding-left` `padding-right`、`gap`、`align` 和 `justify`（`'start` `'center` `'end`，以及 `'between`）、`bg`、`color`、`border` `border-top` `border-right` `border-bottom` `border-left`、`border-color`、`rounded`、`size`（文字大小）、`bold`、`underline`、`mono`、`nowrap`、`clip`；`hover`，滑鼠懸停時套用的樣式清單，例如 `(list :bg 'list-hover)`；以及 `on-click`，一個命令名稱或函式。顏色可以是主題中的顏色（`'sidebar`、`'muted-foreground`、`'list-active`、`'warning`…）或 `"#rrggbb"`。
@@ -149,6 +150,31 @@
 ```
 
 分頁關閉時（`close-panel-tab`、`:q`、關閉其他分頁）會以分頁的編號、面板的名稱和它的值呼叫 `panel-tab-closed` hook，讓程式釋放為它保存的東西；關閉視窗時則不會呼叫。面板的分頁不會保留到下次開啟。重新執行 init 檔時分頁會留著：重新定義的面板會畫出它們，面板沒有重新定義的分頁則會說明原因。
+
+### 圖片
+
+`(image src styles...)` 畫出一張圖片。`src` 可以是檔案（相對於專案資料夾的路徑，或從 `/` 開始的路徑）、`file:` 或 `data:` URL，或網路上的圖片（用 curl 下載）。格式可以是 png、jpeg、gif、webp、svg、bmp、tiff、ico 或 avif。除了樣式之外，它還接受 `:fit`，決定圖片放進形狀不同的框時怎麼填：`'contain`（整張圖，放得下的最大尺寸；預設）、`'cover`（填滿整個框，裁掉放不下的部分）、`'fill`（拉伸）、`'scale-down`（跟 `'contain` 一樣，但不會比原圖大）或 `'none`（原本的大小）。沒給 `:width` 和 `:height` 時，大小就是圖片原本的大小；在 `rows` 裡每一列都一樣高，所以要給高度。載入完成前框是空的，載入失敗會顯示原因。`:hover` 和 `:on-click` 跟其他節點一樣。
+
+```lisp
+(defpanel 'shots :at 'right :width 220
+  (fn (panel)
+    (col :gap 8 :padding-x 8
+      (image "docs/shot.png" :width 'full :height 120 :fit 'cover)
+      (image "https://example.com/logo.svg" :height 32))))
+```
+
+`(image-size src)` 回傳檔案或 `data:` URL 中圖片的 `(寬 高)`，只讀檔案開頭；網路上的圖片、SVG，或不是圖片的檔案回傳 `nil`。版面可以用它縮放圖片，例如 `(image src :width (* 2 (first size)) :height (* 2 (nth 1 size)))`。
+
+面板會保留它載入過的圖片，直到面板關閉；分頁的則保留到分頁關閉。med 重新讀取硬碟時（視窗回到前景、`workspace.sync`、med 寫入檔案），檔案有變動的圖片會重新載入。會動的圖片（gif、webp）在視窗位於前景時會播放，而且每播一格就會呼叫一次面板的版面，大約每秒一百次：這種面板的版面要寫得快。面板中 `markdown` 的圖片也從專案資料夾找起。
+
+`(open-with extensions function)` 把這些副檔名的檔案（一個字串或字串清單，大小寫不拘，有沒有點都可以）交給函式，以完整路徑呼叫它，而不是開成編輯器：`:e`、`open-file`、檔案樹和 picker 都會用它開啟。函式給 `nil` 則交還給編輯器。已經在編輯器中開啟的檔案會留在那裡。`(open-as-text path)` 和 `workspace.open_as_text` 命令則照樣用編輯器開啟檔案，例如要修改的 SVG。命令沒給檔名時，會開啟執行它的面板分頁當初開啟時所帶的值（如果那是一個路徑）。
+
+```lisp
+(open-with '("png" "jpg" "svg")
+  (fn (path) (open-panel-tab 'viewer path :title (path-name path))))
+```
+
+[`examples/images.mlisp`](../examples/images.mlisp) 就是這樣的看圖工具：側欄列出專案的圖片，每張圖開成一個分頁，用 `+` 和 `-` 縮放。
 
 ### 程式可以查詢的資訊
 

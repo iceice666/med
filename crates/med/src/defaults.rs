@@ -109,7 +109,8 @@ pub fn default_init(git_ref: &str) -> String {
         "; med's examples, each a plugin at the version of med that runs it:\n\
          ; :plugin.install lists them, and :plugin.install! installs them.\n\
          ; Take out what you do not want; :plugin.eject picker copies one\n\
-         ; here, to change. med:tree, med:dired and med:rss are there too.\n\n",
+         ; here, to change. med:tree, med:dired, med:rss and med:images are\n\
+         ; there too.\n\n",
     );
     for name in EXAMPLE_PLUGINS {
         if *name == "which-key" {

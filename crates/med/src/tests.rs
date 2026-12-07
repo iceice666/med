@@ -88,6 +88,7 @@ const OIL: &str = include_str!("../../../examples/oil.mlisp");
 const STATUSLINE: &str = include_str!("../../../examples/statusline.mlisp");
 const TITLEBAR: &str = include_str!("../../../examples/titlebar.mlisp");
 const RSS: &str = include_str!("../../../examples/rss.mlisp");
+const IMAGES: &str = include_str!("../../../examples/images.mlisp");
 const STRUCTURAL: &str = include_str!("../../../examples/structural.mlisp");
 
 /// How tall the title bar is, which the window's other bars and panels are
@@ -2675,6 +2676,8 @@ fn programs_open_files_of_their_own(cx: &mut TestAppContext) {
     );
     ex("e pic.png", cx);
     assert_eq!(eval("opened", cx), path("pic.png"));
+    // The plugin screen can tell who did it.
+    assert!(eval(r#"(plugin-owner 'opener ".PNG")"#, cx).contains(":module \"user\""));
     assert_eq!(tab_titles(&ws, cx).len(), 1);
     assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
     // Whatever the case of the extension; and `open-file`, as the file
@@ -2728,6 +2731,80 @@ fn programs_open_files_of_their_own(cx: &mut TestAppContext) {
         cx.update(|_, cx| crate::script::opener(&project.path("x.svg"), cx))
             .is_none()
     );
+}
+
+#[gpui::test]
+fn the_image_viewer_example(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n"), ("c.svg", "<svg/>\n")]);
+    fs::create_dir_all(project.path("shots")).unwrap();
+    fs::write(project.path("shots/a.png"), decoded(PNG)).unwrap();
+    fs::write(project.path("b.png"), decoded(WIDE_PNG)).unwrap();
+    let (ws, cx) = open_with(&[IMAGES], &project, &["a.txt"], cx);
+    let whole = |name: &str| format!("{:?}", project.path(name).display().to_string());
+    let keys = |keys: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
+
+    // space i lists the project's pictures, and nothing else.
+    keys("space i", cx);
+    assert!(shown("images", cx));
+    let files = lisp("images-files", cx);
+    assert!(
+        files.contains("\"b.png\"") && files.contains("\"shots/a.png\""),
+        "{files}"
+    );
+    assert!(
+        files.contains("c.svg") && !files.contains("a.txt"),
+        "{files}"
+    );
+
+    // enter opens the selected one in a tab, by its whole path, told how
+    // large it is.
+    lisp(
+        r#"(set! images-selected (find-index (fn (p) (= p "b.png")) images-files))"#,
+        cx,
+    );
+    keys("enter", cx);
+    assert_eq!(tab_titles(&ws, cx).last().unwrap(), "b.png");
+    let arg = ws.read_with(cx, |ws, cx| ws.active_panel_tab(cx).map(|tab| tab.arg));
+    assert_eq!(arg.map(|arg| arg.to_string()), Some(whole("b.png")));
+    assert_eq!(
+        lisp(&format!("(get images-sizes {})", whole("b.png")), cx),
+        "(2 1)"
+    );
+
+    // Its keys zoom it: from fitted, from as large as it is.
+    let zoom =
+        |cx: &mut VisualTestContext| lisp(&format!("(get images-zooms {})", whole("b.png")), cx);
+    assert_eq!(zoom(cx), "nil");
+    keys("1", cx);
+    assert_eq!(zoom(cx), "100");
+    keys("= =", cx);
+    assert_eq!(zoom(cx), "156");
+    keys("-", cx);
+    assert_eq!(zoom(cx), "124");
+    keys("0", cx);
+    assert_eq!(zoom(cx), "nil");
+    keys("1", cx);
+    let path = project.path("b.png").display().to_string();
+    let selector: &'static str = Box::leak(format!("image {path}").into_boxed_str());
+    let drawn = cx.debug_bounds(selector).expect("drawn");
+    assert_eq!(drawn.size, gpui::size(px(2.), px(1.)));
+
+    // q closes it, and what was kept for it goes.
+    keys("q", cx);
+    assert_eq!(tab_titles(&ws, cx).len(), 1);
+    assert_eq!(lisp("images-zooms", cx), "nil");
+    assert_eq!(lisp("images-sizes", cx), "nil");
+
+    // :e of a picture opens its tab too, the same one as from the list;
+    // t there opens it as text.
+    keys(": e space c . s v g enter", cx);
+    assert_eq!(tab_titles(&ws, cx).last().unwrap(), "c.svg");
+    assert_eq!(active_file(&ws, cx), None);
+    keys("t", cx);
+    assert_eq!(active_file(&ws, cx), Some(project.path("c.svg")));
 }
 
 #[gpui::test]
@@ -5748,7 +5825,8 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
     let config = Project::new(&[(
         "init.mlisp",
-        "(use \"med:tree\")\n(use \"med:dired\")\n(use \"med:rss\")\n(use \"med:init\")\n",
+        "(use \"med:tree\")\n(use \"med:dired\")\n(use \"med:rss\")\n(use \"med:images\")\n\
+         (use \"med:init\")\n",
     )]);
     // Each a plugin in its own module, as it is installed; the ones
     // med:init leaves out first, for its space e to be oil's.
@@ -5778,6 +5856,8 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "tree",
             "dired-prompt",
             "newsticker",
+            "images",
+            "image",
             // What med:init `:requires`, in that order.
             "oil-confirm",
             "picker",
@@ -5883,6 +5963,8 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "tree",
             "dired-prompt",
             "newsticker",
+            "images",
+            "image",
             // What med:init `:requires`, in that order.
             "oil-confirm",
             "picker",

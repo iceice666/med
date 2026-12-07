@@ -91,8 +91,8 @@ GitHub 上的 repo 帶有 topic `med-plugin` 才會被找到：想讓別人找�
 想自己做一個畫面，可以用 `med:plugins` 用的這些函式：
 
 - `(plugins)`：init 檔上次執行以來 `use` 收到的插件，每個寫成 `(:name :source :ref :sha :installed :enabled :loaded :put-off :error :load-ms)`，`:put-off` 為 true 表示延到需要時才載入、還沒載入。
-- `(plugin-info name)`：一個插件的上述資料，加上它 `module` 表單寫的（`:description :requires :med`）、`:entry` 入口檔、`:exports` 的名稱，和它 `:did` 了什麼：每個是一個指令、鍵、panel、hook 或選項，寫成 `(:kind command :name "harpoon.mark" :counts true)`（鍵是 `:table` 和 `:keys`），之後被別人做了同樣的事的話 `:counts` 是 false。沒有這個名稱的插件時回傳 `nil`。
-- `(plugin-owner kind name)`：最後定義某個指令、panel 或選項，或綁定某個鍵的是誰：`(:plugin :module :file)`，不是插件做的（例如 init 檔自己）時 `:plugin` 是 `nil`。kind 是 `'command`、`'panel`、`'option` 或 `'key`；鍵的寫法和 `bind` 相同，例如 `'(normal "<Space>g")`。沒有程式做過的話回傳 `nil`。
+- `(plugin-info name)`：一個插件的上述資料，加上它 `module` 表單寫的（`:description :requires :med`）、`:entry` 入口檔、`:exports` 的名稱，和它 `:did` 了什麼：每個是一個指令、鍵、panel、hook、選項或 `open-with` 的副檔名，寫成 `(:kind command :name "harpoon.mark" :counts true)`（鍵是 `:table` 和 `:keys`，副檔名寫成 `(:kind opener :extension "png")`），之後被別人做了同樣的事的話 `:counts` 是 false。沒有這個名稱的插件時回傳 `nil`。
+- `(plugin-owner kind name)`：最後定義某個指令、panel 或選項、綁定某個鍵，或把某個副檔名交給 `open-with` 的是誰：`(:plugin :module :file)`，不是插件做的（例如 init 檔自己）時 `:plugin` 是 `nil`。kind 是 `'command`、`'panel`、`'option`、`'key` 或 `'opener`；鍵的寫法和 `bind` 相同，例如 `'(normal "<Space>g")`。沒有程式做過的話回傳 `nil`。
 - `(plugin-updates function)`：在背景抓取從 repo 安裝的插件，用一個 `(:name :source :from :to :log)` 的串列（沒有改變的 `:log` 是 `nil`；抓取失敗的寫成 `(:name :source :error)`）和 `nil` 呼叫函式，或是用 `nil` 和出了什麼錯呼叫。它只是告知：`:plugin.update!` 只會換到 `:plugin.update` 列出過的。
 - `(plugin-search query function)`：照上面說的找 repo，用 `(:repo :description :stars :updated :url)` 的串列和 `nil` 呼叫函式，或是用 `nil` 和出了什麼錯呼叫。和 `grep` 一樣，只回答最後一次的搜尋。
 - `(plugin-add source)`：打開 init 檔並在最後加上 `(use source)`，但不存檔；`source` 是 `"gh:owner/repo"` 或 `"owner/repo"`。init 檔已經用了它的話回傳 `false`。
