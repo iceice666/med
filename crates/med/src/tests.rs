@@ -2600,7 +2600,7 @@ fn the_user_defines_panels(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(defpanel 'x :at 'top (fn (panel) (col)))", cx),
-        "1:1: at: expected 'left, 'right, 'bottom, 'popup, 'full, 'status, 'title, got top"
+        "1:1: at: expected 'left, 'right, 'bottom, 'popup, 'full, 'status, 'title, 'tab, got top"
     );
     assert_eq!(
         eval("(defpanel 'x :colour 1 (fn (panel) (col)))", cx),
@@ -2694,6 +2694,115 @@ fn runs_an_init_file(cx: &mut TestAppContext) {
             .starts_with(&format!("{}: ", missing.display()))
     );
     assert_eq!(cx.update(|_, cx| crate::script::take_message(cx)), None);
+}
+
+#[gpui::test]
+fn panels_open_in_tabs(cx: &mut TestAppContext) {
+    use crate::session::Saved;
+    let project = Project::new(&[("a.txt", "a\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_here(&ws, source, cx);
+    let click = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        cx.simulate_click(point(px(x), px(y)), Modifiers::none());
+        cx.run_until_parked();
+    };
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+    let active_panel = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, _| {
+            ws.active_item().is_some_and(|item| item.panel().is_some())
+        })
+    };
+
+    // A panel for tabs: each tab is told the value it was opened with.
+    eval("(def clicked nil)", cx);
+    assert_eq!(
+        eval(
+            r#"(defpanel 'pr :at 'tab
+                 (fn (panel)
+                   (col :width 'full :height 'full
+                     (text (str "PR " (get panel :arg)) :height 300
+                           :on-click (fn ()
+                                       (set! clicked (list (get panel :arg)
+                                                           (get panel :tab)
+                                                           (get panel :file))))))))"#,
+            cx
+        ),
+        "\"pr\""
+    );
+
+    // It opens in a tab of the pane being edited, after the file, and has
+    // the keys.
+    let one = eval(r#"(open-panel-tab 'pr 1 :title "PR 1")"#, cx);
+    assert!(one.parse::<u64>().is_ok(), "{one}");
+    assert_eq!(tab_titles(&ws, cx).last().unwrap(), "PR 1");
+    assert_eq!(tab_titles(&ws, cx).len(), 2);
+    assert!(active_panel(cx));
+    assert!(ws.read_with(cx, |ws, _| ws.active_editor().is_none()));
+    click(width / 2., TITLE + 120., cx);
+    // A tab is no file's.
+    assert_eq!(eval("clicked", cx), format!("(1 {one} nil)"));
+
+    // Another, with a value of its own, beside it: the two side by side.
+    let two = eval("(open-panel-tab 'pr 2 :split 'right)", cx);
+    assert_ne!(one, two);
+    assert_eq!(panes(&ws, cx).len(), 2);
+    // Without a title, the tab is called after its panel.
+    assert_eq!(tab_titles(&ws, cx), ["pr"]);
+    click(width * 3. / 4., TITLE + 120., cx);
+    assert_eq!(eval("clicked", cx), format!("(2 {two} nil)"));
+    click(width / 4., TITLE + 120., cx);
+    assert_eq!(eval("clicked", cx), format!("(1 {one} nil)"));
+
+    // The same panel and value again is the same tab: brought over to the
+    // pane being edited, its title kept. The pane it left shows the file.
+    eval("(run \"workspace.next_pane\")", cx);
+    assert_eq!(eval("(open-panel-tab 'pr 1)", cx), one);
+    assert_eq!(tab_titles(&ws, cx), ["pr", "PR 1"]);
+    assert!(active_panel(cx));
+    eval("(run \"workspace.next_pane\")", cx);
+    assert_eq!(tab_titles(&ws, cx), ["a.txt"]);
+    // A value is compared by what it is, not by being the same one, and
+    // a title of nil is none.
+    eval("(open-panel-tab 'pr '(3 \"x\"))", cx);
+    let three = eval("(open-panel-tab 'pr (list 3 \"x\") :title nil)", cx);
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "pr"]);
+
+    // The tabs are not kept for next time: only the file is.
+    fn files(saved: &Saved) -> Vec<String> {
+        match saved {
+            Saved::Pane(pane) => pane
+                .tabs
+                .iter()
+                .map(|tab| tab.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect(),
+            Saved::Split(_, parts) => parts.iter().flat_map(files).collect(),
+        }
+    }
+    let saved = ws.read_with(cx, |ws, cx| ws.session(cx).map(|session| session.layout));
+    assert_eq!(files(&saved.unwrap()), ["a.txt"]);
+
+    // Closing one by its number, wherever it is.
+    assert_eq!(eval(&format!("(close-panel-tab {one})"), cx), "true");
+    assert_eq!(eval(&format!("(close-panel-tab {one})"), cx), "false");
+    assert_eq!(eval(&format!("(close-panel-tab {three})"), cx), "true");
+    assert_eq!(tab_titles(&ws, cx), ["a.txt"]);
+    eval("(run \"workspace.next_pane\")", cx);
+    assert_eq!(tab_titles(&ws, cx), ["pr"]);
+
+    // A panel for tabs is never put up beside the editor, and one beside
+    // it never opens in a tab.
+    assert!(eval("(show-panel 'pr)", cx).contains("open-panel-tab opens it"));
+    assert!(eval("(focus-panel 'pr)", cx).contains("open-panel-tab opens it"));
+    assert!(
+        eval(
+            "(defpanel 'up :at 'tab :shown true (fn (panel) (text \"x\")))",
+            cx
+        )
+        .contains("never shown")
+    );
+    eval("(defpanel 'side :at 'right (fn (panel) (text \"x\")))", cx);
+    assert!(eval("(open-panel-tab 'side)", cx).contains("not a panel for tabs"));
+    assert!(eval("(open-panel-tab 'pr 1 :at 'left)", cx).contains("not an option"));
 }
 
 #[gpui::test]

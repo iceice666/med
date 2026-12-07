@@ -16,14 +16,24 @@
 //! (bind 'notes "q" "user.close-notes")
 //! ```
 //!
+//! A panel defined `:at 'tab` is opened in tabs instead, one for each
+//! value it is opened with, which its layout reads as `:arg`:
+//!
+//! ```lisp
+//! (defpanel 'pr :at 'tab (fn (panel) (text (str "PR " (get panel :arg)))))
+//! (def tab (open-panel-tab 'pr 12 :title "PR 12" :split 'right))
+//! (close-panel-tab tab)
+//! ```
+//!
 //! A panel is at the `'left` or `'right` of the editor, at the `'bottom`
 //! of the window, as tall as what is in it, a `'popup` over the editor,
 //! which a click beside it or escape puts away, `'full`, in place of
 //! the editor, or `'status` or `'title`, in place of what the window's
 //! status bar or title bar shows, which a bar's layout is told
-//! (`Workspace::bar_vars`). Its layout is written as in `panel.rs` and gets a
-//! `panel` with `:name`, `:file` (the file being edited, or nil), `:root`
-//! and `:focused`.
+//! (`Workspace::bar_vars`), or `'tab`, in tabs of the panes. Its layout is
+//! written as in `panel.rs` and gets a `panel` with `:name`, `:file` (the
+//! file being edited, or nil, always in a tab), `:root` and `:focused`; in
+//! a tab, `:arg` and its number, `:tab`, too.
 //!
 //! What a panel shows beyond that is the program's own: values it keeps
 //! with `def` and changes with `set!`, from the function it gives
@@ -37,6 +47,7 @@
 
 use crate::commands::Args;
 use crate::keymap::{KeySequence, Press, panel_key};
+use crate::pane::Axis;
 use crate::panel::{self, Click, InputSpec, Layouts, Node, Vars};
 use crate::script;
 use crate::workspace::Workspace;
@@ -63,6 +74,9 @@ pub enum At {
     Status,
     /// In place of what the title bar shows, at the top of the window.
     Title,
+    /// In a tab of a pane, as many as are opened (`open-panel-tab`), each
+    /// with a value of its own: never put up beside the editor.
+    Tab,
 }
 
 impl At {
@@ -132,9 +146,10 @@ impl UserPanels {
     /// The panels to draw now in the window of `ws`.
     pub fn shown(&self, ws: Option<EntityId>) -> impl Iterator<Item = &UserPanel> {
         let up = self.up(ws);
+        // One that was up before it was made a panel for tabs is not.
         self.panels
             .iter()
-            .filter(move |panel| up.contains(&panel.name))
+            .filter(move |panel| panel.at != At::Tab && up.contains(&panel.name))
     }
 
     /// Where the panel `name` is drawn, if it is defined.
@@ -263,6 +278,29 @@ fn defined(value: &Value, cx: &App) -> Result<SharedString, Error> {
     }
 }
 
+/// The panel `value` names, which is put up beside the editor: not one for
+/// tabs, which has a view for each tab.
+fn beside(value: &Value, cx: &App) -> Result<SharedString, Error> {
+    let name = defined(value, cx)?;
+    if cx.global::<UserPanels>().at(&name) == Some(At::Tab) {
+        return Err(failed(format!(
+            "{name} is a panel for tabs: open-panel-tab opens it"
+        )));
+    }
+    Ok(name)
+}
+
+/// The panel `value` names, which is opened in tabs.
+fn for_tabs(value: &Value, cx: &App) -> Result<SharedString, Error> {
+    let name = defined(value, cx)?;
+    if cx.global::<UserPanels>().at(&name) != Some(At::Tab) {
+        return Err(failed(format!(
+            "{name} is not a panel for tabs (defpanel :at 'tab)"
+        )));
+    }
+    Ok(name)
+}
+
 /// Show or hide a panel: `shown` says which from how it is now.
 fn set_shown(
     call: &mut med_lisp::Call<'_>,
@@ -270,7 +308,7 @@ fn set_shown(
     shown: fn(bool) -> bool,
 ) -> Result<Value, Error> {
     let cx = script::app(call)?;
-    let name = defined(name, cx)?;
+    let name = beside(name, cx)?;
     let ws = script::origin_id(cx);
     let panels = cx.global_mut::<UserPanels>();
     let show = shown(panels.is_shown(&name, ws));
@@ -296,7 +334,8 @@ fn view_of(name: &SharedString, cx: &mut App) -> Result<Entity<PanelView>, Error
 
 pub(crate) fn define_functions(interp: &mut Interp) {
     // (defpanel name options... function): options are :at ('left 'right
-    // 'bottom 'popup 'full, and 'status and 'title for the window's bars),
+    // 'bottom 'popup 'full, 'status and 'title for the window's bars, and
+    // 'tab for one opened in tabs with `open-panel-tab`),
     // :width, :shown to have it up from the start, and
     // :contexts, the key tables it looks its keys up in.
     interp.define_native("defpanel", Arity::at_least(2), |call, args| {
@@ -329,6 +368,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
                         ("full", At::Full),
                         ("status", At::Status),
                         ("title", At::Title),
+                        ("tab", At::Tab),
                     ];
                     at = panel::choice("at", value, &places)?;
                 }
@@ -353,6 +393,11 @@ pub(crate) fn define_functions(interp: &mut Interp) {
             }
         }
         let width = width.unwrap_or(if at == At::Popup { 480. } else { 260. });
+        if at == At::Tab && shown {
+            return Err(failed(format!(
+                "defpanel: {name} is for tabs, which open-panel-tab opens, and is never shown"
+            )));
+        }
 
         let cx = script::app(call)?;
         // Its keys would go to the buffers' table of that name.
@@ -402,7 +447,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
     // goes to its input if it has one.
     interp.define_native("focus-panel", 1, |call, args| {
         let cx = script::app(call)?;
-        let name = defined(&args[0], cx)?;
+        let name = beside(&args[0], cx)?;
         let ws = script::origin_id(cx);
         cx.global_mut::<UserPanels>().show(&name, ws);
         let focused = script::in_workspace(cx, |workspace, window, cx| {
@@ -419,7 +464,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
     // (panel-focused? name): whether the panel has the keyboard.
     interp.define_native("panel-focused?", 1, |call, args| {
         let cx = script::app(call)?;
-        let name = defined(&args[0], cx)?;
+        let name = beside(&args[0], cx)?;
         let focused = script::in_workspace(cx, |workspace, window, cx| {
             let view = workspace.panel_view(&name, cx);
             view.read(cx).has_focus(window, cx)
@@ -427,10 +472,70 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         Ok(Value::Bool(focused.unwrap_or(false)))
     });
 
+    // (open-panel-tab name [arg] [:title title] [:split 'right|'down]): go
+    // to the tab of the panel `name` (one with `:at 'tab`) opened with
+    // `arg`, or open one, in the pane being edited, or with :split in a
+    // pane split off from it. Its layout reads `arg` as `:arg`. The tab is
+    // called `title`, or the panel's name. Gives the tab's number.
+    interp.define_native("open-panel-tab", Arity::at_least(1), |call, args| {
+        // An odd number after the name: the first is the value.
+        let rest = &args[1..];
+        let (arg, options) = match rest.len() % 2 {
+            1 => (rest[0].clone(), &rest[1..]),
+            _ => (Value::Nil, rest),
+        };
+        let (mut title, mut split) = (None, None);
+        for option in options.chunks(2) {
+            let [Value::Keyword(key), value] = option else {
+                return Err(failed(format!(
+                    "open-panel-tab: expected an option and its value, got {}",
+                    option[0]
+                )));
+            };
+            match &*key.name() {
+                "title" => {
+                    title = match value {
+                        Value::Nil => None,
+                        title => Some(SharedString::from(title.display())),
+                    }
+                }
+                "split" => {
+                    let ways = [("right", Axis::Row), ("down", Axis::Column)];
+                    split = Some(panel::choice("split", value, &ways)?);
+                }
+                other => {
+                    return Err(failed(format!(
+                        "{other} is not an option of open-panel-tab (title split)"
+                    )));
+                }
+            }
+        }
+        let cx = script::app(call)?;
+        let name = for_tabs(&args[0], cx)?;
+        let opened = script::in_workspace(cx, |workspace, window, cx| {
+            workspace.open_panel_tab(name.clone(), arg, title, split, window, cx)
+        });
+        match opened {
+            Some(id) => Ok(Value::from(id as i64)),
+            None => Err(failed(format!("there is no window to open {name} in"))),
+        }
+    });
+
+    // (close-panel-tab id): close the tab of a panel that `open-panel-tab`
+    // gave the number of. False if there is no such tab.
+    interp.define_native("close-panel-tab", 1, |call, args| {
+        let id = args[0].as_int()?;
+        let cx = script::app(call)?;
+        let closed = script::in_workspace(cx, |workspace, window, cx| {
+            u64::try_from(id).is_ok_and(|id| workspace.close_panel_tab(id, window, cx))
+        });
+        Ok(Value::Bool(closed.unwrap_or(false)))
+    });
+
     // (input-text panel input): what is typed in an input of the panel.
     interp.define_native("input-text", 2, |call, args| {
         let cx = script::app(call)?;
-        let name = defined(&args[0], cx)?;
+        let name = beside(&args[0], cx)?;
         let Some(input) = panel::word(&args[1]) else {
             return Err(panel::wrong("input-text", "the name of an input", &args[1]));
         };
@@ -443,7 +548,7 @@ pub(crate) fn define_functions(interp: &mut Interp) {
     interp.define_native("set-input", 3, |call, args| {
         let text = args[2].display();
         let cx = script::app(call)?;
-        let name = defined(&args[0], cx)?;
+        let name = beside(&args[0], cx)?;
         let Some(input) = panel::word(&args[1]) else {
             return Err(panel::wrong("set-input", "the name of an input", &args[1]));
         };
@@ -501,6 +606,18 @@ pub struct PanelView {
     wants_input: bool,
     /// Where the keyboard was when the panel took it.
     return_to: Option<FocusHandle>,
+    /// What a panel in a tab is of its own, `None` for one beside the
+    /// editor.
+    tab: Option<PanelTab>,
+}
+
+/// What one tab of a panel for tabs has that another of the same panel
+/// does not.
+pub(crate) struct PanelTab {
+    /// The value it was opened with, which its layout reads as `:arg`:
+    /// with its panel's name, what tells one tab from another.
+    pub arg: Value,
+    pub title: SharedString,
 }
 
 impl PanelView {
@@ -519,7 +636,41 @@ impl PanelView {
             lists: RefCell::default(),
             wants_input: false,
             return_to: None,
+            tab: None,
         }
+    }
+
+    /// The view of a tab of the panel `name`, opened with `arg`.
+    pub(crate) fn tab(
+        name: SharedString,
+        arg: Value,
+        title: SharedString,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            tab: Some(PanelTab { arg, title }),
+            ..Self::new(name, workspace, cx)
+        }
+    }
+
+    pub(crate) fn name(&self) -> &SharedString {
+        &self.name
+    }
+
+    /// What it has as a tab, if it is one.
+    pub(crate) fn panel_tab(&self) -> Option<&PanelTab> {
+        self.tab.as_ref()
+    }
+
+    pub(crate) fn set_title(&mut self, title: SharedString) {
+        if let Some(tab) = &mut self.tab {
+            tab.title = title;
+        }
+    }
+
+    pub(crate) fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
     }
 
     /// Whether `handle` is the panel's or one of its inputs'.
@@ -781,8 +932,8 @@ impl PanelView {
     }
 
     /// What a layout can draw from: `:name`, `:file`, `:root` and
-    /// `:focused`.
-    fn vars(&self, window: &Window, cx: &App) -> Vars {
+    /// `:focused`; in a tab, `:arg` and `:tab` too, and no `:file`.
+    fn vars(&self, window: &Window, cx: &Context<Self>) -> Vars {
         let read = |workspace: &Workspace, cx: &App| {
             let file = workspace
                 .active_editor()
@@ -790,12 +941,19 @@ impl PanelView {
             (file, workspace.root().to_path_buf())
         };
         let (file, root) = self.workspace.read_with(cx, read).ok().unzip();
+        // A tab is no file's: what it shows is its own.
+        let file = file.flatten().filter(|_| self.tab.is_none());
         let path = |path: std::path::PathBuf| Value::from(path.display().to_string());
         let vars = Vars::default()
             .set("name", self.name.as_ref())
-            .set("file", file.flatten().map_or(Value::Nil, path))
+            .set("file", file.map_or(Value::Nil, path))
             .set("root", root.map_or(Value::Nil, path))
             .set("focused", self.has_focus(window, cx));
+        if let Some(tab) = &self.tab {
+            return vars
+                .set("arg", tab.arg.clone())
+                .set("tab", cx.entity_id().as_u64() as i64);
+        }
         // A bar is told what the window's own would show.
         if !cx
             .global::<UserPanels>()

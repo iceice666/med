@@ -113,6 +113,8 @@ pub(crate) enum Item {
         /// tab shows and the keys go to instead.
         normal: Option<Entity<Editor>>,
     },
+    /// A panel for tabs, `open-panel-tab`'s.
+    Panel(Entity<PanelView>),
 }
 
 /// A tab is the same tab whatever mode its terminal is in.
@@ -121,6 +123,7 @@ impl PartialEq for Item {
         match (self, other) {
             (Item::Editor(a), Item::Editor(b)) => a == b,
             (Item::Terminal { view: a, .. }, Item::Terminal { view: b, .. }) => a == b,
+            (Item::Panel(a), Item::Panel(b)) => a == b,
             _ => false,
         }
     }
@@ -145,13 +148,21 @@ impl Item {
         match self {
             Item::Editor(editor) => Some(editor),
             Item::Terminal { normal, .. } => normal.as_ref(),
+            Item::Panel(_) => None,
         }
     }
 
     pub(crate) fn terminal(&self) -> Option<&Entity<TermView>> {
         match self {
             Item::Terminal { view, .. } => Some(view),
-            Item::Editor(_) => None,
+            Item::Editor(_) | Item::Panel(_) => None,
+        }
+    }
+
+    pub(crate) fn panel(&self) -> Option<&Entity<PanelView>> {
+        match self {
+            Item::Panel(view) => Some(view),
+            Item::Editor(_) | Item::Terminal { .. } => None,
         }
     }
 
@@ -167,14 +178,19 @@ impl Item {
         match self {
             Item::Editor(editor) => editor.read(cx).title(),
             Item::Terminal { view, .. } => view.read(cx).title(),
+            Item::Panel(view) => {
+                let view = view.read(cx);
+                let title = view.panel_tab().map(|tab| &tab.title);
+                title.unwrap_or(view.name()).to_string()
+            }
         }
     }
 
-    /// Unsaved work: a terminal's copy is never that.
+    /// Unsaved work: a terminal's copy, or a panel, is never that.
     fn is_dirty(&self, cx: &App) -> bool {
         match self {
             Item::Editor(editor) => editor.read(cx).is_dirty(),
-            Item::Terminal { .. } => false,
+            Item::Terminal { .. } | Item::Panel(_) => false,
         }
     }
 
@@ -182,7 +198,7 @@ impl Item {
     fn is_pristine(&self, cx: &App) -> bool {
         match self {
             Item::Editor(editor) => editor.read(cx).is_pristine(),
-            Item::Terminal { .. } => false,
+            Item::Terminal { .. } | Item::Panel(_) => false,
         }
     }
 
@@ -194,6 +210,7 @@ impl Item {
                 ..
             } => editor.read(cx).focus_handle(cx),
             Item::Terminal { view, normal: None } => view.read(cx).focus_handle(cx),
+            Item::Panel(view) => view.read(cx).focus_handle().clone(),
         }
     }
 
@@ -202,6 +219,7 @@ impl Item {
         match self {
             Item::Editor(editor) => editor.update(cx, |editor, cx| editor.close(cx)),
             Item::Terminal { view, .. } => view.update(cx, |terminal, _| terminal.close()),
+            Item::Panel(_) => {}
         }
     }
 
@@ -213,6 +231,7 @@ impl Item {
                 ..
             } => editor.clone().into_any_element(),
             Item::Terminal { view, normal: None } => view.clone().into_any_element(),
+            Item::Panel(view) => view.clone().into_any_element(),
         }
     }
 }
@@ -238,6 +257,12 @@ pub(crate) struct TerminalInfo {
 
 /// The number a program knows a terminal by.
 pub(crate) fn terminal_id(view: &Entity<TermView>) -> u64 {
+    view.entity_id().as_u64()
+}
+
+/// The number a program knows a panel's tab by, which its layout is told
+/// as `:tab`.
+pub(crate) fn panel_tab_id(view: &Entity<PanelView>) -> u64 {
     view.entity_id().as_u64()
 }
 
@@ -448,7 +473,7 @@ impl Workspace {
         // a program's.
         self.find_item(|item| match item {
             Item::Editor(editor) => which(editor.read(cx)),
-            Item::Terminal { .. } => false,
+            Item::Terminal { .. } | Item::Panel(_) => false,
         })
     }
 
@@ -712,6 +737,9 @@ impl Workspace {
     fn title(&self, cx: &App) -> String {
         if let Some(terminal) = self.active_item().and_then(Item::live_terminal) {
             return format!("{} — med", terminal.read(cx).title());
+        }
+        if let Some(panel @ Item::Panel(_)) = self.active_item() {
+            return format!("{} — med", panel.title(cx));
         }
         let Some(editor) = self.active_editor().map(|editor| editor.read(cx)) else {
             return "med".to_string();
@@ -1257,6 +1285,76 @@ impl Workspace {
         true
     }
 
+    /// Go to the tab of the panel `name` opened with `arg`, or open one,
+    /// in the focused pane or, given `split`, in a pane split off from it.
+    /// Given a title, the tab has it from now on. The tab's number.
+    pub(crate) fn open_panel_tab(
+        &mut self,
+        name: SharedString,
+        arg: med_lisp::Value,
+        title: Option<SharedString>,
+        split: Option<Axis>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let found = self.find_item(|item| {
+            item.panel().is_some_and(|view| {
+                let view = view.read(cx);
+                *view.name() == name && view.panel_tab().is_some_and(|tab| tab.arg == arg)
+            })
+        });
+        let item = match found {
+            Some((pane, tab)) => {
+                let item = self.panes[pane].tabs[tab].clone();
+                if let (Some(title), Some(view)) = (title, item.panel()) {
+                    view.update(cx, |view, _| view.set_title(title));
+                }
+                if split.is_none() {
+                    let index = self.bring_tab(pane, tab, window, cx);
+                    self.activate(index, window, cx);
+                    return item.panel().map_or(0, panel_tab_id);
+                }
+                self.take_tab(pane, tab, window, cx)
+            }
+            None => {
+                let workspace = cx.weak_entity();
+                let title = title.unwrap_or_else(|| name.clone());
+                Item::Panel(cx.new(|cx| PanelView::tab(name, arg, title, workspace, cx)))
+            }
+        };
+        let id = item.panel().map_or(0, panel_tab_id);
+        match split {
+            Some(axis) => self.split_with(axis, item, window, cx),
+            None => {
+                let index = self.place_tab(item, cx);
+                self.activate(index, window, cx);
+            }
+        }
+        id
+    }
+
+    /// Close the tab of a panel numbered `id`. False if there is no such
+    /// tab.
+    pub(crate) fn close_panel_tab(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let found = self.find_item(|item| item.panel().is_some_and(|v| panel_tab_id(v) == id));
+        let Some((pane, tab)) = found else {
+            return false;
+        };
+        let other = (pane != self.focused).then(|| self.panes[self.focused].id);
+        self.focused = pane;
+        self.close_tab(tab, true, window, cx);
+        // The keys stay where they were, if that pane is still there.
+        if let Some(index) = other.and_then(|id| self.pane_index(id)) {
+            self.focus_pane(index, window, cx);
+        }
+        true
+    }
+
     fn on_terminal_event(
         &mut self,
         terminal: &Entity<TermView>,
@@ -1453,6 +1551,19 @@ impl Workspace {
         if pane == self.focused {
             return tab;
         }
+        let item = self.take_tab(pane, tab, window, cx);
+        self.place_tab(item, cx)
+    }
+
+    /// Take the tab `tab` out of the pane `pane`, which shows the tab
+    /// before it, or an empty one if that was its only one.
+    fn take_tab(
+        &mut self,
+        pane: usize,
+        tab: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Item {
         let other = &mut self.panes[pane];
         let item = other.tabs.remove(tab);
         if tab < other.active || other.active >= other.tabs.len() {
@@ -1462,7 +1573,7 @@ impl Workspace {
             let empty = self.empty_editor(window, cx);
             self.panes[pane].tabs.push(Item::Editor(empty));
         }
-        self.place_tab(item, cx)
+        item
     }
 
     // ---- session -------------------------------------------------------
@@ -1494,7 +1605,8 @@ impl Workspace {
                                 .filter(|_| editor.scratch.is_none())
                                 .map(|path| (path, editor.cursor_position()))
                         }
-                        Item::Terminal { .. } => None,
+                        // Kept in its place, so that the tab shown is.
+                        Item::Terminal { .. } | Item::Panel(_) => None,
                     };
                     let (path, (line, col)) = file.unwrap_or_default();
                     SavedTab {
@@ -1795,7 +1907,7 @@ impl Workspace {
             .flat_map(|index| self.panes[index].tabs.iter())
             .filter_map(|item| match item {
                 Item::Editor(editor) => Some(editor.read(cx)),
-                Item::Terminal { .. } => None,
+                Item::Terminal { .. } | Item::Panel(_) => None,
             })
             .filter_map(|editor| {
                 let scratch = editor.scratch.as_ref()?;
