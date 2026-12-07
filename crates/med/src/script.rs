@@ -181,6 +181,9 @@ pub struct Script {
     drawing: bool,
     /// The functions to call when something happens, by what happens.
     hooks: HashMap<&'static str, Vec<Value>>,
+    /// The functions that open files of each extension (lowercase, no
+    /// dot) in place of an editor: `open-with`'s.
+    openers: HashMap<String, Value>,
     /// What `after` is waiting to call, by the number it gave `cancel`.
     timers: HashMap<i64, Task<()>>,
     /// The number the last timer got.
@@ -264,6 +267,8 @@ pub(crate) enum Thing {
     Panel(String),
     Hook(String),
     Option(String),
+    /// An extension a function opens files of, as `open-with` gave it.
+    Opener(String),
 }
 
 /// Remember that the running program did `thing`.
@@ -370,6 +375,7 @@ pub fn init(cx: &mut App) {
         origin: None,
         drawing: false,
         hooks: HashMap::new(),
+        openers: HashMap::new(),
         timers: HashMap::new(),
         last_timer: 0,
         loading: Vec::new(),
@@ -403,6 +409,7 @@ fn reset_all(cx: &mut App) {
     script.interp = Some(new_interp());
     script.generation += 1;
     script.hooks.clear();
+    script.openers.clear();
     script.timers.clear();
     script.app_keys.clear();
     script.owners.clear();
@@ -738,6 +745,27 @@ pub fn run_hook(
         Ok(None)
     });
     true
+}
+
+/// The function `open-with` gave for files like `path`, if any.
+pub(crate) fn opener(path: &Path, cx: &App) -> Option<Value> {
+    let extension = path.extension()?.to_str()?.to_lowercase();
+    cx.global::<Script>().openers.get(&extension).cloned()
+}
+
+/// Call `function` with `args` for a workspace, once the workspace is
+/// done with what it is doing now. What goes wrong is said in its status
+/// bar.
+pub(crate) fn call_later(
+    function: Value,
+    args: Vec<Value>,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) {
+    start(window, cx, move |interp, cx| {
+        interp.call(&function, &args, cx)?;
+        Ok(None)
+    });
 }
 
 /// What the `keys-pending` hook is called with while a command is half
@@ -2198,6 +2226,69 @@ fn define_functions(interp: &mut Interp) {
         let cx = app(call)?;
         let opened = in_workspace(cx, |workspace, window, cx| {
             workspace.open_at(&path, position, window, cx)
+        });
+        match opened {
+            Some(opened) => Ok(Value::Bool(opened)),
+            None => Err(failed("there is no window to open a file in")),
+        }
+    });
+
+    // (open-with extensions function): files with one of the extensions
+    // (a string or a list of them, any case, with or without the dot) are
+    // opened by calling the function with the file's absolute path, in
+    // place of an editor. nil for the function puts editors back.
+    interp.define_native("open-with", 2, |call, args| {
+        let given = match &args[0] {
+            Value::Str(_) => vec![args[0].clone()],
+            list @ Value::Pair(_) => list.to_vec()?,
+            other => {
+                return Err(failed(format!(
+                    "open-with: expected extensions, got {other}"
+                )));
+            }
+        };
+        let mut extensions = Vec::new();
+        for extension in &given {
+            let Value::Str(text) = extension else {
+                return Err(failed(format!(
+                    "open-with: expected an extension, got {extension}"
+                )));
+            };
+            match text.trim().trim_start_matches('.').to_lowercase() {
+                empty if empty.is_empty() => {
+                    return Err(failed("open-with: an extension cannot be empty"));
+                }
+                extension => extensions.push(extension),
+            }
+        }
+        let function = match &args[1] {
+            Value::Nil => None,
+            function @ (Value::Fn(_) | Value::Native(_)) => Some(function.clone()),
+            other => {
+                return Err(failed(format!(
+                    "open-with: expected a function or nil, got {other}"
+                )));
+            }
+        };
+        for extension in &extensions {
+            note_owner(call, Thing::Opener(extension.clone()))?;
+        }
+        let openers = &mut app(call)?.global_mut::<Script>().openers;
+        for extension in extensions {
+            match &function {
+                Some(function) => openers.insert(extension, function.clone()),
+                None => openers.remove(&extension),
+            };
+        }
+        Ok(Value::Nil)
+    });
+
+    // (open-as-text path): open the file in an editor even if `open-with`
+    // has a function for it, as for an SVG to change. True if it was.
+    interp.define_native("open-as-text", 1, |call, args| {
+        let path = PathBuf::from(args[0].as_str()?);
+        let opened = in_workspace(app(call)?, |workspace, window, cx| {
+            workspace.open_as_text(&path, window, cx)
         });
         match opened {
             Some(opened) => Ok(Value::Bool(opened)),

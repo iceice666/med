@@ -235,6 +235,10 @@ fn thing_fields(thing: &Thing) -> (&'static str, Vec<(&'static str, Value)>) {
         Thing::Panel(name) => ("panel", vec![("name", Value::from(name.as_str()))]),
         Thing::Hook(name) => ("hook", vec![("name", Value::from(name.as_str()))]),
         Thing::Option(name) => ("option", vec![("name", Value::from(name.as_str()))]),
+        Thing::Opener(extension) => (
+            "opener",
+            vec![("extension", Value::from(extension.as_str()))],
+        ),
         Thing::Key(table, keys) => (
             "key",
             vec![

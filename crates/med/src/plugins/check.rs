@@ -281,6 +281,7 @@ pub(super) fn described(thing: &Thing) -> String {
         Thing::Panel(name) => format!("panel {name}"),
         Thing::Hook(name) => format!("hook {name}"),
         Thing::Option(name) => format!("option {name}"),
+        Thing::Opener(extension) => format!("open-with {extension}"),
     }
 }
 

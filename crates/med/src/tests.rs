@@ -2635,6 +2635,102 @@ fn a_panels_images_are_its_own(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn programs_open_files_of_their_own(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        ("pic.svg", "<svg/>\n"),
+        ("two.svg", "<svg/>\n"),
+    ]);
+    fs::write(project.path("pic.png"), decoded(PNG)).unwrap();
+    fs::write(project.path("B.PNG"), decoded(PNG)).unwrap();
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| {
+        let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(&format!("eval {source}"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| ws.message.clone().unwrap_or_default())
+    };
+    // An ex command, and what the status bar says after it: `:eval`
+    // would say what its program comes to instead.
+    let ex = |command: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(command);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| ws.message.clone().unwrap_or_default())
+    };
+    let path = |name: &str| format!("{:?}", project.path(name).display().to_string());
+
+    // Without a program, a picture is no text.
+    assert!(ex("e pic.png", cx).contains("not a UTF-8 text file"));
+
+    // With one, it is the program's: it is told the absolute path, and
+    // no editor is opened.
+    eval("(def opened nil)", cx);
+    eval(
+        r#"(open-with '("png" ".SVG") (fn (path) (set! opened path)))"#,
+        cx,
+    );
+    ex("e pic.png", cx);
+    assert_eq!(eval("opened", cx), path("pic.png"));
+    assert_eq!(tab_titles(&ws, cx).len(), 1);
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+    // Whatever the case of the extension; and `open-file`, as the file
+    // tree and the picker do, says it was opened.
+    assert_eq!(eval(r#"(open-file "B.PNG")"#, cx), "true");
+    assert_eq!(eval("opened", cx), path("B.PNG"));
+
+    // An SVG can still be changed as text, and then stays in its tab.
+    eval("(set! opened nil)", cx);
+    assert_eq!(eval(r#"(open-as-text "pic.svg")"#, cx), "true");
+    assert_eq!(active_file(&ws, cx), Some(project.path("pic.svg")));
+    ex("e a.txt", cx);
+    assert_eq!(eval(r#"(open-file "pic.svg")"#, cx), "true");
+    assert_eq!(active_file(&ws, cx), Some(project.path("pic.svg")));
+    assert_eq!(tab_titles(&ws, cx).len(), 2);
+    assert_eq!(eval("opened", cx), "nil");
+
+    // From a viewer's tab, the command opens the file the tab shows.
+    eval(
+        r#"(defpanel 'viewer :at 'tab
+             (fn (panel) (text (get panel :arg))))"#,
+        cx,
+    );
+    eval(r#"(open-panel-tab 'viewer "two.svg")"#, cx);
+    eval(r#"(run "workspace.open_as_text")"#, cx);
+    assert_eq!(active_file(&ws, cx), Some(project.path("two.svg")));
+    assert_eq!(eval("opened", cx), "nil");
+    // A tab not opened with a path has none to open.
+    eval(r#"(open-panel-tab 'viewer 1)"#, cx);
+    eval(r#"(run "workspace.open_as_text")"#, cx);
+    assert_eq!(active_file(&ws, cx), None);
+
+    // What goes wrong in the program is said.
+    eval(r#"(open-with "png" (fn (path) (error "no viewer")))"#, cx);
+    assert!(ex("e pic.png", cx).contains("no viewer"));
+    // nil gives the files back to editors.
+    eval(r#"(open-with "png" nil)"#, cx);
+    assert!(ex("e pic.png", cx).contains("not a UTF-8 text file"));
+    // What it takes.
+    assert!(eval("(open-with 1 nil)", cx).contains("expected extensions"));
+    assert!(eval(r#"(open-with "" nil)"#, cx).contains("cannot be empty"));
+    assert!(eval(r#"(open-with "png" 1)"#, cx).contains("expected a function or nil"));
+
+    // Running the init file again forgets them.
+    assert!(
+        cx.update(|_, cx| crate::script::opener(&project.path("x.svg"), cx))
+            .is_some()
+    );
+    cx.update(|_, cx| crate::script::run_init(&project.path("nope.mlisp"), cx));
+    assert!(
+        cx.update(|_, cx| crate::script::opener(&project.path("x.svg"), cx))
+            .is_none()
+    );
+}
+
+#[gpui::test]
 fn the_user_defines_panels(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
     let (ws, cx) = open(&project, &["a.txt"], cx);

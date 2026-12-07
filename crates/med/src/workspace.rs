@@ -108,6 +108,15 @@ impl Pane {
     }
 }
 
+/// What became of a file `Workspace::open` was asked to open.
+enum Opened {
+    Editor(Entity<Editor>),
+    /// A program's `open-with` function was called with it.
+    ByProgram,
+    /// It could not be read: the status bar says why.
+    Failed,
+}
+
 /// What a tab has.
 #[derive(Clone)]
 pub(crate) enum Item {
@@ -1133,28 +1142,67 @@ impl Workspace {
     }
 
     /// Open `path` in a tab (or switch to the tab that already has it).
+    /// `None` if it cannot be read, or a program's `open-with` opens it.
     pub fn open_path(
         &mut self,
         path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Editor>> {
+        match self.open(path, true, window, cx) {
+            Opened::Editor(editor) => Some(editor),
+            Opened::ByProgram | Opened::Failed => None,
+        }
+    }
+
+    /// Open `path` in an editor even if `open-with` has a function for
+    /// files like it. True if it was.
+    pub(crate) fn open_as_text(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        matches!(self.open(path, false, window, cx), Opened::Editor(_))
+    }
+
+    /// Open `path`: in the tab that already has it, by the function
+    /// `open-with` gave for files like it if `by_program`, or in a new
+    /// editor.
+    fn open(
+        &mut self,
+        path: &Path,
+        by_program: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Opened {
         let path = if path.is_absolute() {
             path.to_path_buf()
         } else {
             self.root.join(path)
         };
         let path = path.canonicalize().unwrap_or(path);
+        // A file already open as text stays that way.
         if let Some((pane, tab)) =
             self.find_tab(cx, |editor| editor.path.as_deref() == Some(path.as_path()))
         {
             let index = self.bring_tab(pane, tab, window, cx);
             self.activate(index, window, cx);
-            return self.tabs().get(index).and_then(Item::editor).cloned();
+            return match self.tabs().get(index).and_then(Item::editor) {
+                Some(editor) => Opened::Editor(editor.clone()),
+                None => Opened::Failed,
+            };
         }
-        let editor = self.read_file(path, cx)?;
+        if by_program && let Some(function) = script::opener(&path, cx) {
+            let path = path.display().to_string();
+            script::call_later(function, vec![path.into()], window, cx);
+            return Opened::ByProgram;
+        }
+        let Some(editor) = self.read_file(path, cx) else {
+            return Opened::Failed;
+        };
         self.add_tab(editor.clone(), window, cx);
-        Some(editor)
+        Opened::Editor(editor)
     }
 
     /// An editor of the file at `path`, which is absolute, not yet in a
@@ -2582,14 +2630,16 @@ impl Workspace {
         if let Some((path, offset)) = here {
             self.push_jump(path, offset);
         }
-        match self.open_path(path, window, cx) {
-            Some(editor) => {
+        match self.open(path, true, window, cx) {
+            Opened::Editor(editor) => {
                 if let Some((line, col)) = position {
                     editor.update(cx, |editor, cx| editor.goto_line_col(line, col, cx));
                 }
                 true
             }
-            None => {
+            // The program's function will open it: it is opened.
+            Opened::ByProgram => true,
+            Opened::Failed => {
                 self.focus_editor(window, cx);
                 false
             }
@@ -3491,6 +3541,27 @@ pub(crate) fn register(commands: &mut Commands) {
                 ws.set_message("No file name", cx);
             } else {
                 ws.open_path(Path::new(&args.arg), window, cx);
+            }
+        }),
+    );
+    commands.register(
+        "workspace.open_as_text",
+        "Open the named file in an editor, even one open-with has a program open (without a name: the file the panel's tab shows)",
+        W(|ws, args, window, cx| {
+            // A viewer's tab is opened with its file's path.
+            let shown = || match ws.active_panel_tab(cx)?.arg {
+                med_lisp::Value::Str(path) => Some(path.to_string()),
+                _ => None,
+            };
+            let path = match args.arg.is_empty() {
+                false => Some(args.arg.clone()),
+                true => shown(),
+            };
+            match path {
+                Some(path) => {
+                    ws.open_as_text(Path::new(&path), window, cx);
+                }
+                None => ws.set_message("No file name", cx),
             }
         }),
     );
