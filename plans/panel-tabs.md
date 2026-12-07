@@ -165,7 +165,7 @@ tab 用的 `PanelView` 由 `Item` 擁有，不放進 `user_panels`。`user_panel
 - [x] **M3 生命週期**：`panel-tab-closed` hook；重載時的行為。測試 6、7。
 - [x] **M4 文件與範例**：`docs/lisp.md` 和 `docs/lisp.zh-TW.md`；GUI 實際測試；`(panes)` 的範例要加上 `:panel`（`docs/lisp.md` 約第 429 行）。（`examples/keys.mlisp` 的 `panel-tab` 表在 M2 已經加了。）GUI 實測時發現：開著輸入法（使用者用 Rime）時，panel 的 input 持有鍵盤期間打的字母會先交給輸入法，panel 的表看不到，所以 `<C-w>h` 的 `h` 被打進 input。修法：按鍵組合等下一個鍵時，panel 先把鍵盤從 input 拿回來，組合結束再還給 input（`PanelView::typing_in`）。單一字母的綁定在有 input 的 panel 裡仍然會被打進 input，這是輸入法的行為，側欄和 popup 也一樣，已寫進 `docs/lisp.md` 的「The keyboard」。
 - [x] **M4b 合併命令列之後的文件**：`docs/lisp.md` 和 `docs/lisp.zh-TW.md` 加上共用的 `panel` 表和 `workspace.command_line`（D9），並拿掉「分頁中打 `:` 不會開啟命令列」。（GUI 中按 `:` 尚未手動驗證，由 `panels_open_the_command_line` 測試涵蓋。）
-- [ ] **M5（可選）一個用到比較的範例**：例如把兩個 git commit 的變更開成兩個 tab 並排比較，驗證 API 夠不夠用。
+- [x] **M5（可選）一個用到比較的範例**：`med:git` 的 commits 中，enter 或 o 把 commit 的變更開成 tab，v 開在右邊的 pane，就能並排比較兩個 commit。API 夠用；只補了一處：`open-panel-tab` 的 `:split nil` 等於沒給，讓同一段程式可以選開在哪裡。
 
 ## 7. 待確認
 
