@@ -183,7 +183,12 @@ GIF、動態 WebP 交給 GPUI 的 `img` 照常播放，med 不另外處理。系
 - [x] **M1 `image` 節點**：`Content::Image`、`:fit`、loading 和 fallback、經過共用的 hover 和 on-click（`panel::finish`，`Div` 和 `Img` 共用）；`inputs()` 和 `describe` 的錯誤訊息；量 D6 的 layout 呼叫次數，寫進 D6。這一步先用全域的 asset 快取。M2 的一部分提前做了：`PreviewImages::from_dir`、相對路徑從根目錄算，`PanelView::sync_sources` 在每次畫之前比對根目錄，換了就重建。測試 1、2、3、8 在 `panels_draw_images`，`from_dir` 的單元測試在 `preview_images.rs`。
 - [x] **M2 來源與快取**：（`from_dir` 和相對路徑在 M1 做了）`PanelView` 自己的 `RetainAllImageCache`，包住整個 panel；檔案改了要重新載入（D5，下一次 render 才拿掉）；panel 的 `markdown` 用同一個來源；`image-size` 和 `imagesize` 相依套件（`Cargo.lock` 只多一行，沒有新的 crate）。測試 4、5、6、7、10 在 `a_panels_images_are_its_own`；「只有改過的檔案會被拿掉」和 `size` 的單元測試在 `preview_images.rs`。
 - [x] **M3（可選）`open-with` 和 `open-as-text`**：D9。`Workspace::open`（`open_path`、`open_at`、`open_as_text` 共用）回傳 `Opened::{Editor, ByProgram, Failed}`。`:e`、`open-file`（picker、tree、oil、dired 都用它）、跳到定義都經過它。測試 9 在 `programs_open_files_of_their_own`。
-- [ ] **M4 文件與範例**：`docs/lisp.md`、`docs/lisp.zh-TW.md`；`docs/plugins.md`、`docs/plugins.zh-TW.md` 的 `:did` 種類加上 `opener`；`examples/images.mlisp`：一個側欄 panel 用 `rows` 列出專案裡的圖片和縮圖，enter 或點一下開成 tab，v 開在右邊的 pane；tab 裡用 `+`、`-`、`0` 縮放（D7 的 `image-size` 加上 `:width`、`:height`）；有 M3 的話，再用 `open-with` 讓 `:e` 打開圖片。GUI 實測（§5 最後一段）。範例需要的 API 如果不夠，在這一步補上並記錄下來，跟 panel-tabs 的 M5 一樣。
+- [x] **M4 文件與範例**：`docs/lisp.md`、`docs/lisp.zh-TW.md`；`docs/plugins.md`、`docs/plugins.zh-TW.md` 的 `:did` 種類加上 `opener`；`examples/images.mlisp`：一個側欄 panel 用 `rows` 列出專案裡的圖片和縮圖，enter 或點一下開成 tab，v 開在右邊的 pane；tab 裡用 `+`、`-`、`0` 縮放（D7 的 `image-size` 加上 `:width`、`:height`）；有 M3 的話，再用 `open-with` 讓 `:e` 打開圖片。GUI 實測（§5 最後一段）。範例需要的 API 如果不夠，在這一步補上並記錄下來，跟 panel-tabs 的 M5 一樣。
+  - 完成時補上的 API：`plugin-owner` 也接受 `'opener`（副檔名前面的點會去掉、轉成小寫），這樣才查得到哪個插件註冊了某個副檔名的 opener。
+  - 範例另外列在 README、`docs/examples.md`（含 zh-TW）、`examples/init.mlisp` 的註解和預設 init 的文字裡；`med:init` 不會自動載入它，要自己 `(use "med:images")`。
+  - 測試：`the_image_viewer_example` 走過 space i、enter、`1`、`=`、`-`、`0`、`q`、`:e c.svg`、`t`；`the_examples_load_together` 也載入 `med:images`。
+  - GUI 實測（副本 app，`MED_EXAMPLES_DIR` 指到 checkout）：側欄縮圖（PNG、SVG、子資料夾裡的 PNG）都畫得出來；tab 的 fit（scale-down）、`1` 變 100% 都正常；點側欄的一列會開成新的 tab；標題列和狀態列在加了 `image_cache` 外層後也正常。`=`、`-` 背景送不進去，由測試涵蓋。
+  - 記憶體：只開幾張圖看不出問題，所以 D4 維持 `RetainAllImageCache`，暫時不做 LRU。
 
 ## 7. 已確認（2026-12-07）
 
