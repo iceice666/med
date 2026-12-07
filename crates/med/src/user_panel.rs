@@ -66,6 +66,7 @@ use med_lisp::{Arity, Error, ErrorKind, Interp, Value};
 use med_vim::Key;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The key table every panel in a tab looks its keys up in last, after its
@@ -711,6 +712,11 @@ pub struct PanelView {
     /// Where its images come from: relative paths are from the project's
     /// folder. Made when first drawn, and again if the folder changes.
     sources: Option<Arc<PreviewImages>>,
+    /// The pictures it has loaded, its own: they go when it goes.
+    images: Entity<RetainAllImageCache>,
+    /// Files whose pictures changed on disk, to be dropped from `images`
+    /// the next time it is drawn (that takes the window).
+    stale_images: Vec<PathBuf>,
 }
 
 /// What one tab of a panel for tabs has that another of the same panel
@@ -741,6 +747,8 @@ impl PanelView {
             tab: None,
             typing_in: None,
             sources: None,
+            images: RetainAllImageCache::new(cx),
+            stale_images: Vec::new(),
         }
     }
 
@@ -1077,6 +1085,30 @@ impl PanelView {
         }
     }
 
+    /// Where its images come from, once it has been drawn.
+    pub(crate) fn sources(&self) -> Option<&Arc<PreviewImages>> {
+        self.sources.as_ref()
+    }
+
+    /// The pictures it has loaded.
+    #[cfg(test)]
+    pub(crate) fn image_cache(&self) -> &Entity<RetainAllImageCache> {
+        &self.images
+    }
+
+    /// Files on disk changed: the pictures of those it shows are read
+    /// again.
+    pub(crate) fn forget_changed_images(&mut self, cx: &mut Context<Self>) {
+        let Some(sources) = &self.sources else {
+            return;
+        };
+        let changed = sources.changed_files();
+        if !changed.is_empty() {
+            self.stale_images.extend(changed);
+            cx.notify();
+        }
+    }
+
     /// Have the images' relative paths be from the project's folder, as
     /// it is now.
     fn sync_sources(&mut self, cx: &App) {
@@ -1152,6 +1184,11 @@ impl Render for PanelView {
         let vars = self.vars(window, cx);
         let name = self.name.clone();
         self.sync_sources(cx);
+        for path in std::mem::take(&mut self.stale_images) {
+            let resource = Resource::Path(path.into());
+            self.images
+                .update(cx, |images, cx| images.remove(&resource, window, cx));
+        }
         let body = match panel::layout(&name, vars, cx) {
             Ok(node) => {
                 self.sync_inputs(&node, window, cx);
@@ -1180,6 +1217,7 @@ impl Render for PanelView {
             // all the same: it sees the click before this does.)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .capture_key_down(cx.listener(Self::on_key_down))
-            .child(body)
+            // Every picture in it, Markdown's too, is the panel's own.
+            .child(image_cache(self.images.clone()).size_full().child(body))
     }
 }

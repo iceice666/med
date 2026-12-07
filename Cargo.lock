@@ -3981,6 +3981,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "imagesize 0.14.0",
  "lsp-types",
  "med-core",
  "med-git",

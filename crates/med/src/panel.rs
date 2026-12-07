@@ -26,6 +26,7 @@
 //! The panels themselves, where they go and what keys they take, are in
 //! `user_panel.rs`.
 
+use crate::preview_images::PreviewImages;
 use crate::script;
 use crate::user_panel::{PanelView, UserPanels};
 use gpui::component::input::Input;
@@ -685,6 +686,20 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         Ok(Value::foreign(node))
     });
 
+    // (image-size src): (width height) of the picture `image` would draw
+    // for `src`, read from the start of its file; nil for one on the web,
+    // or that cannot be read.
+    interp.define_native("image-size", 1, |call, args| {
+        let root = script::project_root(script::app(call)?).unwrap_or_default();
+        let size = PreviewImages::from_dir(root).size(&args[0].display());
+        Ok(match size {
+            Some((width, height)) => {
+                Value::list([Value::Int(width as i64), Value::Int(height as i64)])
+            }
+            None => Value::Nil,
+        })
+    });
+
     // (input name styles...): a line to type in, named so that the panel
     // can tell its inputs apart. Besides styles it takes `:placeholder`,
     // and `:on-change` and `:on-submit`, functions of the text.
@@ -1008,11 +1023,19 @@ fn build(
             // Its own id, so that two in a panel do not share what they
             // have parsed or how far they are scrolled.
             let id = ElementId::NamedInteger("markdown".into(), next(&draw.ids) as u64);
-            let view = TextView::markdown(id, text.clone()).scrollable(*scroll);
+            let mut markdown = TextView::markdown(id, text.clone()).scrollable(*scroll);
+            // Its pictures' paths are from the project's folder too.
+            if let Some(sources) = view.sources().cloned() {
+                markdown = markdown.image_source(move |url| sources.source(url));
+            }
             match scroll {
                 // The list it scrolls needs a height to fill.
-                true => div().flex().flex_col().min_h_0().child(view.size_full()),
-                false => div().child(view),
+                true => div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(markdown.size_full()),
+                false => div().child(markdown),
             }
         }
     };

@@ -18,6 +18,8 @@ gpui.workspace = true
 anyhow.workspace = true
 # The images a Markdown preview shows: `data:` URLs, and `%20` in paths.
 data-url = "0.3"
+# How large a picture is, for `image-size`: read from its first bytes.
+imagesize = "0.14"
 percent-encoding = "2"
 futures.workspace = true
 lsp-types.workspace = true

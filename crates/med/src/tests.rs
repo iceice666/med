@@ -2542,6 +2542,98 @@ fn panels_draw_images(cx: &mut TestAppContext) {
     assert_eq!(eval("clicks", cx), "1");
 }
 
+/// A picture two pixels wide and one high.
+const WIDE_PNG: &str = "data:image/png;base64,\
+    iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQv8BD/kD/YURmXYAAAAASUVORK5CYII=";
+
+fn decoded(url: &str) -> Vec<u8> {
+    data_url::DataUrl::process(url)
+        .unwrap()
+        .decode_to_vec()
+        .unwrap()
+        .0
+}
+
+#[gpui::test]
+fn a_panels_images_are_its_own(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    fs::write(project.path("shot.png"), decoded(PNG)).unwrap();
+    fs::write(project.path("other.png"), decoded(PNG)).unwrap();
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| {
+        let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(&format!("eval {source}"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| ws.message.clone().unwrap_or_default())
+    };
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+
+    // How large a picture is, without drawing it.
+    assert_eq!(eval(r#"(image-size "shot.png")"#, cx), "(1 1)");
+    assert_eq!(eval(&format!("(image-size {WIDE_PNG:?})"), cx), "(2 1)");
+    assert_eq!(eval(r#"(image-size "gone.png")"#, cx), "nil");
+    assert_eq!(eval(r#"(image-size "https://e.com/a.png")"#, cx), "nil");
+
+    // A tab with a picture, and Markdown with another: both by paths
+    // from the project's folder.
+    eval(
+        r#"(defpanel 'viewer :at 'tab
+             (fn (panel)
+               (col :width 'full :height 'full :align 'start
+                 (image (get panel :arg))
+                 (markdown "![other](other.png)"))))"#,
+        cx,
+    );
+    let id = eval(r#"(open-panel-tab 'viewer "shot.png")"#, cx);
+    let id: u64 = id.parse().unwrap_or_else(|_| panic!("{id}"));
+    redraw(cx);
+    let view = ws.read_with(cx, |ws, _| ws.panel_tab_view(id)).unwrap();
+    let images = view.read_with(cx, |view, _| view.image_cache().clone());
+    assert_eq!(images.read_with(cx, |images, _| images.len()), 2);
+    // The Markdown's picture is in the panel's own cache, by its path:
+    // taking that path out leaves one.
+    let other = gpui::Resource::Path(project.path("other.png").into());
+    cx.update(|window, cx| images.update(cx, |images, cx| images.remove(&other, window, cx)));
+    assert_eq!(images.read_with(cx, |images, _| images.len()), 1);
+    redraw(cx);
+    assert_eq!(images.read_with(cx, |images, _| images.len()), 2);
+    let drawn = cx.debug_bounds("image shot.png").unwrap();
+    assert_eq!(drawn.size, gpui::size(px(1.), px(1.)));
+
+    // A picture that changes on disk is read again, once med looks.
+    let shot = project.path("shot.png");
+    fs::write(&shot, decoded(WIDE_PNG)).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(10);
+    fs::File::options()
+        .write(true)
+        .open(&shot)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    redraw(cx);
+    let drawn = cx.debug_bounds("image shot.png").unwrap();
+    assert_eq!(drawn.size, gpui::size(px(1.), px(1.)));
+    eval(r#"(run "workspace.sync")"#, cx);
+    redraw(cx);
+    let drawn = cx.debug_bounds("image shot.png").unwrap();
+    assert_eq!(drawn.size, gpui::size(px(2.), px(1.)));
+    assert_eq!(eval(r#"(image-size "shot.png")"#, cx), "(2 1)");
+
+    // The pictures go with the tab.
+    let weak = images.downgrade();
+    drop((images, view));
+    eval(&format!("(close-panel-tab {id})"), cx);
+    redraw(cx);
+    assert!(weak.upgrade().is_none());
+}
+
 #[gpui::test]
 fn the_user_defines_panels(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);

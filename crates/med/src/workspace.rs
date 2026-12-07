@@ -657,6 +657,17 @@ impl Workspace {
     /// What is on disk is no longer what it was.
     fn files_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.read_branch(cx);
+        // The pictures panels show may be among them.
+        let tabs = self.panes.iter().flat_map(|pane| &pane.tabs);
+        let panels: Vec<Entity<PanelView>> = self
+            .user_panels
+            .values()
+            .chain(tabs.filter_map(Item::panel))
+            .cloned()
+            .collect();
+        for panel in panels {
+            panel.update(cx, |panel, cx| panel.forget_changed_images(cx));
+        }
         script::run_hook("files-changed", Vec::new(), window, cx);
     }
 

@@ -7,6 +7,7 @@ use gpui::{Image, ImageFormat, ImageSource, SharedUri};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 /// The images of one Markdown file.
 pub struct PreviewImages {
@@ -15,6 +16,9 @@ pub struct PreviewImages {
     /// The images in `data:` URLs, decoded once: an image is looked up on
     /// every frame. `None` for a URL that is no image.
     embedded: Mutex<HashMap<SharedUri, Option<Arc<Image>>>>,
+    /// The files shown, with when each was last changed as it was read:
+    /// to tell which have changed since.
+    files: Mutex<HashMap<PathBuf, Option<SystemTime>>>,
 }
 
 /// Where an image's URL points.
@@ -40,6 +44,7 @@ impl PreviewImages {
         Arc::new(Self {
             dir,
             embedded: Mutex::default(),
+            files: Mutex::default(),
         })
     }
 
@@ -51,7 +56,13 @@ impl PreviewImages {
     /// The image `url` gives.
     pub fn source(&self, url: &SharedUri) -> ImageSource {
         match place(&self.dir, url) {
-            Place::File(path) => path.into(),
+            Place::File(path) => {
+                let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+                if !files.contains_key(&path) {
+                    files.insert(path.clone(), modified(&path));
+                }
+                path.into()
+            }
             Place::Data => {
                 let mut embedded = self.embedded.lock().unwrap_or_else(|e| e.into_inner());
                 let image = embedded
@@ -64,6 +75,42 @@ impl PreviewImages {
             Place::Uri => url.clone().into(),
         }
     }
+}
+
+impl PreviewImages {
+    /// The files shown that changed on disk since they were read, or are
+    /// gone: forgotten, so that they are read again.
+    pub fn changed_files(&self) -> Vec<PathBuf> {
+        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        let changed: Vec<PathBuf> = files
+            .iter()
+            .filter(|(path, when)| modified(path) != **when)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in &changed {
+            files.remove(path);
+        }
+        changed
+    }
+
+    /// How wide and high the picture at `url` is, read from the start of
+    /// its file. `None` for one on the web, or that is none.
+    pub fn size(&self, url: &str) -> Option<(usize, usize)> {
+        let size = match place(&self.dir, url) {
+            Place::File(path) => imagesize::size(path).ok()?,
+            Place::Data => {
+                let (bytes, _) = data_url::DataUrl::process(url).ok()?.decode_to_vec().ok()?;
+                imagesize::blob_size(&bytes).ok()?
+            }
+            Place::Uri => return None,
+        };
+        Some((size.width, size.height))
+    }
+}
+
+/// When the file at `path` was last changed, if it is there.
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// Where `url`, in a file in `dir`, points.
@@ -172,6 +219,40 @@ mod tests {
             panic!("not a file");
         };
         assert_eq!(&*path, Path::new("/project/shots/a.png"));
+    }
+
+    #[test]
+    fn only_the_files_that_changed_are_forgotten() {
+        let dir = std::env::temp_dir().join(format!("med-images-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.png"), dir.join("b.png"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let images = PreviewImages::from_dir(dir.clone());
+        images.source(&SharedUri::from("a.png"));
+        images.source(&SharedUri::from("b.png"));
+        // A file not shown is none of its business.
+        assert_eq!(images.changed_files(), Vec::<PathBuf>::new());
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        let file = std::fs::File::options().write(true).open(&b).unwrap();
+        file.set_modified(later).unwrap();
+        assert_eq!(images.changed_files(), vec![b.clone()]);
+        // Forgotten until shown again.
+        assert_eq!(images.changed_files(), Vec::<PathBuf>::new());
+        std::fs::remove_file(&a).unwrap();
+        assert_eq!(images.changed_files(), vec![a]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_size_of_a_picture_is_read_from_its_start() {
+        let png = "data:image/png;base64,\
+            iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let images = PreviewImages::from_dir(PathBuf::from("/nowhere"));
+        assert_eq!(images.size(png), Some((1, 1)));
+        assert_eq!(images.size("a.png"), None);
+        assert_eq!(images.size("https://e.com/a.png"), None);
+        assert_eq!(images.size("data:text/plain,hello"), None);
     }
 
     #[test]
