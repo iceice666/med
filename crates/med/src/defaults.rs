@@ -58,7 +58,7 @@ pub const EX: &[(&[&str], &str)] = &[
 /// What the argument of a command is, for `Tab` to complete it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExArg {
-    /// A path, relative to the project's root.
+    /// A path, relative to the project's root, or from home as `~/`.
     File,
     /// A command, by any of its names.
     Command,

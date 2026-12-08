@@ -3551,6 +3551,17 @@ fn render_cmdline(editor_entity: Entity<Editor>, cx: &App) -> Div {
         .child(tail)
 }
 
+/// A path given to an ex command, with `~` as the home directory: what
+/// `Tab` completes it to. Anything else as it is.
+fn from_home(arg: &str) -> PathBuf {
+    match (arg.strip_prefix('~'), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            PathBuf::from(home).join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(arg),
+    }
+}
+
 pub(crate) fn register(commands: &mut Commands) {
     use Handler::Workspace as W;
     commands.register(
@@ -3558,7 +3569,7 @@ pub(crate) fn register(commands: &mut Commands) {
         "Write the file; given a name, write it under that name",
         W(|ws, args, window, cx| {
             if !args.arg.is_empty() {
-                let path = ws.root.join(&args.arg);
+                let path = ws.root.join(from_home(&args.arg));
                 if let Some(editor) = ws.active_editor().cloned() {
                     editor.update(cx, |editor, cx| editor.set_path(path, cx));
                 }
@@ -3592,7 +3603,7 @@ pub(crate) fn register(commands: &mut Commands) {
             if args.arg.is_empty() {
                 ws.set_message("No file name", cx);
             } else {
-                ws.open_path(Path::new(&args.arg), window, cx);
+                ws.open_path(&from_home(&args.arg), window, cx);
             }
         }),
     );
@@ -3686,13 +3697,7 @@ pub(crate) fn register(commands: &mut Commands) {
                 ws.set_message("No directory", cx);
                 return;
             }
-            let path = match arg.strip_prefix('~') {
-                Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-                    let home = std::env::var_os("HOME").unwrap_or_default();
-                    PathBuf::from(home).join(rest.trim_start_matches('/'))
-                }
-                _ => ws.root.join(arg),
-            };
+            let path = ws.root.join(from_home(arg));
             match path.canonicalize() {
                 Ok(dir) if dir.is_dir() => crate::open_project(dir, cx),
                 _ => ws.set_message(format!("{} is no directory", path.display()), cx),
@@ -3748,7 +3753,7 @@ pub(crate) fn register(commands: &mut Commands) {
         "Open an empty tab; given a name, the file in a tab",
         W(|ws, args, window, cx| {
             if !args.arg.is_empty() {
-                ws.open_path(Path::new(&args.arg), window, cx);
+                ws.open_path(&from_home(&args.arg), window, cx);
             } else if !ws
                 .tabs()
                 .get(ws.pane().active)

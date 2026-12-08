@@ -160,12 +160,27 @@ fn help_topics(prefix: &str, commands: &Commands) -> Vec<String> {
 
 /// The files and directories `given` could go on to name, directories
 /// with a `/` to go on into. Dot files only when `given` asks for them.
+/// `~/` is the home directory, and stays `~/` on the line.
 fn paths(given: &str, root: Option<&Path>) -> Vec<String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    paths_in(given, root, home.as_deref())
+}
+
+/// [`paths`], with `home` as the home directory.
+fn paths_in(given: &str, root: Option<&Path>, home: Option<&Path>) -> Vec<String> {
+    if given == "~" {
+        return home.map(|_| vec!["~/".to_string()]).unwrap_or_default();
+    }
     let (dir, prefix) = match given.rfind('/') {
         Some(i) => given.split_at(i + 1),
         None => ("", given),
     };
-    let base = if Path::new(dir).is_absolute() {
+    let base = if let Some(rest) = dir.strip_prefix("~/") {
+        match home {
+            Some(home) => home.join(rest),
+            None => return Vec::new(),
+        }
+    } else if Path::new(dir).is_absolute() {
         PathBuf::from(dir)
     } else {
         match root {
@@ -203,6 +218,24 @@ mod tests {
         assert_eq!(skip_range("'<,'>d"), 5);
         assert_eq!(skip_range("% y"), 2);
         assert_eq!(skip_range(".,$"), 3);
+    }
+
+    #[test]
+    fn completes_paths_from_the_home_directory() {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = Path::new("/nowhere");
+        assert_eq!(paths_in("~", Some(root), Some(home)), ["~/"]);
+        assert_eq!(
+            paths_in("~/Cargo.t", Some(root), Some(home)),
+            ["~/Cargo.toml"]
+        );
+        assert_eq!(paths_in("~/sr", Some(root), Some(home)), ["~/src/"]);
+        assert!(
+            paths_in("~/src/", Some(root), Some(home)).contains(&"~/src/cmdline.rs".to_string())
+        );
+        // Not set: nothing to go by.
+        assert!(paths_in("~", Some(root), None).is_empty());
+        assert!(paths_in("~/sr", Some(root), None).is_empty());
     }
 
     #[test]
