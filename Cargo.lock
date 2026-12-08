@@ -3969,7 +3969,7 @@ dependencies = [
 
 [[package]]
 name = "med"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "data-url",
@@ -4003,7 +4003,7 @@ dependencies = [
 
 [[package]]
 name = "med-core"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "ropey 1.6.1",
  "serde",
@@ -4011,7 +4011,7 @@ dependencies = [
 
 [[package]]
 name = "med-git"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "similar",
@@ -4019,11 +4019,11 @@ dependencies = [
 
 [[package]]
 name = "med-lisp"
-version = "0.2.8"
+version = "0.2.9"
 
 [[package]]
 name = "med-lsp"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "futures",
@@ -4034,7 +4034,7 @@ dependencies = [
 
 [[package]]
 name = "med-term"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -4043,7 +4043,7 @@ dependencies = [
 
 [[package]]
 name = "med-vim"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "med-core",
  "regex",
