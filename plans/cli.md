@@ -70,6 +70,20 @@ pub struct Invocation {
 - `-n` / `--new-instance`：不連線，自己開一個獨立的 process（除錯、測試用）。
 - 專案環境本來就是每個 workspace 自己算的（`EnvCell`），所以從不同 shell 送來的請求不需要帶環境變數。
 
+實作（M4，`crates/med/src/instance.rs`）：
+- 連線或監聽在 GPUI 啟動前決定。socket 先用別的名字建立、設成 0600（`-c 'eval …'` 能跑程式碼，只有自己能連），再 hard link 到 `med.sock`：link 遇到已存在的檔案會失敗，所以同時啟動的兩個 med 只有一個監聽，另一個改成送過去。連不上的舊 socket 檔會被刪掉再接手。
+- `--no-lsp`、`--no-session`、`--no-project-env`、`--config-dir` 只對新啟動的 med 有意義，所以這些選項等於 `-n`。`--state-dir` 換一個 socket。環境變數不影響。
+- 請求是一行 JSON：`{"version":1,"start":{root, files, commands}}`，回覆是 `{"error":null}` 或錯誤訊息。版本不同時告訴使用者先關掉舊的 med，或用 `med -n`。路徑不是 UTF-8 時送不出去，會報錯。
+- 第一個視窗開好、init 檔跑完後才開始處理請求；在那之前送來的請求等著。client 最多等 30 秒，逾時建議 `med -n`。
+- 選視窗（`open_request`）：root 相同的視窗；沒有的話，檔案都在某個視窗的 root 底下就用那個；都沒有就開新視窗（沒給檔案時照常還原 session）。先把視窗帶到前面，再開檔、放游標、跑 `-c`。
+- 每個連線一個 thread，回覆的 sender 跟著請求走，M5 的 `--wait` 可以留著它。
+- med 結束時刪掉 socket，但只刪自己建立的（比對 inode）。被強制結束時留下的檔案由下一個 med 接手。
+- 選視窗時，檔案同時在兩個巢狀專案底下，用最裡面的那個。
+- **未解決：macOS 不會把視窗帶到前面。** macOS 14 起，在背景的 app 用 `activateIgnoringOtherApps` 搶不到焦點（實測：送出請求後最前面的 app 不變）。試過讓 client 執行 `open -a <med.app>`：從 shell 直接執行的 med 不被 Launch Services 認得，`open -a` 反而啟動第二個 med，所以拿掉了。M5 改成由 Launch Services 啟動 server（`open -a med.app --args …`）後，`open -a` 才能找到正在跑的那個，到時再做。
+- **M4 不要單獨發布：** 有 med 在跑時 `med file` 會馬上結束，所以 `EDITOR=med`（`git commit`）不再等待。M5 的 `--wait` 解決這點；在那之前用 `EDITOR="med -n"`。
+- 未驗證：Linux（hard link 到 socket、Wayland 把視窗帶到前面）。
+- 測試時出現過：其他測試同時啟動 git，在 macOS 建立 socket 與設定 close-on-exec 之間 fork，git 暫時握著已關掉的 socket。med 在 GPUI 啟動前、還沒有其他 thread 和子行程時就建立 socket，所以只會發生在測試裡；測試會等 socket 真的關掉。
+
 ### D4. 要不要離開終端機
 
 已決定（Q1）：預設離開終端機，跟 `code`、`zed` 一樣：
@@ -147,7 +161,7 @@ pub struct Invocation {
 1. 解析：表格測試，參數 → `Invocation`。包括目錄和檔案混合、`--`、不認得的選項、`-`、`+N`、`file:12:5`、真的叫 `a:1` 的檔案存在時。
 2. 位置：`#[gpui::test]` 開 `a.rs:3:2`，游標在第 3 行第 2 欄。
 3. `-c`：依順序執行，在 init 檔之後。
-4. 單一實例：暫存目錄裡的 socket；client 送請求後 server 開了檔；沒人接的 socket 檔被取代；`-n` 不連線。
+4. 單一實例：暫存目錄裡的 socket；client 送請求後 server 開了檔；server 的錯誤傳回 client；沒人接的 socket 檔被取代；只刪自己的 socket；路徑太長時不監聽；版本不同；socket 是 0600；`-n` 和只對新 med 有意義的選項不連線；`open_request` 選對視窗；實際跑兩個 binary。
 5. `--wait`：關掉 tab 後 client 收到回覆並結束。
 6. 子命令：參數解析（只有第一個參數才是子命令）；`plugins_from_the_shell` 測 `plugin list/install/update/check` 與 `doctor` 的輸出，包含列出後分支又動了的情況；實際執行 binary 確認 exit code 0、1、2。
 7. 實測（不進 CI）：`EDITOR="med -w" git commit`；離開終端機後關掉終端機，med 還在；AppImage；從 Finder 開的 med 收到終端機的請求。
@@ -158,7 +172,7 @@ pub struct Invocation {
 - [x] **M1 參數解析與 `--help`**：`cli.rs`、不認得的選項報錯、`--`、選項（D1、D9）。測試 1。這一步不改開檔的行為以外的任何東西，可以單獨發布。
 - [x] **M2 位置與啟動命令**：`file:行:欄`、`+N`、`-c`（D2、D7）。測試 2、3。
 - [x] **M3 不開視窗的子命令**：`doctor`、`plugin`、`config install`、`install-cli`（D8）。測試 6。
-- [ ] **M4 單一實例**：socket、請求、開在既有視窗、`-n`（D3）。測試 4。
+- [x] **M4 單一實例**：socket、請求、開在既有視窗、`-n`（D3）。測試 4。
 - [ ] **M5 離開終端機與 `--wait`**：（D4、D5）。測試 5、7。
 - [ ] **M6 stdin**：`med -`（D6）。
 - [ ] **M7 文件與打包**：補完、Homebrew cask、`docs/` 和 README 的兩個語言版本（D10）。

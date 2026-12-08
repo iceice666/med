@@ -10440,3 +10440,92 @@ fn the_command_line_places_the_cursor_and_runs_commands(cx: &mut TestAppContext)
     let said = ws.read_with(cx, |ws, _| ws.message.clone()).unwrap();
     assert!(said.contains("bogus"), "{said}");
 }
+
+/// What a `med` started later sends opens in the window of its project,
+/// or of a project its files are in, or else in a window of its own.
+#[gpui::test]
+fn files_sent_by_another_med_open_in_their_project(cx: &mut TestAppContext) {
+    use crate::cli::{FileArg, Start};
+    let a = Project::new(&[
+        ("a.txt", "one\ntwo\nthree\n"),
+        ("b.txt", "b\n"),
+        ("sub/c.txt", "c\n"),
+    ]);
+    let other = Project::new(&[("d.txt", "d\n")]);
+    let mut windows = open_projects(&[&a], a.path(".state/projects"), cx);
+    let (ws, mut vcx) = windows.pop().unwrap();
+    let vcx = &mut vcx;
+    let file = |path: PathBuf, line: Option<usize>| FileArg {
+        path,
+        line,
+        column: None,
+    };
+    // As the socket's thread hands it on: not inside a window.
+    let send = |start: Start, cx: &mut TestAppContext, vcx: &mut VisualTestContext| {
+        let opened = cx.update(|cx| crate::open_request(start, cx));
+        vcx.run_until_parked();
+        opened
+    };
+    let count = |vcx: &mut VisualTestContext| vcx.update(|_, cx| crate::workspace::all(cx).len());
+
+    // Its own project: in its window, the first file in front, at the
+    // line given, and its commands run.
+    let start = Start {
+        root: a.0.clone(),
+        files: vec![file(a.path("a.txt"), Some(2)), file(a.path("b.txt"), None)],
+        commands: vec!["d".to_string()],
+    };
+    assert_eq!(send(start, cx, vcx), Ok(()));
+    assert_eq!(count(vcx), 1);
+    assert_eq!(active_file(&ws, vcx), Some(a.path("a.txt")));
+    assert_eq!(text(&ws, vcx), "one\nthree\n");
+    let tabs = ws.read_with(vcx, |ws, _| ws.tabs().len());
+
+    // A file in it, though from a directory in it: the same window.
+    let start = Start {
+        root: a.path("sub"),
+        files: vec![file(a.path("sub/c.txt"), None)],
+        commands: Vec::new(),
+    };
+    assert_eq!(send(start, cx, vcx), Ok(()));
+    assert_eq!(count(vcx), 1);
+    assert_eq!(active_file(&ws, vcx), Some(a.path("sub/c.txt")));
+    assert_eq!(ws.read_with(vcx, |ws, _| ws.tabs().len()), tabs + 1);
+
+    // Another project: a window of its own.
+    let start = Start {
+        root: other.0.clone(),
+        files: Vec::new(),
+        commands: Vec::new(),
+    };
+    assert_eq!(send(start, cx, vcx), Ok(()));
+    assert_eq!(count(vcx), 2);
+
+    // A project inside another: a window of its own, and the one its
+    // files open in, unless the outer one is named.
+    let start = Start {
+        root: a.path("sub"),
+        files: Vec::new(),
+        commands: Vec::new(),
+    };
+    assert_eq!(send(start, cx, vcx), Ok(()));
+    assert_eq!(count(vcx), 3);
+    let in_a = |vcx: &mut VisualTestContext| ws.read_with(vcx, |ws, _| ws.tabs().len());
+    let tabs = in_a(vcx);
+    let start = Start {
+        root: other.path("elsewhere"),
+        files: vec![file(a.path("sub/c.txt"), None)],
+        commands: Vec::new(),
+    };
+    assert_eq!(send(start, cx, vcx), Ok(()));
+    assert_eq!(count(vcx), 3);
+    let inner = vcx.update(|_, cx| {
+        crate::workspace::all(cx)
+            .into_iter()
+            .filter_map(|(_, workspace)| workspace.upgrade())
+            .find(|workspace| workspace.read(cx).root() == a.path("sub"))
+            .unwrap()
+    });
+    assert_eq!(active_file(&inner, vcx), Some(a.path("sub/c.txt")));
+    assert_eq!(in_a(vcx), tabs);
+}

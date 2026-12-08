@@ -56,6 +56,11 @@ file really named `main.rs:12` is still opened as it is. `-c CMD` runs an
 ex command once the files are open, as if typed after `:`; give it more
 than once to run several in order (`med -c vs -c 'eval (…)' a.rs`).
 `med --version` prints the version and exits.
+With a med running, `med` sends it the files and exits: they open in the
+window of their project, or in a new window. `-n` starts a med of its own,
+as `--no-lsp`, `--no-session`, `--no-project-env` and `--config-dir` do.
+As `med file` no longer waits while a med is running, use
+`EDITOR="med -n"` for `git commit` and the like.
 `:install_cli` (in med) links the running med into `~/.local/bin`, so `med`
 works from a shell: med.app, an AppImage or a build of your own alike. Give
 it another directory (`:install_cli /usr/local/bin`) to link there instead;

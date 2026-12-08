@@ -12,6 +12,7 @@ pub mod env;
 mod github;
 pub mod help;
 pub mod host;
+pub mod instance;
 pub mod keymap;
 pub mod lsp;
 pub mod lsp_config;
@@ -344,6 +345,22 @@ pub fn run() {
         std::process::exit(subcommands::run(command, args, cwd));
     }
     let start = args.project(&cwd);
+    // With a med running, it opens the files: this one is done.
+    let listener = match state_dir().filter(|_| !args.new_instance()) {
+        Some(dir) => match instance::connect(&instance::socket_in(&dir), &start) {
+            instance::Found::Sent(Ok(())) => std::process::exit(0),
+            instance::Found::Sent(Err(error)) => {
+                eprintln!("med: {error}");
+                std::process::exit(1);
+            }
+            instance::Found::Listen(listener) => Some(listener),
+            instance::Found::Alone(why) => {
+                eprintln!("med: other meds cannot send files here: {why}");
+                None
+            }
+        },
+        None => None,
+    };
     gpui::application()
         .with_assets(gpui::assets::Assets)
         // What a Markdown preview's images on the web are fetched with.
@@ -385,7 +402,63 @@ pub fn run() {
                     workspace.start(&start.files, start.commands.clone(), window, cx)
                 },
             );
+            // Not before: what other meds send waits for the init file.
+            if let Some(listener) = listener {
+                instance::serve(listener, open_request, cx);
+            }
         });
+}
+
+/// Open what a `med` started later sent: in the window of its project,
+/// or of a project its files are all in, or else a new one; then put the
+/// cursor where it said and run its commands, and bring the window up.
+pub fn open_request(start: cli::Start, cx: &mut App) -> Result<(), String> {
+    let open = workspace::all(cx);
+    let root_of = |workspace: &WeakEntity<Workspace>, cx: &App| {
+        workspace
+            .read_with(cx, |workspace, _| workspace.root().to_path_buf())
+            .ok()
+    };
+    let found = open
+        .iter()
+        .find(|(_, workspace)| root_of(workspace, cx).as_ref() == Some(&start.root))
+        .or_else(|| {
+            if start.files.is_empty() {
+                return None;
+            }
+            // The innermost, of a project inside another.
+            open.iter()
+                .filter_map(|open| Some((open, root_of(&open.1, cx)?)))
+                .filter(|(_, root)| start.files.iter().all(|file| file.path.starts_with(root)))
+                .max_by_key(|(_, root)| root.components().count())
+                .map(|(open, _)| open)
+        })
+        .cloned();
+    let (window, workspace) = match found {
+        Some((window, workspace)) => {
+            workspace::update(&window, &workspace, cx, |workspace, window, cx| {
+                for file in &start.files {
+                    workspace.open_path(&file.path, window, cx);
+                }
+                // The first named is the one shown, as in a new window.
+                if let Some(first) = start.files.first() {
+                    workspace.open_path(&first.path, window, cx);
+                }
+            });
+            (window, workspace)
+        }
+        None => {
+            let (window, workspace) = open_workspace(start.root.clone(), start.paths(), cx);
+            (window, workspace.downgrade())
+        }
+    };
+    // Up first: a command may close it, or quit med.
+    cx.activate(true);
+    workspace::update(&window, &workspace, cx, |workspace, window, cx| {
+        window.activate_window();
+        workspace.start(&start.files, start.commands.clone(), window, cx);
+    })
+    .ok_or_else(|| "The window closed".to_string())
 }
 
 /// Read the theme files of the configuration directory, for the init

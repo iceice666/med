@@ -3,6 +3,7 @@
 //! window and no display.
 
 use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,9 @@ const AFTER_HELP: &str = "\
 Environment: MED_FONT, MED_FONT_SIZE, MED_NO_LSP, MED_NO_PROJECT_ENV,
 MED_NO_SESSION, MED_CONFIG_DIR, MED_STATE_DIR. --config-dir and
 --state-dir win over their variables.
+
+With a med running, med opens the files in it, and exits: in the
+window of their project, or a new one. -n starts a med of its own.
 
 Open a file at a line: med src/main.rs:12, med src/main.rs:12:5 (as a
 compiler prints it), or med +12 src/main.rs.
@@ -48,6 +52,12 @@ pub struct Cli {
     /// ':' (-c vs, -c 42); may be given more than once
     #[arg(short = 'c', value_name = "CMD")]
     pub commands: Vec<String>,
+
+    /// Start a med of its own, instead of opening the files in the one
+    /// running (as --no-lsp, --no-session, --no-project-env and
+    /// --config-dir do too)
+    #[arg(short = 'n', long)]
+    pub new_instance: bool,
 
     /// Start no language servers (as MED_NO_LSP)
     #[arg(long)]
@@ -178,7 +188,7 @@ pub fn absolute(path: &Path, cwd: &Path) -> PathBuf {
 
 /// A file to open, and where to put the cursor in it: 1-based, as
 /// compilers and grep print them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FileArg {
     pub path: PathBuf,
     pub line: Option<usize>,
@@ -187,7 +197,7 @@ pub struct FileArg {
 
 /// What a command line comes to: the project, the files and the commands
 /// to run once they are open.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Start {
     pub root: PathBuf,
     pub files: Vec<FileArg>,
@@ -242,6 +252,16 @@ fn with_position(arg: &Path, cwd: &Path) -> Option<FileArg> {
 }
 
 impl Cli {
+    /// Whether to start a med of its own: asked for, or with an option
+    /// only a med starting can follow.
+    pub fn new_instance(&self) -> bool {
+        self.new_instance
+            || self.no_lsp
+            || self.no_session
+            || self.no_project_env
+            || self.config_dir.is_some()
+    }
+
     /// The project root, the files to open and the commands to run: `med`
     /// (the current directory), `med dir`, or `med file...`. Relative
     /// paths are from `cwd`.
@@ -368,7 +388,7 @@ mod tests {
         // Before, these opened a new file by that name.
         for args in [
             &["--frob"][..],
-            &["-n"],
+            &["-q"],
             &["a.rs", "--wait"],
             &["--no-lsp=yes"],
         ] {
@@ -602,6 +622,19 @@ mod tests {
         assert_eq!((cli.paths.len(), cli.command), (2, None));
         assert_eq!(paths(&["docter"]), [PathBuf::from("docter")]);
         assert_eq!(paths(&["help"]), [PathBuf::from("help")]);
+    }
+
+    #[test]
+    fn options_only_a_new_med_follows_start_one() {
+        let new = |args: &[&str]| parse_str(args).unwrap().new_instance();
+        assert!(!new(&["a.rs"]));
+        assert!(!new(&["--state-dir", "s", "a.rs"]));
+        assert!(new(&["-n", "a.rs"]));
+        assert!(new(&["--new-instance"]));
+        assert!(new(&["--no-lsp"]));
+        assert!(new(&["--no-session"]));
+        assert!(new(&["--no-project-env"]));
+        assert!(new(&["--config-dir", "c"]));
     }
 
     #[test]
