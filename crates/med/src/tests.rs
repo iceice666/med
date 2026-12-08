@@ -4334,6 +4334,111 @@ fn run_line(ws: &Entity<Workspace>, line: &str, cx: &mut VisualTestContext) -> S
     })
 }
 
+/// `med plugin …` and `med doctor`: what is listed is asked about, and
+/// what was listed is what is installed or changed to.
+#[gpui::test]
+fn plugins_from_the_shell(cx: &mut TestAppContext) {
+    use crate::plugins::shell;
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        (
+            "config/init.mlisp",
+            "(def width nil)\n\
+             (use \"gh:someone/med-zen\" :config (fn () (set! width zen/width)))\n",
+        ),
+    ]);
+    let zen = project.path("remotes/someone/med-zen.git");
+    let zen_file = |width: u32| format!("(module zen :export (width))\n(def width {width})\n");
+    plugin_repo(&zen, &[("init.mlisp", &zen_file(80))]);
+    let first = git_in(&zen, &["rev-parse", "HEAD"]);
+    let init = project.path("config/init.mlisp");
+    let lockfile = project.path("config/plugins.lock");
+    let lock = || fs::read_to_string(&lockfile).unwrap_or_default();
+    let (_ws, cx) = plugin_window(&project, cx);
+
+    cx.update(|_, cx| {
+        let listed = shell::list(cx);
+        assert!(listed.starts_with("zen  gh:someone/med-zen"), "{listed}");
+        assert!(listed.ends_with("-  not installed"), "{listed}");
+        let (report, stopped) = crate::subcommands::doctor_report(&project.0, Some(&init), cx);
+        assert!(!stopped);
+        assert!(
+            report.contains(&format!("init file      {}\n", init.display())),
+            "{report}"
+        );
+        assert!(
+            report.contains("plugins        1 used, 1 to look at"),
+            "{report}"
+        );
+        assert!(report.contains("\ngit            "), "{report}");
+
+        // Listed, and nothing done when the answer is no.
+        let mut asked = String::new();
+        let said = shell::install(
+            "",
+            false,
+            |text| {
+                asked = text.to_string();
+                false
+            },
+            cx,
+        );
+        assert_eq!(said, Ok("Nothing installed".to_string()));
+        assert!(asked.contains(&format!("at {first}")), "{asked}");
+        assert!(asked.contains("answer y"), "{asked}");
+        assert_eq!(lock(), "");
+
+        assert_eq!(
+            shell::install("nosuch", false, |_| true, cx),
+            Err("The init file uses no plugin nosuch".to_string())
+        );
+        assert_eq!(
+            shell::install("", false, |_| true, cx),
+            Ok("Installed zen".to_string())
+        );
+        assert!(lock().contains(&first), "{}", lock());
+        assert_eq!(
+            shell::install("", false, |_| unreachable!(), cx),
+            Ok("Every plugin from a repository is installed".to_string())
+        );
+        assert!(crate::script::run_init(&init, cx));
+        let listed = shell::list(cx);
+        assert!(
+            listed.contains(&format!("  {}  loaded", &first[..12])),
+            "{listed}"
+        );
+        assert_eq!(shell::check(cx).1, 0);
+    });
+
+    // What was listed is what it changes to, though the branch moved
+    // while the user read it.
+    let wider = commit_files(&zen, &[("init.mlisp", &zen_file(100))], "make it wider");
+    cx.update(|_, cx| {
+        assert_eq!(
+            shell::update("", false, |_| false, cx),
+            Ok("Nothing changed".to_string())
+        );
+        let said = shell::update(
+            "",
+            false,
+            |text| {
+                assert!(text.contains("make it wider"), "{text}");
+                commit_files(&zen, &[("init.mlisp", &zen_file(120))], "wider still");
+                true
+            },
+            cx,
+        );
+        assert_eq!(said, Ok("Updated zen".to_string()));
+        assert!(lock().contains(&wider), "{}", lock());
+        // With yes, straight to the newest.
+        assert_eq!(
+            shell::update("", true, |_| unreachable!(), cx),
+            Ok("Updated zen".to_string())
+        );
+        assert!(!lock().contains(&wider), "{}", lock());
+    });
+}
+
 /// Installed plugins are brought in line, updated after a look at what
 /// changed, rolled back, turned off and on, copied out, and taken away.
 #[gpui::test]

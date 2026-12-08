@@ -12,6 +12,8 @@ mod state;
 mod store;
 mod version;
 
+pub(crate) use commands::shell;
+
 pub(crate) use commands::register;
 #[cfg(test)]
 pub(crate) use store::GitHub;

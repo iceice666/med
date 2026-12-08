@@ -102,11 +102,21 @@ pub struct Invocation {
 | 子命令 | 做的事 |
 | --- | --- |
 | `med doctor` | 版本、設定和狀態目錄、找到哪個 init 檔、已安裝的插件、`git`/`curl` 在不在，以及目前目錄的專案環境裡找得到哪些語言伺服器（`(lsp-servers)` 的內容）。 |
-| `med plugin install [!]`、`med plugin update`、`med plugin list` | 跟 ex 命令一樣，但印在終端機上。 |
-| `med config install [ref] [--force]` | `:install_default_config` 的終端機版本。 |
+| `med plugin install [名稱] [--yes]`、`med plugin update [名稱] [--yes]` | 跟 ex 命令一樣，但印在終端機上。先列出會裝到（或更新到）的 commit，在終端機上問 `[y/N]`，答 y 就裝列出的那些 commit，即使分支在這期間又動了。stdin 不是終端機時只列出、不問，什麼都不做並 exit 1，讓 script 看得出來。有插件列出時就抓不到，其他的照樣裝，但 exit 1。`--yes` 不列不問，直接裝分支現在指的 commit，跟沒列過時的 `:plugin.install!` 一樣。 |
+| `med plugin list`、`med plugin check` | 列出 init 檔用的插件（名稱、來源、ref 與 commit、有沒有載入）；`check` 印出 `:plugin.check` 的內容，有問題時 exit 1。 |
+| `med config install [ref] [--force]` | `:install_default_config` 的終端機版本。不跑 init 檔，寫完後提示 `med plugin install`。 |
 | `med install-cli [dir] [--force]` | `:install_cli` 的終端機版本，給 script 用（例如 `/Applications/med.app/Contents/MacOS/med install-cli`）。 |
 
 插件和預設設定的程式碼要拆成不需要 `Workspace` 的函式，ex 命令和子命令都呼叫它。
+
+實作（M3）：
+- `install-cli`、`config install` 不需要 GPUI，在 `run()` 解析完參數就做完。
+- `doctor`、`plugin` 要 init 檔裡的 `use`，所以用 `WindowingRequest::Headless` 啟動 GPUI（macOS 沒有 Dock 圖示，Linux 不需要 display），跟開視窗時一樣先讀 `themes/`（init 檔指定的 theme 不在時 init 檔會中斷），跑 init 檔，同步做完後用 `std::process::exit` 結束。
+- 子命令跟 ex 命令共用 `fetch_all`、`install_jobs`、`pinned_updates`、`install_listing`、`update_listing`、`write_fetched`（`plugins/commands.rs`），終端機的部分在 `plugins/commands/shell.rs` 和 `subcommands.rs`。
+- 提示要輸入的指令時，分 `Asked::Ex`（`:install_cli!`）和 `Asked::Shell`（`med install-cli --force`）。
+- `-c` 跟子命令一起給時報錯（exit 2）。`med help` 開叫 `help` 的檔案。
+- 已知限制：開著的 med 和 `med plugin install` 同時抓同一個 repository 時，兩邊不會互相等。
+- 已知限制：`med plugin check` 印的是 `:plugin.check` 的內容，裡面的提示仍是 ex 命令（`:plugin.sync`、`:plugin.clean` 等）。
 
 ### D9. 用選項代替環境變數
 
@@ -139,7 +149,7 @@ pub struct Invocation {
 3. `-c`：依順序執行，在 init 檔之後。
 4. 單一實例：暫存目錄裡的 socket；client 送請求後 server 開了檔；沒人接的 socket 檔被取代；`-n` 不連線。
 5. `--wait`：關掉 tab 後 client 收到回覆並結束。
-6. 子命令：`doctor`、`plugin list` 在暫存的設定和狀態目錄下的輸出。
+6. 子命令：參數解析（只有第一個參數才是子命令）；`plugins_from_the_shell` 測 `plugin list/install/update/check` 與 `doctor` 的輸出，包含列出後分支又動了的情況；實際執行 binary 確認 exit code 0、1、2。
 7. 實測（不進 CI）：`EDITOR="med -w" git commit`；離開終端機後關掉終端機，med 還在；AppImage；從 Finder 開的 med 收到終端機的請求。
 
 ## 6. Milestones
@@ -147,7 +157,7 @@ pub struct Invocation {
 - [x] **M0 `:install_cli`**：`cli_install.rs`、ex 命令、README。
 - [x] **M1 參數解析與 `--help`**：`cli.rs`、不認得的選項報錯、`--`、選項（D1、D9）。測試 1。這一步不改開檔的行為以外的任何東西，可以單獨發布。
 - [x] **M2 位置與啟動命令**：`file:行:欄`、`+N`、`-c`（D2、D7）。測試 2、3。
-- [ ] **M3 不開視窗的子命令**：`doctor`、`plugin`、`config install`、`install-cli`（D8）。測試 6。
+- [x] **M3 不開視窗的子命令**：`doctor`、`plugin`、`config install`、`install-cli`（D8）。測試 6。
 - [ ] **M4 單一實例**：socket、請求、開在既有視窗、`-n`（D3）。測試 4。
 - [ ] **M5 離開終端機與 `--wait`**：（D4、D5）。測試 5、7。
 - [ ] **M6 stdin**：`med -`（D6）。

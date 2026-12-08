@@ -6,6 +6,7 @@ use super::lock::{self, Entry, Lock};
 use super::spec::{self, Kind};
 use super::state::{self, State};
 use super::store::{self, Fetched, Job};
+use crate::cli::Asked;
 use crate::commands::{Args, Commands, Handler};
 use crate::script::Script;
 use crate::workspace::Workspace;
@@ -14,6 +15,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(crate) mod shell;
 
 /// The scratch tab what is to be installed or updated is listed in.
 pub(crate) const TAB: &str = "plugins";
@@ -221,10 +224,34 @@ fn install(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Contex
         let jobs = wanted.into_iter().map(|wanted| wanted.job).collect();
         return fetch(ws, jobs, Then::List, true, Vec::new(), window, cx);
     }
+    let shown = &cx.default_global::<Installs>().shown;
+    let (jobs, notes, follow) = install_jobs(wanted, shown, args.bang, Asked::Ex);
+    if jobs.is_empty() {
+        return ws.set_message(notes.join("; "), cx);
+    }
+    fetch(
+        ws,
+        jobs,
+        Then::Apply(Apply::Install),
+        follow,
+        notes,
+        window,
+        cx,
+    );
+}
+
+/// What `plugin.install!` fetches and checks out, given what was listed
+/// last: the jobs, what to say of those left out, and whether what each
+/// plugin needs is to be fetched with it.
+fn install_jobs(
+    wanted: Vec<Wanted>,
+    shown: &[Fetched],
+    bang: bool,
+    asked: Asked,
+) -> (Vec<Job>, Vec<String>, bool) {
     // What was listed is what is installed, even if a branch has moved
     // since; and once something was listed, nothing new that was not is
     // installed unseen.
-    let shown = &cx.default_global::<Installs>().shown;
     let mut unlisted = Vec::new();
     let mut jobs = Vec::new();
     for Wanted { mut job, new } in wanted {
@@ -245,23 +272,17 @@ fn install(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Contex
     jobs.extend(listed_requirements(shown, &jobs));
     // With nothing listed, `!` installs straight away, and what each
     // plugin needs with it.
-    let follow = args.bang && shown.is_empty();
-    let notes: Vec<String> = unlisted
+    let follow = bang && shown.is_empty();
+    let notes = unlisted
         .iter()
-        .map(|source| format!("{source} was not listed: :plugin.install to list it first"))
+        .map(|source| {
+            format!(
+                "{source} was not listed: {} to list it first",
+                install_command(asked)
+            )
+        })
         .collect();
-    if jobs.is_empty() {
-        return ws.set_message(notes.join("; "), cx);
-    }
-    fetch(
-        ws,
-        jobs,
-        Then::Apply(Apply::Install),
-        follow,
-        notes,
-        window,
-        cx,
-    );
+    (jobs, notes, follow)
 }
 
 fn sync(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -357,49 +378,23 @@ fn wanted(name: &str, sync: bool, cx: &App) -> Result<(Vec<Wanted>, Vec<String>)
 
 fn update(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
     let name = args.arg.trim();
-    let (store, lock) = match store_dir(cx).and_then(|store| {
-        let lock = lock::read(&lock_path(cx)?)?;
-        Ok((store, lock))
-    }) {
-        Ok(found) => found,
+    let mut jobs = match installed_jobs(name, cx) {
+        Ok(jobs) if jobs.is_empty() => {
+            let (_, named) = declared(name, cx);
+            let all = "No plugin from a repository is installed";
+            return ws.set_message(nothing(name, named, all, "is not installed"), cx);
+        }
+        Ok(jobs) => jobs,
         Err(message) => return ws.set_message(message, cx),
     };
-    let github = store::github_url(cx);
-    let (plugins, named) = declared(name, cx);
-    let mut jobs: Vec<Job> = plugins
-        .into_iter()
-        .filter_map(|plugin| {
-            let entry = lock.get(&plugin.source, plugin.path.as_deref())?;
-            let mut job = job_for(plugin, &store, &github)?;
-            job.from = Some(entry.sha.clone());
-            Some(job)
-        })
-        .collect();
-    if jobs.is_empty() {
-        let all = "No plugin from a repository is installed";
-        return ws.set_message(nothing(name, named, all, "is not installed"), cx);
-    }
     if !args.bang {
         return fetch(ws, jobs, Then::ListUpdates, true, Vec::new(), window, cx);
     }
-    // What was listed is what it changes to: once there was a list,
-    // nothing that was not on it. With none, `!` updates straight away,
-    // and installs what each plugin needs now.
+    // With no list, `!` updates straight away, and installs what each
+    // plugin needs now.
     let follow = cx.default_global::<Installs>().updates.is_none();
     if let Some(listed) = &cx.default_global::<Installs>().updates {
-        jobs.retain_mut(|job| {
-            // Listed from the commit it is at now, not one since changed.
-            let found = listed.iter().find(|listed| {
-                listed.job.source == job.source
-                    && listed.job.path == job.path
-                    && listed.job.git_ref == job.git_ref
-                    && listed.job.from == job.from
-            });
-            job.sha = found.map(|found| found.sha.clone());
-            job.sha.is_some()
-        });
-        let needed = listed_requirements(listed, &jobs);
-        jobs.extend(needed);
+        jobs = pinned_updates(jobs, listed);
         if jobs.is_empty() {
             return ws.set_message(
                 "Nothing listed to change to: :plugin.update to list what changed",
@@ -416,6 +411,44 @@ fn update(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context
         window,
         cx,
     );
+}
+
+/// The plugins from repositories the init file used that the lockfile
+/// has, or only the one called `name`, to fetch from the commit each is
+/// at.
+fn installed_jobs(name: &str, cx: &App) -> Result<Vec<Job>, String> {
+    let store = store_dir(cx)?;
+    let lock = lock::read(&lock_path(cx)?)?;
+    let github = store::github_url(cx);
+    Ok(declared(name, cx)
+        .0
+        .into_iter()
+        .filter_map(|plugin| {
+            let entry = lock.get(&plugin.source, plugin.path.as_deref())?;
+            let mut job = job_for(plugin, &store, &github)?;
+            job.from = Some(entry.sha.clone());
+            Some(job)
+        })
+        .collect())
+}
+
+/// `jobs` at the commits `listed` has for them, and what those need:
+/// what was listed is what is changed to, and nothing that was not.
+fn pinned_updates(mut jobs: Vec<Job>, listed: &[Fetched]) -> Vec<Job> {
+    jobs.retain_mut(|job| {
+        // Listed from the commit it is at now, not one since changed.
+        let found = listed.iter().find(|listed| {
+            listed.job.source == job.source
+                && listed.job.path == job.path
+                && listed.job.git_ref == job.git_ref
+                && listed.job.from == job.from
+        });
+        job.sha = found.map(|found| found.sha.clone());
+        job.sha.is_some()
+    });
+    let needed = listed_requirements(listed, &jobs);
+    jobs.extend(needed);
+    jobs
 }
 
 fn rollback(ws: &mut Workspace, args: &Args, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -562,57 +595,13 @@ fn fetch(
     let sources: Vec<&str> = jobs.iter().map(|job| job.source.as_str()).collect();
     ws.set_message(format!("Fetching {}", sources.join(" ")), cx);
     let check_out = matches!(then, Then::Apply(_));
-    let Known {
-        mut sources,
-        names,
-        store,
-        github,
-    } = match known(&jobs, cx) {
+    let known = match known(&jobs, cx) {
         Ok(known) => known,
         Err(error) => return ws.set_message(error, cx),
     };
     let local_examples = crate::plugins::examples_dir(cx).is_some();
     let fetched = cx.background_spawn(async move {
-        let mut queue: std::collections::VecDeque<Job> = jobs.into();
-        let mut fetched = Vec::new();
-        let mut missing = Vec::new();
-        // Each repository is fetched from once: med's examples share one.
-        let mut up_to_date = HashSet::new();
-        while let Some(job) = queue.pop_front() {
-            let result = job.fetch(check_out, &mut up_to_date);
-            if let Ok(done) = &result {
-                for needed in store::requires(&done.entry_text) {
-                    let Some(mut job) = store::required(&needed, &done.job.source, &store, &github)
-                    else {
-                        continue;
-                    };
-                    // A copy of it in a directory is used already, or
-                    // med's examples are taken from a checkout of its
-                    // source.
-                    let local = local_examples && matches!(job.kind, Kind::Med(_));
-                    if local
-                        || names.contains(&spec::plain_name(&job.kind, None))
-                        || !sources.insert(needed.clone())
-                    {
-                        continue;
-                    }
-                    // One of med's examples another needs is at its ref.
-                    if matches!((&job.kind, &done.job.kind), (Kind::Med(_), Kind::Med(_))) {
-                        job.git_ref.clone_from(&done.job.git_ref);
-                    }
-                    if follow {
-                        queue.push_back(job);
-                    } else {
-                        missing.push(format!(
-                            "{} needs {needed}, which is not installed: :plugin.install",
-                            done.job.source
-                        ));
-                    }
-                }
-            }
-            fetched.push(result);
-        }
-        (fetched, missing)
+        fetch_all(jobs, check_out, follow, known, local_examples, Asked::Ex)
     });
     cx.spawn_in(window, async move |this, cx| {
         let (fetched, missing) = fetched.await;
@@ -627,6 +616,78 @@ fn fetch(
         drop(done);
     })
     .detach();
+}
+
+/// What installs a plugin, where the user `asked`.
+fn install_command(asked: Asked) -> &'static str {
+    match asked {
+        Asked::Ex => ":plugin.install",
+        Asked::Shell => "med plugin install",
+    }
+}
+
+/// What was fetched for each job, and what a plugin needs that is not
+/// installed.
+type FetchedAll = (Vec<Result<Fetched, String>>, Vec<String>);
+
+/// Fetch for `jobs`, and with `follow` what each plugin `:requires`
+/// too: what was fetched, and what is needed and not installed. Blocks
+/// for as long as git does.
+fn fetch_all(
+    jobs: Vec<Job>,
+    check_out: bool,
+    follow: bool,
+    known: Known,
+    local_examples: bool,
+    asked: Asked,
+) -> FetchedAll {
+    let Known {
+        mut sources,
+        names,
+        store,
+        github,
+    } = known;
+    let mut queue: std::collections::VecDeque<Job> = jobs.into();
+    let mut fetched = Vec::new();
+    let mut missing = Vec::new();
+    // Each repository is fetched from once: med's examples share one.
+    let mut up_to_date = HashSet::new();
+    while let Some(job) = queue.pop_front() {
+        let result = job.fetch(check_out, &mut up_to_date);
+        if let Ok(done) = &result {
+            for needed in store::requires(&done.entry_text) {
+                let Some(mut job) = store::required(&needed, &done.job.source, &store, &github)
+                else {
+                    continue;
+                };
+                // A copy of it in a directory is used already, or
+                // med's examples are taken from a checkout of its
+                // source.
+                let local = local_examples && matches!(job.kind, Kind::Med(_));
+                if local
+                    || names.contains(&spec::plain_name(&job.kind, None))
+                    || !sources.insert(needed.clone())
+                {
+                    continue;
+                }
+                // One of med's examples another needs is at its ref.
+                if matches!((&job.kind, &done.job.kind), (Kind::Med(_), Kind::Med(_))) {
+                    job.git_ref.clone_from(&done.job.git_ref);
+                }
+                if follow {
+                    queue.push_back(job);
+                } else {
+                    missing.push(format!(
+                        "{} needs {needed}, which is not installed: {}",
+                        done.job.source,
+                        install_command(asked)
+                    ));
+                }
+            }
+        }
+        fetched.push(result);
+    }
+    (fetched, missing)
 }
 
 /// What a plugin `:requires` is not fetched for again: the sources of
@@ -703,19 +764,32 @@ fn described(job: &Job) -> String {
     }
 }
 
-/// List what was fetched, for the user to read before it is installed.
-fn list(
-    ws: &mut Workspace,
-    fetched: Vec<Result<Fetched, String>>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let mut text = String::from(
-        "; These plugins are not installed, or not at the ref use gives.\n\
-         ; Their code can do anything the init file can: :plugin.install!\n\
-         ; installs them at the commits below.\n\n",
-    );
-    let mut shown = Vec::new();
+/// What was fetched, as written out for the user to read before it is
+/// installed or changed to: the text, the plugins in it, and what went
+/// wrong fetching the others.
+struct Listing {
+    text: String,
+    listed: Vec<Fetched>,
+    failed: Vec<String>,
+}
+
+const INSTALL_HEADER: &str = "\
+; These plugins are not installed, or not at the ref use gives.
+; Their code can do anything the init file can: :plugin.install!
+; installs them at the commits below.
+
+";
+
+const UPDATE_HEADER: &str = "\
+; These plugins have changed. Their code can do anything the init
+; file can: :plugin.update! changes to the commits below.
+
+";
+
+/// What would be installed, under `header`.
+fn install_listing(fetched: Vec<Result<Fetched, String>>, header: &str) -> Listing {
+    let mut text = header.to_string();
+    let mut listed = Vec::new();
     let mut failed = Vec::new();
     for fetched in fetched {
         match fetched {
@@ -735,7 +809,7 @@ fn list(
                         .unwrap_or("the default branch"),
                     fetched.sha,
                 ));
-                shown.push(fetched);
+                listed.push(fetched);
             }
             Err(error) => failed.push(error),
         }
@@ -743,28 +817,39 @@ fn list(
     for error in &failed {
         text.push_str(&format!("; {error}\n"));
     }
-    let message = match (shown.len(), failed.last()) {
-        (0, Some(error)) => error.clone(),
-        (_, Some(error)) => format!("{error}; the others are listed: :plugin.install! to install"),
-        (_, None) => "Listed what would be installed: :plugin.install! to install it".to_string(),
-    };
-    cx.default_global::<Installs>().shown = shown;
-    ws.open_scratch(TAB, Some(&text), None, window, cx);
-    ws.set_message(message, cx);
+    Listing {
+        text,
+        listed,
+        failed,
+    }
 }
 
-/// List what changed in each plugin since the commit it is at, for the
-/// user to read before changing to it.
-fn list_updates(
+/// List what was fetched, for the user to read before it is installed.
+fn list(
     ws: &mut Workspace,
     fetched: Vec<Result<Fetched, String>>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let mut text = String::from(
-        "; These plugins have changed. Their code can do anything the init\n\
-         ; file can: :plugin.update! changes to the commits below.\n\n",
-    );
+    let Listing {
+        text,
+        listed,
+        failed,
+    } = install_listing(fetched, INSTALL_HEADER);
+    let message = match (listed.len(), failed.last()) {
+        (0, Some(error)) => error.clone(),
+        (_, Some(error)) => format!("{error}; the others are listed: :plugin.install! to install"),
+        (_, None) => "Listed what would be installed: :plugin.install! to install it".to_string(),
+    };
+    cx.default_global::<Installs>().shown = listed;
+    ws.open_scratch(TAB, Some(&text), None, window, cx);
+    ws.set_message(message, cx);
+}
+
+/// What changed in each plugin since the commit it is at, under
+/// `header`.
+fn update_listing(fetched: Vec<Result<Fetched, String>>, header: &str) -> Listing {
+    let mut text = header.to_string();
     let mut diffs = String::new();
     let mut listed = Vec::new();
     let mut current = Vec::new();
@@ -813,6 +898,26 @@ fn list_updates(
         text.push_str("\n; What changed:\n\n");
         text.push_str(&diffs);
     }
+    Listing {
+        text,
+        listed,
+        failed,
+    }
+}
+
+/// List what changed in each plugin since the commit it is at, for the
+/// user to read before changing to it.
+fn list_updates(
+    ws: &mut Workspace,
+    fetched: Vec<Result<Fetched, String>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Listing {
+        text,
+        listed,
+        failed,
+    } = update_listing(fetched, UPDATE_HEADER);
     let mut message = Vec::new();
     message.extend(failed.last().cloned());
     message.push(match listed.len() {
@@ -843,35 +948,44 @@ fn apply(
     if why == Apply::Update {
         installs.updates = None;
     }
-    let written = lock_path(cx).and_then(|path| {
-        let store = store_dir(cx)?;
-        let mut lock = lock::read(&path)?;
-        let mut saved = state::read(&store)?;
-        let changed = record(&mut lock, &mut saved, fetched, why);
-        if !changed.0.is_empty() {
-            // The state first: if the lockfile cannot be written after it,
-            // the commits remembered are one off, not the plugins wrong.
-            state::write(&store, &saved)?;
-            lock::write(&path, &lock)?;
+    match write_fetched(fetched, why, notes, cx) {
+        Ok((true, message)) => {
+            // Not while this workspace is being updated: running the init
+            // file tells every window.
+            cx.defer(move |cx| crate::workspace::reload_init_after(Some(message), cx));
         }
-        Ok(changed)
-    });
-    let (names, mut said) = match written {
-        Ok(changed) => changed,
-        Err(error) => return ws.set_message(error, cx),
-    };
+        Ok((false, message)) | Err(message) => ws.set_message(message, cx),
+    }
+}
+
+/// Write what was fetched in the lockfile, and remember what each plugin
+/// was at before. Gives whether any plugin changed, and what to say.
+fn write_fetched(
+    fetched: Vec<Result<Fetched, String>>,
+    why: Apply,
+    notes: Vec<String>,
+    cx: &App,
+) -> Result<(bool, String), String> {
+    let path = lock_path(cx)?;
+    let store = store_dir(cx)?;
+    let mut lock = lock::read(&path)?;
+    let mut saved = state::read(&store)?;
+    let (names, mut said) = record(&mut lock, &mut saved, fetched, why);
+    if !names.is_empty() {
+        // The state first: if the lockfile cannot be written after it,
+        // the commits remembered are one off, not the plugins wrong.
+        state::write(&store, &saved)?;
+        lock::write(&path, &lock)?;
+    }
     said.extend(notes);
     if names.is_empty() {
         if said.is_empty() {
             said.push("Every plugin is up to date".to_string());
         }
-        return ws.set_message(said.join("; "), cx);
+        return Ok((false, said.join("; ")));
     }
     said.insert(0, format!("{} {}", why.done(), names.join(" ")));
-    let message = said.join("; ");
-    // Not while this workspace is being updated: running the init file
-    // tells every window.
-    cx.defer(move |cx| crate::workspace::reload_init_after(Some(message), cx));
+    Ok((true, said.join("; ")))
 }
 
 /// Put what was fetched in `lock`, and what each plugin was at before in

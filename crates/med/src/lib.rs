@@ -25,6 +25,7 @@ pub mod search;
 mod session;
 pub mod snippet;
 pub mod structural;
+mod subcommands;
 pub mod syntax;
 pub mod terminal;
 #[cfg(test)]
@@ -331,13 +332,16 @@ pub fn init(cx: &mut App) {
 pub fn run() {
     // Answered before GPUI starts, so `--help`, `--version` and a mistake
     // need no window or display.
-    let args = cli::parse(std::env::args_os()).unwrap_or_else(|error| error.exit());
+    let mut args = cli::parse(std::env::args_os()).unwrap_or_else(|error| error.exit());
     let cwd = launch_dir();
     if let Some(dir) = &args.config_dir {
         CONFIG_DIR.set(cli::absolute(dir, &cwd)).ok();
     }
     if let Some(dir) = &args.state_dir {
         STATE_DIR.set(cli::absolute(dir, &cwd)).ok();
+    }
+    if let Some(command) = args.command.take() {
+        std::process::exit(subcommands::run(command, args, cwd));
     }
     let start = args.project(&cwd);
     gpui::application()
@@ -346,38 +350,10 @@ pub fn run() {
         .with_http_client(std::sync::Arc::new(curl_http::CurlHttpClient))
         .run(move |cx| {
             init(cx);
-            let settings = cx.global_mut::<Settings>();
-            if args.no_lsp {
-                settings.lsp = false;
-            }
-            settings.project_env =
-                !args.no_project_env && std::env::var_os("MED_NO_PROJECT_ENV").is_none();
-            settings.git_gutter = true;
-            settings.session_dir = (!args.no_session
-                && std::env::var_os("MED_NO_SESSION").is_none())
-            .then(state_dir)
-            .flatten()
-            .map(|dir| dir.join("sessions"));
-            settings.undo_dir = state_dir().map(|dir| dir.join("undo"));
-            settings.projects_file = state_dir().map(|dir| dir.join("projects"));
-            settings.github_dir = state_dir().map(|dir| dir.join("github"));
-            settings.plugins_dir = state_dir().map(|dir| dir.join("plugins"));
-            settings.examples_dir = std::env::var("MED_EXAMPLES_DIR")
-                .ok()
-                .filter(|dir| !dir.is_empty())
-                .map(
-                    |dir| match (dir.strip_prefix("~/"), std::env::var_os("HOME")) {
-                        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-                        _ => std::path::absolute(&dir).unwrap_or_else(|_| PathBuf::from(&dir)),
-                    },
-                );
+            configure(&args, cx);
             // The theme files, for the init file to name, and then watched:
-            // a theme changed there is changed here. A directory that is not
-            // there is not made.
-            if let Some(themes) = config_dir().map(|dir| dir.join("themes"))
-                && themes.is_dir()
-            {
-                theme::load_dir(&themes, cx);
+            // a theme changed there is changed here.
+            if let Some(themes) = load_themes(cx) {
                 // The watcher reads the files again into the registry, and
                 // says nothing more: the theme is put on again from there.
                 // Putting it on never changes the registry.
@@ -410,6 +386,46 @@ pub fn run() {
                 },
             );
         });
+}
+
+/// Read the theme files of the configuration directory, for the init
+/// file to name: one it names that is not there stops it. Gives the
+/// directory they are in; one that is not there is not made.
+fn load_themes(cx: &mut App) -> Option<PathBuf> {
+    let themes = config_dir()?.join("themes");
+    themes.is_dir().then(|| {
+        theme::load_dir(&themes, cx);
+        themes
+    })
+}
+
+/// What `run` turns on and tests must not: git, the project's
+/// environment, and the directories med keeps things in; as `args` and
+/// the environment say.
+fn configure(args: &cli::Cli, cx: &mut App) {
+    let settings = cx.global_mut::<Settings>();
+    if args.no_lsp {
+        settings.lsp = false;
+    }
+    settings.project_env = !args.no_project_env && std::env::var_os("MED_NO_PROJECT_ENV").is_none();
+    settings.git_gutter = true;
+    settings.session_dir = (!args.no_session && std::env::var_os("MED_NO_SESSION").is_none())
+        .then(state_dir)
+        .flatten()
+        .map(|dir| dir.join("sessions"));
+    settings.undo_dir = state_dir().map(|dir| dir.join("undo"));
+    settings.projects_file = state_dir().map(|dir| dir.join("projects"));
+    settings.github_dir = state_dir().map(|dir| dir.join("github"));
+    settings.plugins_dir = state_dir().map(|dir| dir.join("plugins"));
+    settings.examples_dir = std::env::var("MED_EXAMPLES_DIR")
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .map(
+            |dir| match (dir.strip_prefix("~/"), std::env::var_os("HOME")) {
+                (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+                _ => std::path::absolute(&dir).unwrap_or_else(|_| PathBuf::from(&dir)),
+            },
+        );
 }
 
 /// Open a window on the project at `root`, with `files` open in it, or

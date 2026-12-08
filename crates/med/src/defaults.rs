@@ -9,6 +9,7 @@
 //! `:install_default_config` writes an init file that uses them.
 
 use crate::VimGlobal;
+use crate::cli::Asked;
 use crate::commands::Commands;
 use crate::github::GitHubFile;
 use crate::keymap::PanelKeymaps;
@@ -268,6 +269,42 @@ pub fn write(dir: &Path, files: &[(&str, String)]) -> Result<(), InstallError> {
 /// nothing is written while any of its files is there already; nothing is
 /// written either unless every file could be had. This waits on the
 /// network: keep it off the main thread.
+/// What to say when the example configuration was not written to `dir`,
+/// telling the user what to type next where they `asked`.
+pub fn install_error(
+    dir: &Path,
+    source: &Source,
+    overwrite: bool,
+    error: InstallError,
+    asked: Asked,
+) -> String {
+    let again = |git_ref: &str, overwrite: bool| match (asked, overwrite) {
+        (Asked::Ex, false) => format!(":install_default_config {git_ref}"),
+        (Asked::Ex, true) => format!(":install_default_config! {git_ref}"),
+        (Asked::Shell, false) => format!("med config install {git_ref}"),
+        (Asked::Shell, true) => format!("med config install --force {git_ref}"),
+    };
+    match error {
+        InstallError::Exists(names) => format!(
+            "{} has {} already: {} to overwrite",
+            dir.display(),
+            names.join(" "),
+            again("", true).trim_end()
+        ),
+        InstallError::Io(path, error) => format!("{}: {error}", path.display()),
+        // Not there at that ref: a build ahead of its release.
+        InstallError::Download(why) if why.contains("404") => match source {
+            Source::GitHub(git_ref) => format!(
+                "{why} (not in {git_ref}: {} for the latest)",
+                again("main", overwrite)
+            ),
+            #[cfg(test)]
+            Source::Dir(_) => why,
+        },
+        InstallError::Download(why) => why,
+    }
+}
+
 pub fn install_default_config(
     dir: &Path,
     source: &Source,
@@ -400,6 +437,30 @@ mod tests {
             Err(InstallError::Exists(there)) => assert_eq!(there, ["init.mlisp"]),
             other => panic!("{other:?}"),
         }
+        // What to type next, where the user asked.
+        let exists = || InstallError::Exists(vec!["init.mlisp"]);
+        let said = install_error(&config, &source, false, exists(), Asked::Ex);
+        assert!(
+            said.ends_with(":install_default_config! to overwrite"),
+            "{said}"
+        );
+        let said = install_error(&config, &source, false, exists(), Asked::Shell);
+        assert!(
+            said.ends_with("med config install --force to overwrite"),
+            "{said}"
+        );
+        let missing = || InstallError::Download("404 Not Found".to_string());
+        let github = Source::GitHub("v9".to_string());
+        let said = install_error(&config, &github, true, missing(), Asked::Shell);
+        assert!(
+            said.ends_with("(not in v9: med config install --force main for the latest)"),
+            "{said}"
+        );
+        let said = install_error(&config, &github, false, missing(), Asked::Ex);
+        assert!(
+            said.ends_with("(not in v9: :install_default_config main for the latest)"),
+            "{said}"
+        );
         std::fs::remove_file(config.join("init.lisp")).unwrap();
         install_default_config(&config, &source, false).unwrap();
         assert_eq!(

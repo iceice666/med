@@ -319,6 +319,14 @@ fn strings(option: &str, value: &Value) -> Result<Vec<String>, Error> {
         .collect()
 }
 
+/// Every server, in order, as the init file left them.
+pub fn servers(cx: &App) -> Vec<ServerConfig> {
+    match cx.try_global::<LspConfig>() {
+        Some(config) => config.servers.clone(),
+        None => builtin_servers(),
+    }
+}
+
 fn config(cx: &mut App) -> &mut LspConfig {
     if !cx.has_global::<LspConfig>() {
         cx.set_global(LspConfig::default());

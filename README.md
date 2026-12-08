@@ -61,6 +61,18 @@ works from a shell: med.app, an AppImage or a build of your own alike. Give
 it another directory (`:install_cli /usr/local/bin`) to link there instead;
 `!` replaces a `med` that is there already. Where med is not allowed to
 write, it shows the `sudo ln -sf …` to run.
+A few commands work in a terminal with no window, when given as the first
+argument (to open a file of that name, write `med ./doctor`):
+`med doctor` says where med looks for things and what it finds: the init
+file, the plugins, git, curl and the language servers of this directory.
+`med plugin install [NAME]` and `med plugin update [NAME]` list the commits
+the plugins would be at and ask before installing those; `--yes` installs
+without listing or asking. `med plugin list` and `med plugin check` list
+the plugins and what is wrong with them. `med config install [REF]
+[--force]` writes the example configuration, as `:install_default_config`
+does, and `med install-cli [DIR] [--force]` does what `:install_cli` does.
+They exit with 0 when it went well, 1 when not, and 2 for a mistake in
+the command line.
 `scripts/bundle.sh [debug|release]` wraps the binary in a `med.app`.
 
 Environment variables: `MED_FONT`, `MED_FONT_SIZE` (default 14),

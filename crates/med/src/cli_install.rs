@@ -2,6 +2,7 @@
 //! program that is running, so `med dir` works from a terminal whether med
 //! came as med.app, an AppImage or a build of its own.
 
+use crate::cli::Asked;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -133,7 +134,12 @@ pub fn message(
     result: &Result<Installed, CliError>,
     program: &Path,
     path: Option<&OsStr>,
+    asked: Asked,
 ) -> String {
+    let (again, replace) = match asked {
+        Asked::Ex => (":install_cli", ":install_cli!"),
+        Asked::Shell => ("med install-cli", "med install-cli --force"),
+    };
     match result {
         Ok(Installed::Linked(link) | Installed::AlreadyLinked(link)) => {
             let verb = match result {
@@ -158,11 +164,11 @@ pub fn message(
             format!("med is on PATH already: {}", found.display())
         }
         Err(CliError::Translocated(program)) => format!(
-            "med runs from a temporary copy ({}): move med.app to Applications, open it from there and run :install_cli again",
+            "med runs from a temporary copy ({}): move med.app to Applications, open it from there and run {again} again",
             program.display()
         ),
         Err(CliError::Exists(link)) => format!(
-            "{} is there already and is not this med: :install_cli! to replace it",
+            "{} is there already and is not this med: {replace} to replace it",
             link.display()
         ),
         Err(CliError::PermissionDenied { program, link }) => format!(
@@ -247,10 +253,10 @@ mod tests {
 
         // On the PATH or not, it says so.
         let off = path_of(&[Path::new("/usr/bin")]);
-        let said = message(&result, &program, Some(&off));
+        let said = message(&result, &program, Some(&off), Asked::Ex);
         assert!(said.contains("is not on PATH"), "{said}");
         let on = path_of(&[Path::new("/usr/bin"), &dir]);
-        let said = message(&result, &program, Some(&on));
+        let said = message(&result, &program, Some(&on), Asked::Ex);
         assert!(said.starts_with("Linked "), "{said}");
         assert!(!said.contains("PATH"), "{said}");
 
@@ -269,7 +275,9 @@ mod tests {
         let mine = scratch.program("bin/med");
         let result = install(&program, &dir, false, None);
         assert!(matches!(&result, Err(CliError::Exists(link)) if *link == mine));
-        assert!(message(&result, &program, None).contains(":install_cli!"));
+        assert!(message(&result, &program, None, Asked::Ex).contains(":install_cli!"));
+        let said = message(&result, &program, None, Asked::Shell);
+        assert!(said.contains("med install-cli --force"), "{said}");
         assert_eq!(fs::read_to_string(&mine).unwrap(), "#!/bin/sh\n");
 
         assert_eq!(
@@ -302,7 +310,7 @@ mod tests {
             &Installed::OnPath(program.clone())
         );
         assert!(!dir.exists());
-        assert!(message(&result, &program, None).contains("on PATH already"));
+        assert!(message(&result, &program, None, Asked::Ex).contains("on PATH already"));
 
         // Another med first on the PATH does not count.
         let other = scratch.program("opt/bin/med");
@@ -320,7 +328,7 @@ mod tests {
         let scratch = Scratch::new("translocated");
         let result = install(program, &scratch.0, false, None);
         assert!(matches!(result, Err(CliError::Translocated(_))));
-        assert!(message(&result, program, None).contains("Applications"));
+        assert!(message(&result, program, None, Asked::Ex).contains("Applications"));
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
     }
 
@@ -331,7 +339,7 @@ mod tests {
             link: PathBuf::from("/usr/local/bin/med"),
         });
         assert_eq!(
-            message(&result, Path::new("/x"), None),
+            message(&result, Path::new("/x"), None, Asked::Ex),
             "Not allowed to write /usr/local/bin/med: run sudo ln -sf /Applications/med.app/Contents/MacOS/med /usr/local/bin/med"
         );
         assert_eq!(

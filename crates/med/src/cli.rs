@@ -2,7 +2,7 @@
 //! starts, so `--help`, `--version` and a mistake are answered with no
 //! window and no display.
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +17,11 @@ compiler prints it), or med +12 src/main.rs.
 After '--' every argument is a path as it is, even '-n', '+12' or 'a:1':
 med -- -n
 
-In med, :install_cli puts med on the shell's PATH.";
+A command is only read as the first argument: to open a file named
+doctor, plugin, config or install-cli, give med ./doctor or med -- doctor.
+
+In med, :install_cli puts med on the shell's PATH; so does
+med install-cli.";
 
 /// `med [OPTIONS] [PATH]...`
 #[derive(Parser, Debug, Default, PartialEq)]
@@ -25,7 +29,9 @@ In med, :install_cli puts med on the shell's PATH.";
     name = "med",
     version,
     about = "A modal (vim-style) code editor",
-    after_help = AFTER_HELP
+    after_help = AFTER_HELP,
+    // `med help` opens a file named help.
+    disable_help_subcommand = true
 )]
 pub struct Cli {
     /// A project directory, files to open, or nothing for the current
@@ -63,6 +69,79 @@ pub struct Cli {
     /// Where sessions, undo history and plugins are kept (as MED_STATE_DIR)
     #[arg(long, value_name = "DIR")]
     pub state_dir: Option<PathBuf>,
+
+    /// Something to do with no window, instead of opening files
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// What med can do in a terminal, with no window: `med doctor` and the
+/// others. Read only as the first argument.
+#[derive(Subcommand, Debug, PartialEq)]
+pub enum Command {
+    /// Say what med finds: its directories, the init file, the plugins,
+    /// git and curl, and the language servers of this directory's project
+    Doctor,
+    /// Install, update and list the plugins the init file uses
+    #[command(subcommand)]
+    Plugin(PluginCommand),
+    /// Write the example configuration
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// Put med on the shell's PATH: link it into ~/.local/bin, or DIR
+    InstallCli {
+        /// Where to put the link
+        #[arg(value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Replace a med that is there already
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+pub enum PluginCommand {
+    /// Install the plugins the init file uses that are not installed (or
+    /// the one named): list the commits they would be at, then ask
+    Install {
+        name: Option<String>,
+        /// Install without listing them first or asking
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// List what changed in the plugins from repositories (or the one
+    /// named) since they were installed, then ask to change to it
+    Update {
+        name: Option<String>,
+        /// Update without listing what changed first or asking
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// List the plugins the init file uses, and the commit each is at
+    List,
+    /// List what is wrong with the plugins, as :plugin.check does
+    Check,
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+pub enum ConfigCommand {
+    /// Write an init file that uses med's examples, at this version's
+    /// tag or REF, where the init file is looked for
+    Install {
+        #[arg(value_name = "REF")]
+        git_ref: Option<String>,
+        /// Overwrite the files that are there
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+/// Where the user asked for something: in med, after `:`, or in a
+/// shell. What med tells them to type next is typed there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Ex,
+    Shell,
 }
 
 /// Read the command line, `args` with the program's name first. On an
@@ -71,10 +150,19 @@ pub struct Cli {
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Error> {
     // macOS once gave an app started from Finder a `-psn_…` argument of
     // its own; one that still does must not stop med from starting.
-    Cli::try_parse_from(
+    let cli = Cli::try_parse_from(
         args.into_iter()
             .filter(|arg| !arg.to_string_lossy().starts_with("-psn_")),
-    )
+    )?;
+    // A command opens no window to run `-c` in.
+    if cli.command.is_some() && !cli.commands.is_empty() {
+        let mut command = <Cli as clap::CommandFactory>::command();
+        return Err(command.error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "-c is for opening files, not with a command",
+        ));
+    }
+    Ok(cli)
 }
 
 /// `path` from `cwd` if it is relative, with its links followed if it is
@@ -473,5 +561,58 @@ mod tests {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         assert_eq!(default_root(Path::new("/")), home);
         assert_eq!(default_root(Path::new("/tmp")), PathBuf::from("/tmp"));
+    }
+
+    #[test]
+    fn a_command_is_only_the_first_argument() {
+        let command = |args: &[&str]| parse_str(args).unwrap().command;
+        assert_eq!(command(&["doctor"]), Some(Command::Doctor));
+        assert_eq!(
+            command(&["plugin", "install", "--yes"]),
+            Some(Command::Plugin(PluginCommand::Install {
+                name: None,
+                yes: true
+            }))
+        );
+        assert_eq!(
+            command(&["install-cli", "~/bin", "--force"]),
+            Some(Command::InstallCli {
+                dir: Some(PathBuf::from("~/bin")),
+                force: true
+            })
+        );
+        assert_eq!(
+            command(&["config", "install", "main"]),
+            Some(Command::Config(ConfigCommand::Install {
+                git_ref: Some("main".to_string()),
+                force: false
+            }))
+        );
+        // Options before it are still med's.
+        let cli = parse_str(&["--config-dir", "conf", "plugin", "list"]).unwrap();
+        assert_eq!(cli.command, Some(Command::Plugin(PluginCommand::List)));
+        assert_eq!(cli.config_dir, Some(PathBuf::from("conf")));
+        // Anywhere else, or written so, it is a file.
+        assert_eq!(paths(&["./doctor"]), [PathBuf::from("./doctor")]);
+        assert_eq!(
+            parse_str(&["--", "doctor"]).unwrap().literal,
+            [PathBuf::from("doctor")]
+        );
+        let cli = parse_str(&["a.rs", "doctor"]).unwrap();
+        assert_eq!((cli.paths.len(), cli.command), (2, None));
+        assert_eq!(paths(&["docter"]), [PathBuf::from("docter")]);
+        assert_eq!(paths(&["help"]), [PathBuf::from("help")]);
+    }
+
+    #[test]
+    fn a_command_is_refused_with_c_or_unfinished() {
+        let kind = |args: &[&str]| parse_str(args).unwrap_err().kind();
+        assert_eq!(kind(&["-c", "vs", "doctor"]), ErrorKind::ArgumentConflict);
+        assert_eq!(
+            kind(&["plugin"]),
+            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        );
+        assert_eq!(kind(&["plugin", "nosuch"]), ErrorKind::InvalidSubcommand);
+        assert_eq!(kind(&["doctor", "a.rs"]), ErrorKind::UnknownArgument);
     }
 }

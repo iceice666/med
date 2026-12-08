@@ -1,6 +1,7 @@
 //! The window's root view: tabs of editors, the status bar, the panels
 //! programs define, and the ex commands that act on them.
 
+use crate::cli::Asked;
 use crate::commands::{Args, Commands, Handler, RunCommand};
 use crate::defaults::{self, InstallError, Source};
 use crate::editor::{Editor, EditorEvent, Scratch};
@@ -629,26 +630,7 @@ impl Workspace {
         error: InstallError,
         cx: &mut Context<Self>,
     ) {
-        let message = match error {
-            InstallError::Exists(names) => format!(
-                "{} has {} already: :install_default_config! to overwrite",
-                dir.display(),
-                names.join(" ")
-            ),
-            InstallError::Io(path, error) => format!("{}: {error}", path.display()),
-            // Not there at that ref: a build ahead of its release.
-            InstallError::Download(why) if why.contains("404") => match source {
-                Source::GitHub(git_ref) => {
-                    let bang = if overwrite { "!" } else { "" };
-                    format!(
-                        "{why} (not in {git_ref}: :install_default_config{bang} main for the latest)"
-                    )
-                }
-                #[cfg(test)]
-                Source::Dir(_) => why,
-            },
-            InstallError::Download(why) => why,
-        };
+        let message = defaults::install_error(dir, source, overwrite, error, Asked::Ex);
         self.set_message(message, cx);
     }
 
@@ -3926,7 +3908,10 @@ pub(crate) fn register(commands: &mut Commands) {
             // already (the .deb's /usr/bin/med) is enough.
             let looked_up = path.filter(|_| arg.is_empty());
             let result = cli_install::install(&program, &dir, args.bang, looked_up);
-            ws.set_message(cli_install::message(&result, &program, path), cx);
+            ws.set_message(
+                cli_install::message(&result, &program, path, Asked::Ex),
+                cx,
+            );
         }),
     );
 }
