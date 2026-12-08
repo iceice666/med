@@ -1,0 +1,164 @@
+# 命令列（CLI）規劃
+
+> 狀態：草案（2026-12-08）。各 milestone 在 §6 的清單中，完成一個勾一個。
+> §7 的問題（Q1–Q5）都已決定（2026-12-08），見 D4、D1、D8、D3、D11。其他決定見 §3。
+
+## 1. 目標與不做的事
+
+**目標**
+
+- 在終端機裡用起來像一般的編輯器命令：`med src/main.rs:12`、`med --help`，以及在 `git commit` 時當 `$EDITOR`。
+- 不需要視窗就能做的事（插件、預設設定、檢查環境），可以在終端機裡做，也能寫進 script 和 dotfiles。
+- 在終端機裡開檔時，交給已經在跑的 med，而不是每次都多開一個 process。
+
+**不做（至少第一版不做）**
+
+- Windows（理由同 `plans/ci.md`）。
+- 在終端機裡畫畫面的 TUI 模式。
+- 遠端（ssh）編輯。
+
+## 2. 現況
+
+- `parse_args`（`crates/med/src/lib.rs`）：每個參數，是目錄的話第一個當專案根目錄，其他全部當成要開的檔案。**沒有任何選項**，所以 `med --help`、`med -n` 會開一個名叫 `--help`、`-n` 的新檔案。
+- `--version` 在 GPUI 啟動前檢查，出現在任何位置都算：`med a.rs --version` 也只印版本。
+- 從終端機啟動時，med 一直佔著那個終端機，直到 med 結束。
+- 沒有單一實例：每次 `med` 都是新的 process，各有自己的 session、語言伺服器和插件狀態。`open_project`（`:project`）只會重用同一個 process 裡的視窗。
+- 選項只能用環境變數：`MED_FONT`、`MED_FONT_SIZE`、`MED_NO_LSP`、`MED_NO_PROJECT_ENV`、`MED_NO_SESSION`、`MED_CONFIG_DIR`、`MED_STATE_DIR`、`MED_EXAMPLES_DIR`。
+- `init_globals` 不需要視窗系統（註解寫明是給 headless 用的）。插件的安裝與更新目前是 ex 命令 `plugin.install`、`plugin.update`（`crates/med/src/plugins/commands.rs`），預設設定是 `:install_default_config`（`defaults.rs` + `workspace.rs`），都要從視窗裡執行。
+- 安裝方式：macOS 的 .app/.dmg、Linux 的 .deb（`/usr/bin/med`，本來就在 `PATH` 上）和 AppImage。AppImage 的 `$OWD` 已經有處理（`launch_dir`）。
+- **本次加入**：`:install_cli`（`crates/med/src/cli_install.rs`）把正在執行的 med 做成 symlink 放到 `~/.local/bin`（或給定的目錄）。AppImage 連到 `$APPIMAGE`；macOS 從下載資料夾直接執行（App Translocation）時拒絕；`med` 已經在 `PATH` 上而且就是這一個時，什麼都不做；沒有寫入權限時顯示要執行的 `sudo ln -sf …`。
+
+## 3. 設計決定
+
+### D1. 參數解析
+
+新增 `crates/med/src/cli.rs`：把參數解析成一個 `Invocation`，`parse_args` 改成呼叫它。解析和執行分開，解析部分可以用表格測試，不必開視窗。
+
+```rust
+pub struct Invocation {
+    pub root: Option<PathBuf>,
+    pub files: Vec<FileArg>,      // 路徑 + 可選的行、欄
+    pub stdin: bool,              // `-`
+    pub commands: Vec<String>,    // `-c`、`+N`
+    pub wait: bool,
+    pub new_instance: bool,
+    pub flags: Flags,             // D9
+    pub action: Action,           // Open | Version | Help | Subcommand(…)
+}
+```
+
+- 不認得的 `-x`、`--xxx`：印出錯誤和一行用法，exit code 2，不開視窗。
+- `--` 之後全部當成路徑，`med -- -n` 可以開名叫 `-n` 的檔案。
+- `--version`、`--help` 只在選項的位置才算，不再是「出現在哪裡都算」。
+- 已決定（Q2）：用 `clap`（derive）。`--help`、`--version`、錯誤訊息和 exit code 2 都用 clap 的；`#[command(version)]` 印出的 `med 0.2.8` 跟現在的 `--version` 一樣。
+- `-c` 用 `ArgAction::Append`，可以給多次。
+- clap 不懂 `+12` 和 `file:12:5`：位置參數先全部收成字串，解析完再由 `cli.rs` 自己轉成 `FileArg`（D2）。
+- `--version`、`--help` 要在 GPUI 啟動之前處理完，跟現在一樣不需要視窗。
+
+### D2. 開檔的位置
+
+- `med file:12`、`med file:12:5`：去掉結尾的 `:行` 或 `:行:欄`。**只在**原本的名字不存在、去掉後的名字存在（或它的目錄存在）時才這樣解讀，所以真的叫 `a:1` 的檔案還是開得到。這是編譯器和 grep 輸出的格式，從終端機複製過來就能開。
+- `med +12 file`：vim 的寫法，等於 `-c 12`（D7），作用在它後面的第一個檔案。
+- `Workspace::new` 的 `files` 改成帶位置的 `FileArg`，開好檔後把游標移過去並置中。
+
+### D3. 單一實例
+
+- 已決定（Q4）：先做成一個使用者一個 med process，所有專案共用，跟現在 `:project` 的行為一致。以後若要改成每個專案一個，只要改 socket 的名字和請求的分派。
+- med 啟動時，在 `MED_STATE_DIR` 裡開一個 unix socket（`med.sock`）。
+- 之後在終端機執行 `med …`：先試著連線；連得上就把請求（目前目錄、`Invocation` 的內容、`-` 讀到的文字）用一行 JSON 送過去，由那個 process 處理：專案已經有視窗就用那個（`open_project`），沒有就開一個新視窗，然後開檔、跑 `-c`。
+- 連不上（socket 檔還在但沒人接）：刪掉它，自己當 server。
+- `-n` / `--new-instance`：不連線，自己開一個獨立的 process（除錯、測試用）。
+- 專案環境本來就是每個 workspace 自己算的（`EnvCell`），所以從不同 shell 送來的請求不需要帶環境變數。
+
+### D4. 要不要離開終端機
+
+已決定（Q1）：預設離開終端機，跟 `code`、`zed` 一樣：
+
+- 送給已經在跑的 med 之後，命令立刻結束。
+- 沒有在跑的 med 時，在 GPUI 啟動**之前**用 `setsid` 重新執行自己（stdin、stdout 導到 `/dev/null` 或 `MED_STATE_DIR` 的紀錄檔），然後命令結束。
+- `--foreground`（或 `MED_FOREGROUND`）：照現在的方式佔著終端機，stderr 印在終端機上，除錯用。
+
+### D5. `--wait`
+
+- `-w` / `--wait`：命令不結束，連線保持開著；這次請求開的檔案的 tab 都關掉（或那個視窗關掉、med 結束）時，server 回一行，命令以 0 結束。
+- 這樣 `EDITOR="med -w"`、`git config core.editor "med -w"` 就能用。
+- `--wait` 一定走 D3 的 socket，就算 med 是這次才啟動的也一樣，這樣只有一套等待的方式。
+
+### D6. 從 stdin 讀
+
+- `med -`：先讀到 EOF，再開成一個 scratch tab（`editor::Scratch`，跟 `:help` 一樣），不和任何檔案連在一起，存檔時要給名字。
+- 只有明確給 `-` 才讀；stdin 不是 tty 但沒有 `-` 時不讀，免得被 script 卡住。
+
+### D7. 啟動時的命令
+
+- `-c CMD`：開好檔之後執行 ex 命令，可以給多次，依順序執行。`+N` 就是 `-c N`。
+- `:eval` 已經是 ex 命令，所以 `-c 'eval (…)'` 就能跑 mlisp，不另外加 `--eval`。
+- 命令在 init 檔跑完、`opened` hook 之後才執行。
+
+### D8. 不開視窗的子命令
+
+已決定（Q3）：當成子命令，用 clap 的 subcommand。只在第一個參數的位置才認得；要開叫 `plugin` 的檔案，就寫 `med ./plugin` 或 `med -- plugin`。`--help` 要寫明這一點。
+
+| 子命令 | 做的事 |
+| --- | --- |
+| `med doctor` | 版本、設定和狀態目錄、找到哪個 init 檔、已安裝的插件、`git`/`curl` 在不在，以及目前目錄的專案環境裡找得到哪些語言伺服器（`(lsp-servers)` 的內容）。 |
+| `med plugin install [!]`、`med plugin update`、`med plugin list` | 跟 ex 命令一樣，但印在終端機上。 |
+| `med config install [ref] [--force]` | `:install_default_config` 的終端機版本。 |
+| `med install-cli [dir] [--force]` | `:install_cli` 的終端機版本，給 script 用（例如 `/Applications/med.app/Contents/MacOS/med install-cli`）。 |
+
+插件和預設設定的程式碼要拆成不需要 `Workspace` 的函式，ex 命令和子命令都呼叫它。
+
+### D9. 用選項代替環境變數
+
+`--no-lsp`、`--no-session`、`--no-project-env`、`--config-dir DIR`、`--state-dir DIR`，跟對應的環境變數設同一個 `Settings` 欄位；兩者都有時選項優先。環境變數保留。
+
+### D10. 補完與打包
+
+- `med completions bash|zsh|fish`：印出 shell 補完（用 `clap_complete`）。
+- Homebrew cask 用 `binary "#{appdir}/med.app/Contents/MacOS/med"`，安裝時就放到 `PATH` 上，不必跑 `:install_cli`。
+- exit code：0 成功，1 執行失敗，2 用法錯誤。
+
+### D11. `:install_cli` 的位置
+
+已決定（Q5）：預設 `~/.local/bin`，不需要管理員權限；不在 `PATH` 上時 med 會提示。要放到別的地方就給目錄：`:install_cli /usr/local/bin`、`:install_cli ~/bin`（`~` 會展開）。沒有寫入權限時只顯示 `sudo ln -sf …`，不用 `osascript` 問密碼。M3 的 `med install-cli [dir]` 用同樣的規則。
+
+## 4. 影響的檔案
+
+- `crates/med/src/cli.rs`（新）：`Invocation`、解析、`--help` 的文字（D1、D2、D7、D9）。
+- `crates/med/src/instance.rs`（新）：socket 的 server 和 client、請求的格式、`--wait` 的回覆（D3、D5）。
+- `crates/med/src/lib.rs`：`run` 依 `Invocation` 分派；離開終端機（D4）；`parse_args` 移到 `cli.rs`。
+- `crates/med/src/workspace.rs`：開檔帶位置；把外來的請求開在既有視窗；追蹤 `--wait` 的 tab。
+- `crates/med/src/plugins/commands.rs`、`plugins/store.rs`、`defaults.rs`：拆出不需要 `Workspace` 的函式（D8）。
+- `crates/med/src/cli_install.rs`：`install-cli` 子命令共用。
+- `README.md`、`README.zh-TW.md`、`docs/`。
+
+## 5. 測試
+
+1. 解析：表格測試，參數 → `Invocation`。包括目錄和檔案混合、`--`、不認得的選項、`-`、`+N`、`file:12:5`、真的叫 `a:1` 的檔案存在時。
+2. 位置：`#[gpui::test]` 開 `a.rs:3:2`，游標在第 3 行第 2 欄。
+3. `-c`：依順序執行，在 init 檔之後。
+4. 單一實例：暫存目錄裡的 socket；client 送請求後 server 開了檔；沒人接的 socket 檔被取代；`-n` 不連線。
+5. `--wait`：關掉 tab 後 client 收到回覆並結束。
+6. 子命令：`doctor`、`plugin list` 在暫存的設定和狀態目錄下的輸出。
+7. 實測（不進 CI）：`EDITOR="med -w" git commit`；離開終端機後關掉終端機，med 還在；AppImage；從 Finder 開的 med 收到終端機的請求。
+
+## 6. Milestones
+
+- [x] **M0 `:install_cli`**：`cli_install.rs`、ex 命令、README。
+- [ ] **M1 參數解析與 `--help`**：`cli.rs`、不認得的選項報錯、`--`、選項（D1、D9）。測試 1。這一步不改開檔的行為以外的任何東西，可以單獨發布。
+- [ ] **M2 位置與啟動命令**：`file:行:欄`、`+N`、`-c`（D2、D7）。測試 2、3。
+- [ ] **M3 不開視窗的子命令**：`doctor`、`plugin`、`config install`、`install-cli`（D8）。測試 6。
+- [ ] **M4 單一實例**：socket、請求、開在既有視窗、`-n`（D3）。測試 4。
+- [ ] **M5 離開終端機與 `--wait`**：（D4、D5）。測試 5、7。
+- [ ] **M6 stdin**：`med -`（D6）。
+- [ ] **M7 文件與打包**：補完、Homebrew cask、`docs/` 和 README 的兩個語言版本（D10）。
+
+M1–M3 不需要 socket，可以先做；M5 要等 M4。
+
+## 7. 待確認
+
+- ~~**Q1** 預設要不要離開終端機？~~ 已決定：要，`--foreground` 保留現在的行為（D4）。
+- ~~**Q2** 解析器用 `lexopt` 還是 `clap`？~~ 已決定：`clap`（D1）。
+- ~~**Q3** `med plugin` 要當子命令還是開叫 `plugin` 的檔案？~~ 已決定：當子命令，用 `./plugin` 或 `--` 開檔（D8）。
+- ~~**Q4** 所有專案共用一個 med process，還是每個專案一個？~~ 已決定：先共用一個（D3）。一次當機會帶走所有視窗，這由 `plans/crash-recovery.md` 的復原檔來補。
+- ~~**Q5** `:install_cli` 預設放在哪裡？~~ 已決定：預設 `~/.local/bin`，其他位置用參數指定（D11）。
