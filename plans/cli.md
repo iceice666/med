@@ -59,7 +59,7 @@ pub struct Invocation {
 
 - `med file:12`、`med file:12:5`：去掉結尾的 `:行` 或 `:行:欄`。**只在**原本的名字不存在、去掉後的名字存在（或它的目錄存在）時才這樣解讀，所以真的叫 `a:1` 的檔案還是開得到。這是編譯器和 grep 輸出的格式，從終端機複製過來就能開。
 - `med +12 file`：vim 的寫法，等於 `-c 12`（D7），作用在它後面的第一個檔案。
-- `Workspace::new` 的 `files` 改成帶位置的 `FileArg`，開好檔後把游標移過去並置中。
+- `Workspace::new` 的 `files` 不變（仍是路徑）。視窗開好後由 `Workspace::start(files, commands)` 把游標移到每個 `FileArg` 的位置並置中，再依序執行命令。M4 收到送進既有視窗的請求時，也呼叫 `start`。
 
 ### D3. 單一實例
 
@@ -146,7 +146,7 @@ pub struct Invocation {
 
 - [x] **M0 `:install_cli`**：`cli_install.rs`、ex 命令、README。
 - [x] **M1 參數解析與 `--help`**：`cli.rs`、不認得的選項報錯、`--`、選項（D1、D9）。測試 1。這一步不改開檔的行為以外的任何東西，可以單獨發布。
-- [ ] **M2 位置與啟動命令**：`file:行:欄`、`+N`、`-c`（D2、D7）。測試 2、3。
+- [x] **M2 位置與啟動命令**：`file:行:欄`、`+N`、`-c`（D2、D7）。測試 2、3。
 - [ ] **M3 不開視窗的子命令**：`doctor`、`plugin`、`config install`、`install-cli`（D8）。測試 6。
 - [ ] **M4 單一實例**：socket、請求、開在既有視窗、`-n`（D3）。測試 4。
 - [ ] **M5 離開終端機與 `--wait`**：（D4、D5）。測試 5、7。

@@ -339,7 +339,7 @@ pub fn run() {
     if let Some(dir) = &args.state_dir {
         STATE_DIR.set(cli::absolute(dir, &cwd)).ok();
     }
-    let (root, files) = args.project(&cwd);
+    let start = args.project(&cwd);
     gpui::application()
         .with_assets(gpui::assets::Assets)
         // What a Markdown preview's images on the web are fetched with.
@@ -400,13 +400,25 @@ pub fn run() {
                 }
             })
             .detach();
-            open_workspace(root, files, cx);
+            let (window, workspace) = open_workspace(start.root.clone(), start.paths(), cx);
+            workspace::update(
+                &window,
+                &workspace.downgrade(),
+                cx,
+                |workspace, window, cx| {
+                    workspace.start(&start.files, start.commands.clone(), window, cx)
+                },
+            );
         });
 }
 
 /// Open a window on the project at `root`, with `files` open in it, or
 /// with its session if there are none.
-pub fn open_workspace(root: PathBuf, files: Vec<PathBuf>, cx: &mut App) {
+pub fn open_workspace(
+    root: PathBuf,
+    files: Vec<PathBuf>,
+    cx: &mut App,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
     gpui::open_window(
         // The title bar is drawn by the workspace, which a program can give
@@ -422,7 +434,7 @@ pub fn open_workspace(root: PathBuf, files: Vec<PathBuf>, cx: &mut App) {
         cx,
         |window, cx| cx.new(|cx| Workspace::new(root, files, window, cx)),
     )
-    .expect("failed to open window");
+    .expect("failed to open window")
 }
 
 /// Bring up the window on the project at `root`: the one there is, or a
@@ -440,7 +452,9 @@ pub fn open_project(root: PathBuf, cx: &mut App) {
                     .update(cx, |_, window, _| window.activate_window())
                     .ok();
             }
-            None => open_workspace(root, Vec::new(), cx),
+            None => {
+                open_workspace(root, Vec::new(), cx);
+            }
         }
     });
 }

@@ -50,6 +50,11 @@ directory). `med --help` lists the options: `--no-lsp`, `--no-session`,
 `--no-project-env`, `--config-dir DIR` and `--state-dir DIR` do what the
 variables below do. An option med does not know is an error; to open a
 file whose name starts with `-`, put it after `--` (`med -- -n`).
+`med src/main.rs:12`, `med src/main.rs:12:5` (as compilers and grep print
+them) and `med +12 src/main.rs` open the file at that line and column; a
+file really named `main.rs:12` is still opened as it is. `-c CMD` runs an
+ex command once the files are open, as if typed after `:`; give it more
+than once to run several in order (`med -c vs -c 'eval (…)' a.rs`).
 `med --version` prints the version and exits.
 `:install_cli` (in med) links the running med into `~/.local/bin`, so `med`
 works from a shell: med.app, an AppImage or a build of your own alike. Give

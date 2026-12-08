@@ -11,7 +11,11 @@ Environment: MED_FONT, MED_FONT_SIZE, MED_NO_LSP, MED_NO_PROJECT_ENV,
 MED_NO_SESSION, MED_CONFIG_DIR, MED_STATE_DIR. --config-dir and
 --state-dir win over their variables.
 
-To open a file whose name starts with '-', put it after '--': med -- -n
+Open a file at a line: med src/main.rs:12, med src/main.rs:12:5 (as a
+compiler prints it), or med +12 src/main.rs.
+
+After '--' every argument is a path as it is, even '-n', '+12' or 'a:1':
+med -- -n
 
 In med, :install_cli puts med on the shell's PATH.";
 
@@ -28,6 +32,16 @@ pub struct Cli {
     /// directory
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
+
+    /// The paths after `--`: taken as they are, never as `+N` or
+    /// `file:line`.
+    #[arg(last = true, value_name = "PATH", hide = true)]
+    pub literal: Vec<PathBuf>,
+
+    /// Run this ex command once the files are open, as if typed after
+    /// ':' (-c vs, -c 42); may be given more than once
+    #[arg(short = 'c', value_name = "CMD")]
+    pub commands: Vec<String>,
 
     /// Start no language servers (as MED_NO_LSP)
     #[arg(long)]
@@ -74,31 +88,126 @@ pub fn absolute(path: &Path, cwd: &Path) -> PathBuf {
     path.canonicalize().unwrap_or(path)
 }
 
+/// A file to open, and where to put the cursor in it: 1-based, as
+/// compilers and grep print them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileArg {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+}
+
+/// What a command line comes to: the project, the files and the commands
+/// to run once they are open.
+#[derive(Debug, PartialEq)]
+pub struct Start {
+    pub root: PathBuf,
+    pub files: Vec<FileArg>,
+    pub commands: Vec<String>,
+}
+
+impl Start {
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.files.iter().map(|file| file.path.clone()).collect()
+    }
+}
+
+/// `+12`: the line the next file opens at.
+fn plus_line(arg: &Path) -> Option<usize> {
+    let digits = arg.to_str()?.strip_prefix('+')?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse::<usize>().ok())
+        .flatten()
+        .map(|line| line.max(1))
+}
+
+/// `file:12`, `file:12:5`, and the same with a `:` after, as compilers
+/// print them: the file and where in it. Only when there is no `file:12`,
+/// and the file, or the directory it would be made in, is there.
+fn with_position(arg: &Path, cwd: &Path) -> Option<FileArg> {
+    if absolute(arg, cwd).symlink_metadata().is_ok() {
+        return None;
+    }
+    let text = arg.to_str()?;
+    let text = text.strip_suffix(':').unwrap_or(text);
+    let number = |part: &str| {
+        (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<usize>().ok())
+            .flatten()
+    };
+    let (rest, last) = text.rsplit_once(':')?;
+    let last = number(last)?;
+    let (path, line, column) = match rest.rsplit_once(':') {
+        Some((path, line)) if number(line).is_some() => (path, number(line)?, Some(last)),
+        _ => (rest, last, None),
+    };
+    if path.is_empty() {
+        return None;
+    }
+    let file = absolute(Path::new(path), cwd);
+    let there = file.is_file() || (!file.exists() && file.parent().is_some_and(Path::is_dir));
+    there.then_some(FileArg {
+        path: file,
+        line: Some(line.max(1)),
+        column: column.map(|column| column.max(1)),
+    })
+}
+
 impl Cli {
-    /// The project root and the files to open: `med` (the current
-    /// directory), `med dir`, or `med file...`. Relative paths are from
-    /// `cwd`.
-    pub fn project(&self, cwd: &Path) -> (PathBuf, Vec<PathBuf>) {
+    /// The project root, the files to open and the commands to run: `med`
+    /// (the current directory), `med dir`, or `med file...`. Relative
+    /// paths are from `cwd`.
+    pub fn project(&self, cwd: &Path) -> Start {
         let mut root = None;
-        let mut files = Vec::new();
-        for path in self.paths.iter().map(|path| absolute(path, cwd)) {
+        let mut files: Vec<FileArg> = Vec::new();
+        let mut commands = Vec::new();
+        let mut line = None;
+        let parsed = self.paths.iter().map(|path| (path, true));
+        let literal = self.literal.iter().map(|path| (path, false));
+        for (arg, parse) in parsed.chain(literal) {
+            if parse && let Some(number) = plus_line(arg) {
+                line = Some(number);
+                continue;
+            }
+            if parse && let Some(file) = with_position(arg, cwd) {
+                // The line it names wins over a `+N` before it.
+                line = None;
+                files.push(file);
+                continue;
+            }
+            let path = absolute(arg, cwd);
             if path.is_dir() {
                 root.get_or_insert(path);
             } else {
-                files.push(path);
+                files.push(FileArg {
+                    path,
+                    line: line.take(),
+                    column: None,
+                });
             }
         }
+        // `+N` with no file after it: the line, in whatever is open.
+        commands.extend(line.map(|line| line.to_string()));
+        commands.extend(self.commands.iter().cloned());
         let root = root.unwrap_or_else(|| {
             // For a lone file, the repository it lives in makes a better
             // root than wherever the shell happened to be.
             files
                 .first()
-                .and_then(|file| med_git::Repo::discover(file))
+                .and_then(|file| med_git::Repo::discover(&file.path))
                 .map(|repo| repo.root)
-                .or_else(|| files.first().and_then(|f| f.parent().map(PathBuf::from)))
+                .or_else(|| {
+                    files
+                        .first()
+                        .and_then(|f| f.path.parent().map(PathBuf::from))
+                })
                 .unwrap_or_else(|| default_root(cwd))
         });
-        (root, files)
+        Start {
+            root,
+            files,
+            commands,
+        }
     }
 }
 
@@ -158,9 +267,11 @@ mod tests {
 
     #[test]
     fn after_double_dash_everything_is_a_path() {
+        let cli = parse_str(&["a.rs", "--", "-n", "--help", "--version", "+3"]).unwrap();
+        assert_eq!(cli.paths, [PathBuf::from("a.rs")]);
         assert_eq!(
-            paths(&["a.rs", "--", "-n", "--help", "--version"]),
-            ["a.rs", "-n", "--help", "--version"].map(PathBuf::from)
+            cli.literal,
+            ["-n", "--help", "--version", "+3"].map(PathBuf::from)
         );
     }
 
@@ -217,22 +328,54 @@ mod tests {
         assert_eq!(parse_str(&["-psn_0_1234"]).unwrap(), Cli::default());
     }
 
+    /// A scratch directory holding `proj/src/a.rs` and a file really
+    /// named `proj/b:1`.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("med-cli-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("proj/src")).unwrap();
+            fs::write(dir.join("proj/src/a.rs"), "").unwrap();
+            fs::write(dir.join("proj/b:1"), "").unwrap();
+            Self(dir.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn start(args: &[&str], cwd: &Path) -> Start {
+        parse_str(args).unwrap().project(cwd)
+    }
+
+    fn file(path: PathBuf, line: Option<usize>, column: Option<usize>) -> FileArg {
+        FileArg { path, line, column }
+    }
+
+    fn plain(path: PathBuf) -> FileArg {
+        file(path, None, None)
+    }
+
     #[test]
     fn works_out_the_root_and_files() {
-        let dir = std::env::temp_dir().join(format!("med-cli-args-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("proj/src")).unwrap();
-        fs::write(dir.join("proj/src/a.rs"), "").unwrap();
-        let dir = dir.canonicalize().unwrap();
-        let proj = dir.join("proj");
-        let project = |args: &[&str], cwd: &Path| parse_str(args).unwrap().project(cwd);
+        let dir = Dir::new("root");
+        let proj = dir.0.join("proj");
+        let root_and_paths = |args: &[&str], cwd: &Path| {
+            let start = start(args, cwd);
+            (start.root.clone(), start.paths())
+        };
 
         // Nothing: the current directory.
-        assert_eq!(project(&[], &proj), (proj.clone(), vec![]));
+        assert_eq!(root_and_paths(&[], &proj), (proj.clone(), vec![]));
         // A directory and files, relative to where med was started; the
         // first directory is the root.
         assert_eq!(
-            project(&["src/a.rs", ".", "src", "new.rs"], &proj),
+            root_and_paths(&["src/a.rs", ".", "src", "new.rs"], &proj),
             (
                 proj.clone(),
                 vec![proj.join("src/a.rs"), proj.join("new.rs")]
@@ -240,10 +383,89 @@ mod tests {
         );
         // A lone file outside any repository: its directory.
         assert_eq!(
-            project(&["proj/src/a.rs"], &dir),
+            root_and_paths(&["proj/src/a.rs"], &dir.0),
             (proj.join("src"), vec![proj.join("src/a.rs")])
         );
-        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opens_a_file_at_a_line_and_column() {
+        let dir = Dir::new("position");
+        let proj = dir.0.join("proj");
+        let files = |args: &[&str]| start(args, &proj).files;
+        let a = proj.join("src/a.rs");
+
+        assert_eq!(files(&["src/a.rs:3"]), [file(a.clone(), Some(3), None)]);
+        assert_eq!(
+            files(&["src/a.rs:3:5"]),
+            [file(a.clone(), Some(3), Some(5))]
+        );
+        // As a compiler or grep prints it, with a `:` after.
+        assert_eq!(
+            files(&["src/a.rs:3:5:"]),
+            [file(a.clone(), Some(3), Some(5))]
+        );
+        assert_eq!(
+            files(&["src/a.rs:0:0"]),
+            [file(a.clone(), Some(1), Some(1))]
+        );
+        // A file not there yet, in a directory that is.
+        assert_eq!(
+            files(&["src/new.rs:7"]),
+            [file(proj.join("src/new.rs"), Some(7), None)]
+        );
+        // A file really named so is that file.
+        assert_eq!(files(&["b:1"]), [plain(proj.join("b:1"))]);
+        // Not a position: no number, no file, or a directory.
+        assert_eq!(files(&["src/a.rs:x"]), [plain(proj.join("src/a.rs:x"))]);
+        assert_eq!(
+            files(&["nowhere/x.rs:3"]),
+            [plain(proj.join("nowhere/x.rs:3"))]
+        );
+        assert_eq!(files(&["src:3"]), [plain(proj.join("src:3"))]);
+        // After `--`, as it is.
+        assert_eq!(
+            files(&["--", "src/a.rs:3"]),
+            [plain(proj.join("src/a.rs:3"))]
+        );
+    }
+
+    #[test]
+    fn plus_a_number_is_the_line_of_the_next_file() {
+        let dir = Dir::new("plus");
+        let proj = dir.0.join("proj");
+        let a = proj.join("src/a.rs");
+
+        let got = start(&["+3", "src", "src/a.rs", "b:1"], &proj);
+        assert_eq!(got.root, proj.join("src"));
+        assert_eq!(
+            got.files,
+            [file(a.clone(), Some(3), None), plain(proj.join("b:1"))]
+        );
+        assert_eq!(got.commands, Vec::<String>::new());
+
+        // With no file after it, it is run as `:3` on what is open, before
+        // the commands given with `-c`.
+        let got = start(&["-c", "vs", "src/a.rs", "+3", "-c", "2"], &proj);
+        assert_eq!(got.files, [plain(a.clone())]);
+        assert_eq!(got.commands, ["3", "vs", "2"]);
+
+        // `+0` is the first line, as `:0` is.
+        assert_eq!(
+            start(&["+0", "src/a.rs"], &proj).files,
+            [file(a.clone(), Some(1), None)]
+        );
+        // A line in the file's own name wins, and the `+N` is used up.
+        let got = start(&["+3", "src/a.rs:5", "b:1"], &proj);
+        assert_eq!(
+            got.files,
+            [file(a.clone(), Some(5), None), plain(proj.join("b:1"))]
+        );
+        assert_eq!(got.commands, Vec::<String>::new());
+
+        // Not a number, or after `--`: a path.
+        assert_eq!(start(&["+x"], &proj).files, [plain(proj.join("+x"))]);
+        assert_eq!(start(&["--", "+3"], &proj).files, [plain(proj.join("+3"))]);
     }
 
     #[test]

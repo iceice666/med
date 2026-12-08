@@ -10295,3 +10295,43 @@ fn a_file_git_does_not_have_has_no_marks(cx: &mut TestAppContext) {
         assert!(ws.active_editor().unwrap().read(cx).git_hunks().is_empty());
     });
 }
+
+/// What `med +3 a.rs`, `med a.rs:3:2` and `-c` do once the window is up.
+#[gpui::test]
+fn the_command_line_places_the_cursor_and_runs_commands(cx: &mut TestAppContext) {
+    use crate::cli::FileArg;
+    let project = Project::new(&[
+        ("a.rs", "one\ntwo\nthree\nfour\n"),
+        ("b.rs", "1\n2\n3\n4\n"),
+    ]);
+    let (ws, cx) = open_window(false, &[], &project, &["a.rs", "b.rs"], cx);
+    let files = [
+        FileArg {
+            path: project.path("a.rs"),
+            line: Some(3),
+            column: Some(2),
+        },
+        FileArg {
+            path: project.path("b.rs"),
+            line: Some(4),
+            column: None,
+        },
+    ];
+    ws.update_in(cx, |ws, window, cx| {
+        ws.start(&files, Vec::new(), window, cx)
+    });
+    cx.run_until_parked();
+    // The first file stays in front.
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.rs")));
+    assert_eq!(cursor(&ws, cx), (3, 2));
+
+    // In order: `:e` is the workspace's, done after the editor is, and
+    // still before the line after it.
+    let commands = ["e b.rs", ":2", "bogus"].map(String::from).to_vec();
+    ws.update_in(cx, |ws, window, cx| ws.start(&[], commands, window, cx));
+    cx.run_until_parked();
+    assert_eq!(active_file(&ws, cx), Some(project.path("b.rs")));
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    let said = ws.read_with(cx, |ws, _| ws.message.clone()).unwrap();
+    assert!(said.contains("bogus"), "{said}");
+}

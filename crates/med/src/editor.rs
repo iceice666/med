@@ -2142,6 +2142,14 @@ impl Editor {
         self.arm_key_timeout(cx);
     }
 
+    /// Run an ex command line as if it were typed after `:`. What the
+    /// engine leaves to the workspace comes out as [`EditorEvent::Ex`].
+    pub fn ex(&mut self, text: &str, cx: &mut Context<Self>) {
+        let effects = self.with_vim(cx, |vim, ctx| vim.ex(text, ctx));
+        self.apply_effects(effects, cx);
+        self.after_change(cx);
+    }
+
     /// Say so when what the keys typed so far wait for has changed.
     fn report_pending(&mut self, cx: &mut Context<Self>) {
         let pending = self.vim.pending_keys();

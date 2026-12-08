@@ -2700,6 +2700,58 @@ impl Workspace {
         }
     }
 
+    /// Put the cursor where the command line said in each file, then run
+    /// its commands (`-c`) one after another, as if each were typed after
+    /// `:`. Done once the window is up: after the init file and the
+    /// `opened` hook.
+    pub fn start(
+        &mut self,
+        files: &[crate::cli::FileArg],
+        commands: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for file in files {
+            let Some(line) = file.line else { continue };
+            let path = file
+                .path
+                .canonicalize()
+                .unwrap_or_else(|_| file.path.clone());
+            let found = self.find_tab(cx, |editor| editor.path.as_deref() == Some(path.as_path()));
+            let editor = found.and_then(|(pane, tab)| self.panes[pane].tabs[tab].editor().cloned());
+            if let Some(editor) = editor {
+                // 1-based; a 0 from elsewhere is the first.
+                let line = line.saturating_sub(1);
+                let column = file.column.unwrap_or(1).saturating_sub(1);
+                editor.update(cx, |editor, cx| editor.goto_line_col(line, column, cx));
+            }
+        }
+        self.run_commands(commands.into(), window, cx);
+    }
+
+    /// Run the first of `commands`, and the rest once what it did is done:
+    /// a command the engine leaves to the workspace (`:vs`) is done after
+    /// the editor is, and must be before the next one runs.
+    fn run_commands(
+        &mut self,
+        mut commands: std::collections::VecDeque<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(command) = commands.pop_front() else {
+            return;
+        };
+        let command = command.trim();
+        let command = command.strip_prefix(':').unwrap_or(command);
+        match self.active_editor().cloned() {
+            Some(editor) => editor.update(cx, |editor, cx| editor.ex(command, cx)),
+            None => self.run_ex(command, window, cx),
+        }
+        cx.defer_in(window, move |this, window, cx| {
+            this.run_commands(commands, window, cx)
+        });
+    }
+
     /// An ex command line the vim engine left to us: `name[!] [argument]`.
     fn run_ex(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (name, arg) = match command.split_once(char::is_whitespace) {
@@ -3978,7 +4030,7 @@ pub(crate) fn all(cx: &App) -> Vec<(AnyWindowHandle, WeakEntity<Workspace>)> {
 }
 
 /// Do something in a workspace and its window. `None` if either is gone.
-fn update<T>(
+pub(crate) fn update<T>(
     window: &AnyWindowHandle,
     workspace: &WeakEntity<Workspace>,
     cx: &mut App,

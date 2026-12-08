@@ -1006,6 +1006,14 @@ impl Vim {
         fx
     }
 
+    /// Run an ex command line as if it were typed after `:`.
+    pub fn ex(&mut self, text: &str, cx: &mut Ctx<'_>) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        self.message = None;
+        self.run_ex(text, cx, &mut fx);
+        fx
+    }
+
     /// Run the keys a `@` asked for, as if they were typed: each command
     /// among them is one to undo and to repeat.
     fn run_macros(&mut self, cx: &mut Ctx<'_>, fx: &mut Vec<Effect>) {
