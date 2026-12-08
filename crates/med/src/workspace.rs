@@ -1878,7 +1878,7 @@ impl Workspace {
     /// Keep what is open as the project's session now, as `:mksession`.
     fn write_session(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = cx.global::<crate::Settings>().session_dir.clone() else {
-            self.set_message("Sessions are off (MED_NO_SESSION)", cx);
+            self.set_message("Sessions are off (--no-session or MED_NO_SESSION)", cx);
             return;
         };
         let session = self.session(cx);

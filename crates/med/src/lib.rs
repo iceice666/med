@@ -1,6 +1,7 @@
 //! med — a modal editor built on GPUI.
 
 pub mod buffer_api;
+pub mod cli;
 pub mod cli_install;
 mod cmdline;
 pub mod commands;
@@ -36,7 +37,8 @@ pub mod workspace;
 use commands::RunCommand;
 use gpui::component::{ActiveTheme as _, TitleBar};
 use gpui::*;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 use workspace::Workspace;
 
@@ -195,40 +197,6 @@ pub struct VimGlobal(pub med_vim::Shared);
 
 impl Global for VimGlobal {}
 
-/// Work out the project root and the files to open from the command line:
-/// `med` (current directory), `med dir`, or `med file...`.
-fn parse_args() -> (PathBuf, Vec<PathBuf>) {
-    let cwd = launch_dir();
-    let absolute = |path: PathBuf| {
-        let path = if path.is_absolute() {
-            path
-        } else {
-            cwd.join(path)
-        };
-        path.canonicalize().unwrap_or(path)
-    };
-    let mut root = None;
-    let mut files = Vec::new();
-    for arg in std::env::args_os().skip(1).map(PathBuf::from).map(absolute) {
-        if arg.is_dir() {
-            root.get_or_insert(arg);
-        } else {
-            files.push(arg);
-        }
-    }
-    let root = root.unwrap_or_else(|| {
-        // For a lone file, the repository it lives in makes a better root
-        // than wherever the shell happened to be.
-        files
-            .first()
-            .and_then(|file| med_git::Repo::discover(file))
-            .map(|repo| repo.root)
-            .or_else(|| files.first().and_then(|f| f.parent().map(PathBuf::from)))
-            .unwrap_or_else(|| default_root(&cwd))
-    });
-    (root, files)
-}
-
 /// The directory med was started from. An AppImage's launcher changes into
 /// the image's own `usr/` before running med, leaving the real one in
 /// `$OWD`; go back there so relative arguments, and anything med runs,
@@ -244,23 +212,17 @@ fn launch_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
 }
 
-/// The root when the command line names none: the current directory, unless
-/// that is `/`, which is where Finder and `open` start an app bundle. Home
-/// is what someone double-clicking med.app means; `med /` still opens `/`.
-fn default_root(cwd: &Path) -> PathBuf {
-    if cwd.parent().is_none()
-        && let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty())
-    {
-        return PathBuf::from(home);
-    }
-    cwd.to_path_buf()
-}
+/// `--config-dir` and `--state-dir`, set once before GPUI starts.
+static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
+static STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// Where the user's files are: `$MED_CONFIG_DIR`, `$XDG_CONFIG_HOME/med` or
-/// `~/.config/med`.
+/// Where the user's files are: `--config-dir`, `$MED_CONFIG_DIR`,
+/// `$XDG_CONFIG_HOME/med` or `~/.config/med`.
 pub fn config_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if let Some(dir) = var("MED_CONFIG_DIR") {
+    if let Some(dir) = CONFIG_DIR.get() {
+        Some(dir.clone())
+    } else if let Some(dir) = var("MED_CONFIG_DIR") {
         Some(PathBuf::from(dir))
     } else if let Some(dir) = var("XDG_CONFIG_HOME") {
         Some(PathBuf::from(dir).join("med"))
@@ -269,11 +231,13 @@ pub fn config_dir() -> Option<PathBuf> {
     }
 }
 
-/// Where med keeps what it remembers between runs: `$MED_STATE_DIR`,
-/// `$XDG_STATE_HOME/med` or `~/.local/state/med`.
+/// Where med keeps what it remembers between runs: `--state-dir`,
+/// `$MED_STATE_DIR`, `$XDG_STATE_HOME/med` or `~/.local/state/med`.
 pub fn state_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if let Some(dir) = var("MED_STATE_DIR") {
+    if let Some(dir) = STATE_DIR.get() {
+        Some(dir.clone())
+    } else if let Some(dir) = var("MED_STATE_DIR") {
         Some(PathBuf::from(dir))
     } else if let Some(dir) = var("XDG_STATE_HOME") {
         Some(PathBuf::from(dir).join("med"))
@@ -365,12 +329,17 @@ pub fn init(cx: &mut App) {
 
 /// Run the editor: parse the command line, open the window, block until quit.
 pub fn run() {
-    // Answered before GPUI starts, so it needs no window or display.
-    if std::env::args_os().skip(1).any(|arg| arg == "--version") {
-        println!("med {}", env!("CARGO_PKG_VERSION"));
-        return;
+    // Answered before GPUI starts, so `--help`, `--version` and a mistake
+    // need no window or display.
+    let args = cli::parse(std::env::args_os()).unwrap_or_else(|error| error.exit());
+    let cwd = launch_dir();
+    if let Some(dir) = &args.config_dir {
+        CONFIG_DIR.set(cli::absolute(dir, &cwd)).ok();
     }
-    let (root, files) = parse_args();
+    if let Some(dir) = &args.state_dir {
+        STATE_DIR.set(cli::absolute(dir, &cwd)).ok();
+    }
+    let (root, files) = args.project(&cwd);
     gpui::application()
         .with_assets(gpui::assets::Assets)
         // What a Markdown preview's images on the web are fetched with.
@@ -378,13 +347,17 @@ pub fn run() {
         .run(move |cx| {
             init(cx);
             let settings = cx.global_mut::<Settings>();
-            settings.project_env = std::env::var_os("MED_NO_PROJECT_ENV").is_none();
+            if args.no_lsp {
+                settings.lsp = false;
+            }
+            settings.project_env =
+                !args.no_project_env && std::env::var_os("MED_NO_PROJECT_ENV").is_none();
             settings.git_gutter = true;
-            settings.session_dir = std::env::var_os("MED_NO_SESSION")
-                .is_none()
-                .then(state_dir)
-                .flatten()
-                .map(|dir| dir.join("sessions"));
+            settings.session_dir = (!args.no_session
+                && std::env::var_os("MED_NO_SESSION").is_none())
+            .then(state_dir)
+            .flatten()
+            .map(|dir| dir.join("sessions"));
             settings.undo_dir = state_dir().map(|dir| dir.join("undo"));
             settings.projects_file = state_dir().map(|dir| dir.join("projects"));
             settings.github_dir = state_dir().map(|dir| dir.join("github"));

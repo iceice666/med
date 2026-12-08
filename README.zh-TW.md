@@ -29,7 +29,7 @@ cargo run -p med -- path/to/project
 cargo test --workspace
 ```
 
-`med` 接受一個專案目錄、要開啟的檔案，或什麼都不給（即目前目錄）。`med --version` 會印出版本後結束。在 med 裡執行 `:install_cli` 會把正在執行的 med 連結到 `~/.local/bin`，之後在 shell 裡就能用 `med`，不論是 med.app、AppImage 還是自己建置的都一樣。給它其他目錄（`:install_cli /usr/local/bin`）就連結到那裡；`!` 會取代那裡已經有的 `med`。沒有權限寫入時，它會顯示要執行的 `sudo ln -sf …`。`scripts/bundle.sh [debug|release]` 會把執行檔包成 `med.app`。
+`med` 接受一個專案目錄、要開啟的檔案，或什麼都不給（即目前目錄）。`med --help` 會列出選項：`--no-lsp`、`--no-session`、`--no-project-env`、`--config-dir DIR`、`--state-dir DIR` 的作用跟下面對應的環境變數一樣。不認得的選項會報錯；要開名字以 `-` 開頭的檔案，就放在 `--` 後面（`med -- -n`）。`med --version` 會印出版本後結束。在 med 裡執行 `:install_cli` 會把正在執行的 med 連結到 `~/.local/bin`，之後在 shell 裡就能用 `med`，不論是 med.app、AppImage 還是自己建置的都一樣。給它其他目錄（`:install_cli /usr/local/bin`）就連結到那裡；`!` 會取代那裡已經有的 `med`。沒有權限寫入時，它會顯示要執行的 `sudo ln -sf …`。`scripts/bundle.sh [debug|release]` 會把執行檔包成 `med.app`。
 
 環境變數：`MED_FONT`、`MED_FONT_SIZE`（預設 14）、`MED_NO_LSP`、`MED_NO_PROJECT_ENV`、`MED_NO_SESSION`、`MED_CONFIG_DIR`（預設為 `$XDG_CONFIG_HOME/med`，否則為 `~/.config/med`）、`MED_STATE_DIR`（預設為 `$XDG_STATE_HOME/med`，否則為 `~/.local/state/med`）。
 

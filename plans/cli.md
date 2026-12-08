@@ -145,7 +145,7 @@ pub struct Invocation {
 ## 6. Milestones
 
 - [x] **M0 `:install_cli`**：`cli_install.rs`、ex 命令、README。
-- [ ] **M1 參數解析與 `--help`**：`cli.rs`、不認得的選項報錯、`--`、選項（D1、D9）。測試 1。這一步不改開檔的行為以外的任何東西，可以單獨發布。
+- [x] **M1 參數解析與 `--help`**：`cli.rs`、不認得的選項報錯、`--`、選項（D1、D9）。測試 1。這一步不改開檔的行為以外的任何東西，可以單獨發布。
 - [ ] **M2 位置與啟動命令**：`file:行:欄`、`+N`、`-c`（D2、D7）。測試 2、3。
 - [ ] **M3 不開視窗的子命令**：`doctor`、`plugin`、`config install`、`install-cli`（D8）。測試 6。
 - [ ] **M4 單一實例**：socket、請求、開在既有視窗、`-n`（D3）。測試 4。

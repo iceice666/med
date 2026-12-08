@@ -46,7 +46,11 @@ cargo test --workspace
 ```
 
 `med` takes a project directory, files to open, or nothing (the current
-directory). `med --version` prints the version and exits.
+directory). `med --help` lists the options: `--no-lsp`, `--no-session`,
+`--no-project-env`, `--config-dir DIR` and `--state-dir DIR` do what the
+variables below do. An option med does not know is an error; to open a
+file whose name starts with `-`, put it after `--` (`med -- -n`).
+`med --version` prints the version and exits.
 `:install_cli` (in med) links the running med into `~/.local/bin`, so `med`
 works from a shell: med.app, an AppImage or a build of your own alike. Give
 it another directory (`:install_cli /usr/local/bin`) to link there instead;
