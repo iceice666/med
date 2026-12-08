@@ -9,11 +9,17 @@ use std::path::{Path, PathBuf};
 
 const AFTER_HELP: &str = "\
 Environment: MED_FONT, MED_FONT_SIZE, MED_NO_LSP, MED_NO_PROJECT_ENV,
-MED_NO_SESSION, MED_CONFIG_DIR, MED_STATE_DIR. --config-dir and
---state-dir win over their variables.
+MED_NO_SESSION, MED_CONFIG_DIR, MED_STATE_DIR, MED_FOREGROUND.
+--config-dir and --state-dir win over their variables.
 
 With a med running, med opens the files in it, and exits: in the
-window of their project, or a new one. -n starts a med of its own.
+window of their project, or a new one. With none, med starts one that
+leaves the terminal. -n starts a med of its own; --foreground keeps it
+in the terminal, with what goes wrong printed there.
+
+-w waits until the files' tabs are closed, for git and others to read
+what was written: EDITOR=\"med -w\". With no file named, it waits until
+the window is closed.
 
 Open a file at a line: med src/main.rs:12, med src/main.rs:12:5 (as a
 compiler prints it), or med +12 src/main.rs.
@@ -58,6 +64,21 @@ pub struct Cli {
     /// --config-dir do too)
     #[arg(short = 'n', long)]
     pub new_instance: bool,
+
+    /// Wait until the files' tabs are closed, or with none named, the
+    /// window (for EDITOR)
+    #[arg(short = 'w', long)]
+    pub wait: bool,
+
+    /// Stay in the terminal until med quits, instead of leaving it (as
+    /// MED_FOREGROUND)
+    #[arg(long)]
+    pub foreground: bool,
+
+    /// Listen for other meds, and open nothing until one sends what to:
+    /// how a med leaving the terminal starts the one that stays.
+    #[arg(long, hide = true)]
+    pub serve: bool,
 
     /// Start no language servers (as MED_NO_LSP)
     #[arg(long)]
@@ -262,6 +283,11 @@ impl Cli {
             || self.config_dir.is_some()
     }
 
+    /// Whether to stay in the terminal: asked for, or by MED_FOREGROUND.
+    pub fn foreground(&self) -> bool {
+        self.foreground || std::env::var_os("MED_FOREGROUND").is_some_and(|value| !value.is_empty())
+    }
+
     /// The project root, the files to open and the commands to run: `med`
     /// (the current directory), `med dir`, or `med file...`. Relative
     /// paths are from `cwd`.
@@ -389,7 +415,7 @@ mod tests {
         for args in [
             &["--frob"][..],
             &["-q"],
-            &["a.rs", "--wait"],
+            &["a.rs", "--wiat"],
             &["--no-lsp=yes"],
         ] {
             let error = parse_str(args).unwrap_err();
@@ -635,6 +661,26 @@ mod tests {
         assert!(new(&["--no-session"]));
         assert!(new(&["--no-project-env"]));
         assert!(new(&["--config-dir", "c"]));
+    }
+
+    #[test]
+    fn waiting_and_staying_are_options() {
+        let cli = parse_str(&["-w", "a.rs"]).unwrap();
+        assert!(cli.wait && !cli.foreground && !cli.serve);
+        assert_eq!(cli.paths, [PathBuf::from("a.rs")]);
+        let cli = parse_str(&["a.rs", "--wait", "--foreground"]).unwrap();
+        assert!(cli.wait && cli.foreground);
+        // Neither starts a med of its own: -w waits through the one running.
+        assert!(!cli.new_instance());
+        // How a med leaving the terminal starts the one that stays, not
+        // for the user.
+        assert!(parse_str(&["--serve"]).unwrap().serve);
+        let help = parse_str(&["--help"]).unwrap_err().to_string();
+        assert!(
+            help.contains("--wait") && help.contains("--foreground"),
+            "{help}"
+        );
+        assert!(!help.contains("--serve"), "{help}");
     }
 
     #[test]

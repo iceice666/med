@@ -34,6 +34,7 @@ mod tests;
 pub mod theme;
 pub mod undo_file;
 pub mod user_panel;
+mod waiting;
 pub mod workspace;
 
 use commands::RunCommand;
@@ -344,23 +345,213 @@ pub fn run() {
     if let Some(command) = args.command.take() {
         std::process::exit(subcommands::run(command, args, cwd));
     }
+    let socket = state_dir().map(|dir| instance::socket_in(&dir));
+    if args.serve {
+        // Started by a med leaving the terminal, to be the one that stays.
+        let listener = match socket.map(|socket| instance::connect(&socket, None)) {
+            Some(instance::Found::Listen(listener)) => listener,
+            // Another, started at the same time, listens: it is sent to.
+            Some(instance::Found::Sent(_)) => std::process::exit(0),
+            Some(instance::Found::Alone(why)) => fail(&why),
+            None => fail("No state directory to listen in: set MED_STATE_DIR"),
+        };
+        return open_app(args, None, Some(listener));
+    }
+    // Leaving the terminal, unless asked not to. A med with no terminal,
+    // as one Finder started, has none to leave, and is the one to stay;
+    // but `-w` waits through the socket, as a git with no terminal asks.
+    let leave = !args.foreground() && (in_terminal() || args.wait);
     let start = args.project(&cwd);
-    // With a med running, it opens the files: this one is done.
-    let listener = match state_dir().filter(|_| !args.new_instance()) {
-        Some(dir) => match instance::connect(&instance::socket_in(&dir), &start) {
-            instance::Found::Sent(Ok(())) => std::process::exit(0),
-            instance::Found::Sent(Err(error)) => {
-                eprintln!("med: {error}");
-                std::process::exit(1);
-            }
-            instance::Found::Listen(listener) => Some(listener),
-            instance::Found::Alone(why) => {
-                eprintln!("med: other meds cannot send files here: {why}");
-                None
-            }
-        },
-        None => None,
+    let socket = match socket {
+        Some(socket) if !args.new_instance() => socket,
+        // A med of its own, which `-w` waits on until it quits.
+        _ if leave && !args.wait => std::process::exit(leave_terminal(&cwd)),
+        _ => return open_app(args, Some(start), None),
     };
+    let request = instance::Request::new(start.clone(), args.wait);
+    if leave {
+        match send_or_start(&socket, &request, &cwd) {
+            Ok(code) => std::process::exit(code),
+            Err(why) => {
+                eprintln!("med: other meds cannot send files here: {why}");
+                if !args.wait {
+                    std::process::exit(leave_terminal(&cwd));
+                }
+                return open_app(args, Some(start), None);
+            }
+        }
+    }
+    // Staying in the terminal: with a med running, it opens the files, and
+    // this one is done; with none, this one opens them, and listens.
+    let listener = match instance::connect(&socket, Some(&request)) {
+        instance::Found::Sent(result) => std::process::exit(exit_code(result)),
+        instance::Found::Listen(listener) => Some(listener),
+        instance::Found::Alone(why) => {
+            eprintln!("med: other meds cannot send files here: {why}");
+            None
+        }
+    };
+    open_app(args, Some(start), listener);
+}
+
+/// Say what went wrong, and exit with 1.
+fn fail(why: &str) -> ! {
+    eprintln!("med: {why}");
+    std::process::exit(1);
+}
+
+fn exit_code(result: Result<(), String>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("med: {error}");
+            1
+        }
+    }
+}
+
+/// Whether med was started in a terminal, to leave.
+fn in_terminal() -> bool {
+    use std::io::IsTerminal as _;
+    std::io::stdin().is_terminal()
+        || std::io::stdout().is_terminal()
+        || std::io::stderr().is_terminal()
+}
+
+/// How long a med leaving the terminal waits for the one it started to
+/// listen: it does before GPUI starts.
+const STARTING: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Send `request` to the med running, or start one to stay when this one
+/// leaves the terminal, and send it there. Gives the exit code, or why
+/// no med can be sent to.
+fn send_or_start(
+    socket: &std::path::Path,
+    request: &instance::Request,
+    cwd: &std::path::Path,
+) -> Result<i32, String> {
+    let mut started: Option<std::process::Child> = None;
+    let deadline = std::time::Instant::now() + STARTING;
+    loop {
+        match instance::reach(socket, request) {
+            instance::Reached::Sent(result) => return Ok(exit_code(result)),
+            instance::Reached::Unreachable(why) if started.is_none() => return Err(why),
+            instance::Reached::Unreachable(why) => fail(&why),
+            instance::Reached::Gone => {}
+        }
+        match &mut started {
+            None => {
+                let mut args = vec![std::ffi::OsString::from("--serve")];
+                if let Some(dir) = state_dir() {
+                    args.extend(["--state-dir".into(), dir.into_os_string()]);
+                }
+                match start_detached(&args, cwd) {
+                    Ok(child) => started = Some(child),
+                    Err(error) => fail(&format!("Cannot start med: {error}")),
+                }
+            }
+            Some(child) => {
+                // Gone at once, with nothing listening: started to fail. One
+                // that found another listening exits with 0.
+                if let Ok(Some(status)) = child.try_wait()
+                    && !status.success()
+                {
+                    fail(&format!(
+                        "med stopped as it started ({status}){}",
+                        see_log()
+                    ));
+                }
+                if std::time::Instant::now() > deadline {
+                    fail(&format!(
+                        "med did not start in {} s{}",
+                        STARTING.as_secs(),
+                        see_log()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// Start a med of its own that stays when this one leaves the terminal,
+/// given the same arguments: what it prints goes to the log. Gives the
+/// exit code.
+fn leave_terminal(cwd: &std::path::Path) -> i32 {
+    let args = std::iter::once(std::ffi::OsString::from("--foreground"))
+        .chain(std::env::args_os().skip(1))
+        .collect::<Vec<_>>();
+    match start_detached(&args, cwd) {
+        Ok(_) => 0,
+        Err(error) => {
+            eprintln!("med: Cannot start med: {error}");
+            1
+        }
+    }
+}
+
+/// Start this med again with `args`, in `cwd`, on its own: in a session of
+/// its own, which closing the terminal does not end, printing to the log.
+fn start_detached(
+    args: &[std::ffi::OsString],
+    cwd: &std::path::Path,
+) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Stdio;
+    // An AppImage's files are there only while it runs: it is started
+    // again, not what it holds.
+    let program = cli_install::program()
+        .ok_or_else(|| std::io::Error::other("cannot tell where this med is"))?;
+    let mut command = std::process::Command::new(program);
+    command.args(args).current_dir(cwd).stdin(Stdio::null());
+    match log_file() {
+        Some(log) => command.stdout(log.try_clone()?).stderr(log),
+        None => command.stdout(Stdio::null()).stderr(Stdio::null()),
+    };
+    // SAFETY: only setsid, which is async-signal-safe, between fork and
+    // exec.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+/// The longest the log grows to before it starts again.
+const LOG_MOST: u64 = 1 << 20;
+
+/// Where a med that left the terminal prints what goes wrong.
+fn log_path() -> Option<PathBuf> {
+    state_dir().map(|dir| dir.join("med.log"))
+}
+
+fn log_file() -> Option<std::fs::File> {
+    let path = log_path()?;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()?;
+    if file.metadata().is_ok_and(|meta| meta.len() > LOG_MOST) {
+        file.set_len(0).ok();
+    }
+    Some(file)
+}
+
+fn see_log() -> String {
+    log_path()
+        .map(|path| format!(": see {}", path.display()))
+        .unwrap_or_default()
+}
+
+/// Start GPUI and open `start`'s window, or with none, wait to be sent
+/// one; with `listener`, take what other meds send. Blocks until quit.
+fn open_app(args: cli::Cli, start: Option<cli::Start>, listener: Option<instance::Listener>) {
     gpui::application()
         .with_assets(gpui::assets::Assets)
         // What a Markdown preview's images on the web are fetched with.
@@ -384,7 +575,6 @@ pub fn run() {
             }
             // Not in `init`: tests must not depend on what is in $HOME.
             script::load_init(cx);
-            cx.activate(true);
             // There is nothing to do with no window: the last one closed,
             // med quits.
             cx.on_window_closed(|cx, _| {
@@ -393,26 +583,64 @@ pub fn run() {
                 }
             })
             .detach();
-            let (window, workspace) = open_workspace(start.root.clone(), start.paths(), cx);
-            workspace::update(
-                &window,
-                &workspace.downgrade(),
-                cx,
-                |workspace, window, cx| {
-                    workspace.start(&start.files, start.commands.clone(), window, cx)
-                },
-            );
+            match start {
+                Some(start) => {
+                    cx.activate(true);
+                    let (window, workspace) = open_workspace(start.root.clone(), start.paths(), cx);
+                    workspace::update(
+                        &window,
+                        &workspace.downgrade(),
+                        cx,
+                        |workspace, window, cx| {
+                            workspace.start(&start.files, start.commands.clone(), window, cx)
+                        },
+                    );
+                }
+                // Started to be sent what to open: if nothing is, it quits.
+                None => {
+                    cx.spawn(async |cx| {
+                        cx.background_executor().timer(STARTING * 3).await;
+                        cx.update(|cx| {
+                            if cx.windows().is_empty() {
+                                cx.quit();
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            }
             // Not before: what other meds send waits for the init file.
             if let Some(listener) = listener {
-                instance::serve(listener, open_request, cx);
+                instance::serve(listener, open_sent, cx);
             }
         });
+}
+
+/// Open what another `med` sent, as `open_request` does. A med left with
+/// no window by it, as one started only to listen is when the files
+/// could not be opened, quits.
+fn open_sent(
+    start: cli::Start,
+    wait: bool,
+    cx: &mut App,
+) -> Result<Option<instance::Closed>, String> {
+    let opened = open_request(start, wait, cx);
+    if cx.windows().is_empty() {
+        cx.quit();
+    }
+    opened
 }
 
 /// Open what a `med` started later sent: in the window of its project,
 /// or of a project its files are all in, or else a new one; then put the
 /// cursor where it said and run its commands, and bring the window up.
-pub fn open_request(start: cli::Start, cx: &mut App) -> Result<(), String> {
+/// With `wait`, gives what is answered once the files it named are
+/// closed, or with none, the window.
+pub fn open_request(
+    start: cli::Start,
+    wait: bool,
+    cx: &mut App,
+) -> Result<Option<instance::Closed>, String> {
     let open = workspace::all(cx);
     let root_of = |workspace: &WeakEntity<Workspace>, cx: &App| {
         workspace
@@ -458,7 +686,29 @@ pub fn open_request(start: cli::Start, cx: &mut App) -> Result<(), String> {
         window.activate_window();
         workspace.start(&start.files, start.commands.clone(), window, cx);
     })
-    .ok_or_else(|| "The window closed".to_string())
+    .ok_or_else(|| "The window closed".to_string())?;
+    if !wait {
+        return Ok(None);
+    }
+    // As the workspace has them, for a file that is not there yet too.
+    let paths = start
+        .files
+        .iter()
+        .map(|file| {
+            file.path
+                .canonicalize()
+                .unwrap_or_else(|_| file.path.clone())
+        })
+        .collect();
+    Ok(Some(match workspace.upgrade() {
+        Some(workspace) => waiting::until_closed(window, &workspace, paths, cx),
+        // Its commands closed the window: closed already.
+        None => {
+            let (done, closed) = futures::channel::oneshot::channel();
+            done.send(()).ok();
+            closed
+        }
+    }))
 }
 
 /// Read the theme files of the configuration directory, for the init

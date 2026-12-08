@@ -23,6 +23,8 @@ data-url = "0.3"
 # How large a picture is, for `image-size`: read from its first bytes.
 imagesize = "0.14"
 percent-encoding = "2"
+# setsid, for a med leaving the terminal (plans/cli.md D4).
+libc = "0.2"
 futures.workspace = true
 lsp-types.workspace = true
 serde.workspace = true

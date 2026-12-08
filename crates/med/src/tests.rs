@@ -10462,9 +10462,9 @@ fn files_sent_by_another_med_open_in_their_project(cx: &mut TestAppContext) {
     };
     // As the socket's thread hands it on: not inside a window.
     let send = |start: Start, cx: &mut TestAppContext, vcx: &mut VisualTestContext| {
-        let opened = cx.update(|cx| crate::open_request(start, cx));
+        let opened = cx.update(|cx| crate::open_request(start, false, cx));
         vcx.run_until_parked();
-        opened
+        opened.map(|closed| assert!(closed.is_none()))
     };
     let count = |vcx: &mut VisualTestContext| vcx.update(|_, cx| crate::workspace::all(cx).len());
 
@@ -10528,4 +10528,74 @@ fn files_sent_by_another_med_open_in_their_project(cx: &mut TestAppContext) {
     });
     assert_eq!(active_file(&inner, vcx), Some(a.path("sub/c.txt")));
     assert_eq!(in_a(vcx), tabs);
+}
+
+/// `med -w`: told once the files it sent are closed, or with none, the
+/// window; not before.
+#[gpui::test]
+fn a_med_waiting_is_told_once_what_it_opened_is_closed(cx: &mut TestAppContext) {
+    use crate::cli::{FileArg, Start};
+    let a = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
+    let other = Project::new(&[("d.txt", "d\n")]);
+    let mut windows = open_projects(&[&a], a.path(".state/projects"), cx);
+    let (ws, mut vcx) = windows.pop().unwrap();
+    let vcx = &mut vcx;
+    let start = |project: &Project, files: &[&str], commands: &[&str]| Start {
+        root: project.0.clone(),
+        files: files
+            .iter()
+            .map(|name| FileArg {
+                path: project.path(name),
+                line: None,
+                column: None,
+            })
+            .collect(),
+        commands: commands.iter().map(|command| command.to_string()).collect(),
+    };
+    let send = |start: Start, cx: &mut TestAppContext, vcx: &mut VisualTestContext| {
+        let closed = cx.update(|cx| crate::open_request(start, true, cx));
+        vcx.run_until_parked();
+        closed.unwrap().unwrap()
+    };
+
+    let mut closed = send(start(&a, &["a.txt", "b.txt"], &[]), cx, vcx);
+    assert_eq!(closed.try_recv(), Ok(None));
+    // One of them closed: the other is still open.
+    assert_eq!(active_file(&ws, vcx), Some(a.path("a.txt")));
+    run_line(&ws, "workspace.close_tab", vcx);
+    assert_eq!(closed.try_recv(), Ok(None));
+    ws.update_in(vcx, |ws, window, cx| {
+        ws.open_path(&a.path("b.txt"), window, cx);
+    });
+    run_line(&ws, "workspace.close_tab", vcx);
+    assert_eq!(closed.try_recv(), Ok(Some(())));
+
+    // Closed by its own commands, as `med -w file -c wq`.
+    let mut closed = send(start(&a, &["b.txt"], &["q"]), cx, vcx);
+    assert_eq!(closed.try_recv(), Ok(Some(())));
+
+    // No file named: until the window is closed.
+    let mut closed = send(start(&other, &[], &[]), cx, vcx);
+    assert_eq!(closed.try_recv(), Ok(None));
+    let theirs = vcx.update(|_, cx| {
+        crate::workspace::all(cx)
+            .into_iter()
+            .filter_map(|(_, workspace)| workspace.upgrade())
+            .find(|workspace| workspace.read(cx).root() == other.0)
+            .unwrap()
+    });
+    let mut theirs_cx = {
+        let window = vcx.update(|_, cx| {
+            crate::workspace::all(cx)
+                .into_iter()
+                .find(|(_, workspace)| workspace.upgrade().as_ref() == Some(&theirs))
+                .unwrap()
+                .0
+        });
+        VisualTestContext::from_window(window, cx)
+    };
+    run_line(&theirs, "workspace.close_tab", &mut theirs_cx);
+    assert_eq!(closed.try_recv(), Ok(None));
+    run_line(&theirs, "workspace.quit_window!", &mut theirs_cx);
+    assert_eq!(closed.try_recv(), Ok(Some(())));
 }

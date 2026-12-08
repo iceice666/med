@@ -57,10 +57,13 @@ ex command once the files are open, as if typed after `:`; give it more
 than once to run several in order (`med -c vs -c 'eval (…)' a.rs`).
 `med --version` prints the version and exits.
 With a med running, `med` sends it the files and exits: they open in the
-window of their project, or in a new window. `-n` starts a med of its own,
-as `--no-lsp`, `--no-session`, `--no-project-env` and `--config-dir` do.
-As `med file` no longer waits while a med is running, use
-`EDITOR="med -n"` for `git commit` and the like.
+window of their project, or in a new window. With none, `med` starts one
+that leaves the terminal, and exits; `--foreground` (or `MED_FOREGROUND`)
+keeps it there, printing what goes wrong, which otherwise goes to
+`med.log` in the state directory. `-n` starts a med of its own, as
+`--no-lsp`, `--no-session`, `--no-project-env` and `--config-dir` do.
+`-w` waits until the files' tabs are closed (or, with no file named, the
+window), so use `EDITOR="med -w"` for `git commit` and the like.
 `:install_cli` (in med) links the running med into `~/.local/bin`, so `med`
 works from a shell: med.app, an AppImage or a build of your own alike. Give
 it another directory (`:install_cli /usr/local/bin`) to link there instead;
@@ -83,7 +86,8 @@ the command line.
 Environment variables: `MED_FONT`, `MED_FONT_SIZE` (default 14),
 `MED_NO_LSP`, `MED_NO_PROJECT_ENV`, `MED_NO_SESSION`, `MED_CONFIG_DIR`
 (default `$XDG_CONFIG_HOME/med`, else `~/.config/med`), `MED_STATE_DIR`
-(default `$XDG_STATE_HOME/med`, else `~/.local/state/med`).
+(default `$XDG_STATE_HOME/med`, else `~/.local/state/med`),
+`MED_FOREGROUND`.
 
 ### Sessions
 

@@ -4054,6 +4054,7 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "imagesize 0.14.0",
+ "libc",
  "lsp-types",
  "med-core",
  "med-git",

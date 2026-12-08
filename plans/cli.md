@@ -79,8 +79,7 @@ pub struct Invocation {
 - 每個連線一個 thread，回覆的 sender 跟著請求走，M5 的 `--wait` 可以留著它。
 - med 結束時刪掉 socket，但只刪自己建立的（比對 inode）。被強制結束時留下的檔案由下一個 med 接手。
 - 選視窗時，檔案同時在兩個巢狀專案底下，用最裡面的那個。
-- **未解決：macOS 不會把視窗帶到前面。** macOS 14 起，在背景的 app 用 `activateIgnoringOtherApps` 搶不到焦點（實測：送出請求後最前面的 app 不變）。試過讓 client 執行 `open -a <med.app>`：從 shell 直接執行的 med 不被 Launch Services 認得，`open -a` 反而啟動第二個 med，所以拿掉了。M5 改成由 Launch Services 啟動 server（`open -a med.app --args …`）後，`open -a` 才能找到正在跑的那個，到時再做。
-- **M4 不要單獨發布：** 有 med 在跑時 `med file` 會馬上結束，所以 `EDITOR=med`（`git commit`）不再等待。M5 的 `--wait` 解決這點；在那之前用 `EDITOR="med -n"`。
+- **未確認：macOS 會不會把視窗帶到前面。** macOS 14 起，在背景的 app 用 `activateIgnoringOtherApps` 不一定搶得到焦點。M4 實測時送出請求後最前面的 app 不變。M5 實測（server 由離開終端機的 med 啟動、Finder 在最前面）時，幾次都有帶到前面，但同一台機器上另一個 med 正在使用，結果不能當準。試過讓 client 執行 `open -a <med.app>`：從 shell 直接執行的 med 不被 Launch Services 認得，`open -a` 反而啟動第二個 med，所以拿掉了。改由 Launch Services 啟動 server（`open -a med.app --args …`）沒有做：Launch Services 不傳 shell 的環境變數（`MED_STATE_DIR` 會不見，client 找錯 socket），而且同 bundle id 的另一個 med（例如 /Applications 裡的）可能被當成同一個。
 - 未驗證：Linux（hard link 到 socket、Wayland 把視窗帶到前面）。
 - 測試時出現過：其他測試同時啟動 git，在 macOS 建立 socket 與設定 close-on-exec 之間 fork，git 暫時握著已關掉的 socket。med 在 GPUI 啟動前、還沒有其他 thread 和子行程時就建立 socket，所以只會發生在測試裡；測試會等 socket 真的關掉。
 
@@ -92,11 +91,31 @@ pub struct Invocation {
 - 沒有在跑的 med 時，在 GPUI 啟動**之前**用 `setsid` 重新執行自己（stdin、stdout 導到 `/dev/null` 或 `MED_STATE_DIR` 的紀錄檔），然後命令結束。
 - `--foreground`（或 `MED_FOREGROUND`）：照現在的方式佔著終端機，stderr 印在終端機上，除錯用。
 
+實作（M5）：
+- 只在 stdin、stdout、stderr 有一個是終端機，或給了 `-w` 時才離開。從 Finder、桌面啟動器啟動的 med 沒有終端機可離開，它自己就是留下來的那個，跟 M4 一樣。
+- 沒有 med 在跑時，用 `setsid` 重新執行自己成為 `med --serve --state-dir …`（隱藏的選項）：它只監聽，不開視窗。原本的命令等它開始監聽（最多 10 秒），再跟平常一樣把請求送過去，所以第一個視窗也走 socket。`--serve` 30 秒內沒收到請求，或請求處理完沒有視窗時，就結束。
+- 重新執行的是 `cli_install::program()`：AppImage 是 `$APPIMAGE` 本身，因為裡面的檔案只在它執行時才在。工作目錄是啟動時的目錄。
+- `-n`（和等於 `-n` 的選項）、socket 連不上（`Alone`）、沒有狀態目錄時：用 `--foreground` 加上原本的參數重新執行，然後結束。
+- 離開後的輸出寫到狀態目錄的 `med.log`（append，超過 1 MiB 就清空）。
+- 子行程用隱藏的選項標記，不用環境變數：med 裡的終端機繼承 med 的環境，在裡面執行的 `med` 會被誤認。
+- 實測（macOS）：離開後的 med 在自己的 session（PPID 1，沒有 tty），關掉啟動它的終端機後還在；第一個視窗會到最前面；`--foreground` 留在終端機。
+
 ### D5. `--wait`
 
 - `-w` / `--wait`：命令不結束，連線保持開著；這次請求開的檔案的 tab 都關掉（或那個視窗關掉、med 結束）時，server 回一行，命令以 0 結束。
 - 這樣 `EDITOR="med -w"`、`git config core.editor "med -w"` 就能用。
 - `--wait` 一定走 D3 的 socket，就算 med 是這次才啟動的也一樣，這樣只有一套等待的方式。
+
+實作（M5）：
+- 請求多了 `wait`，協定版本升到 2：舊的 med 不會等，會直接回覆，所以要讓它說版本不同。回覆有兩行：第一行是開好了或錯誤訊息（30 秒逾時），第二行 `{"done":true}` 在關掉時送出（不限時）。只收到第一行連線就斷了（med 當掉）時，命令以 1 結束。
+- 等的是：這次給的檔案在那個視窗裡都沒有 tab；沒給檔案時等視窗關掉。workspace 每次變動和每個視窗關掉時檢查（`waiting.rs`）。開好時就被 `-c wq` 關掉的也算。
+- med 結束時，先把在等的連線都回完（最多等 1 秒）才結束，所以在最後一個視窗 `:wq` 時，`git commit` 不會失敗。實測 20 次都以 0 結束。
+- `-n -w`，以及沒有 socket 時的 `-w`：留在終端機，等到那個 med 結束。
+- 沒有終端機時（例如 GUI 的 git 工具設 `EDITOR="med -w"`）也一樣走 socket：沒有 med 在跑時照樣啟動一個離開的 med，等 tab 關掉。
+- 已知限制：給的檔案一個 tab 都沒開成（讀不了、不是 UTF-8、被插件的 `open-with` 接走）時，`-w` 馬上以 0 結束。
+- 已知限制：med 收到請求後當掉時，client 只說連線斷了，沒有指向 `med.log`。
+- 未驗證：沒有 med 在跑時同時啟動兩個 `med`（`--serve` 發現別人在監聽而以 0 結束的那條路）；`--serve` 的第一個請求失敗後結束；在 med 自己的終端機裡執行 `med -w`；Linux。
+- 實測：`EDITOR="med -w -c wq" git commit -e`，沒有 med 在跑和有 med 在跑時都成功。
 
 ### D6. 從 stdin 讀
 
@@ -164,7 +183,7 @@ pub struct Invocation {
 4. 單一實例：暫存目錄裡的 socket；client 送請求後 server 開了檔；server 的錯誤傳回 client；沒人接的 socket 檔被取代；只刪自己的 socket；路徑太長時不監聽；版本不同；socket 是 0600；`-n` 和只對新 med 有意義的選項不連線；`open_request` 選對視窗；實際跑兩個 binary。
 5. `--wait`：關掉 tab 後 client 收到回覆並結束。
 6. 子命令：參數解析（只有第一個參數才是子命令）；`plugins_from_the_shell` 測 `plugin list/install/update/check` 與 `doctor` 的輸出，包含列出後分支又動了的情況；實際執行 binary 確認 exit code 0、1、2。
-7. 實測（不進 CI）：`EDITOR="med -w" git commit`；離開終端機後關掉終端機，med 還在；AppImage；從 Finder 開的 med 收到終端機的請求。
+7. 實測（不進 CI）：`EDITOR="med -w" git commit`；離開終端機後關掉終端機，med 還在；AppImage；從 Finder 開的 med 收到終端機的請求。M5 在 macOS 做了前兩項；AppImage 和從 Finder 開的 med 還沒。
 
 ## 6. Milestones
 
@@ -173,7 +192,7 @@ pub struct Invocation {
 - [x] **M2 位置與啟動命令**：`file:行:欄`、`+N`、`-c`（D2、D7）。測試 2、3。
 - [x] **M3 不開視窗的子命令**：`doctor`、`plugin`、`config install`、`install-cli`（D8）。測試 6。
 - [x] **M4 單一實例**：socket、請求、開在既有視窗、`-n`（D3）。測試 4。
-- [ ] **M5 離開終端機與 `--wait`**：（D4、D5）。測試 5、7。
+- [x] **M5 離開終端機與 `--wait`**：（D4、D5）。測試 5、7。
 - [ ] **M6 stdin**：`med -`（D6）。
 - [ ] **M7 文件與打包**：補完、Homebrew cask、`docs/` 和 README 的兩個語言版本（D10）。
 

@@ -509,6 +509,21 @@ impl Workspace {
         &self.pane().tabs
     }
 
+    /// Whether a tab of any pane has one of `paths` open.
+    pub(crate) fn has_tab_of(&self, paths: &[PathBuf], cx: &App) -> bool {
+        self.panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .any(|tab| match tab {
+                Item::Editor(editor) => editor
+                    .read(cx)
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| paths.contains(path)),
+                Item::Terminal { .. } | Item::Panel(_) => false,
+            })
+    }
+
     /// The editors of every pane.
     fn all_editors(&self) -> impl Iterator<Item = &Entity<Editor>> {
         self.panes
