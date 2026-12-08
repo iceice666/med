@@ -3843,6 +3843,35 @@ pub(crate) fn register(commands: &mut Commands) {
             None => ws.set_message("There is no configuration directory: set MED_CONFIG_DIR", cx),
         }),
     );
+    commands.register(
+        "workspace.install_cli",
+        "Put med on the shell's PATH: link it into ~/.local/bin, or the directory given (! to replace a med there)",
+        W(|ws, args, _, cx| {
+            use crate::cli_install;
+            let Some(program) = cli_install::program() else {
+                ws.set_message("Cannot tell where the running med is", cx);
+                return;
+            };
+            let arg = args.arg.trim();
+            let dir = match arg {
+                "" => cli_install::default_dir(),
+                _ => Some(cli_install::expand_dir(arg)),
+            };
+            let Some(dir) = dir else {
+                ws.set_message("There is no home directory: give the directory, :install_cli /usr/local/bin", cx);
+                return;
+            };
+            // The PATH of the user's shell, not the bare one an app opened
+            // from Finder is given.
+            let env = ws.env().get().unwrap_or_else(|| Arc::new(ProjectEnv::inherited()));
+            let path = env.get("PATH");
+            // Only when no directory is named: then a med on the PATH
+            // already (the .deb's /usr/bin/med) is enough.
+            let looked_up = path.filter(|_| arg.is_empty());
+            let result = cli_install::install(&program, &dir, args.bang, looked_up);
+            ws.set_message(cli_install::message(&result, &program, path), cx);
+        }),
+    );
 }
 
 /// Close the window the last tab of was closed: and med with it, if it is

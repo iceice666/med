@@ -47,6 +47,11 @@ cargo test --workspace
 
 `med` takes a project directory, files to open, or nothing (the current
 directory). `med --version` prints the version and exits.
+`:install_cli` (in med) links the running med into `~/.local/bin`, so `med`
+works from a shell: med.app, an AppImage or a build of your own alike. Give
+it another directory (`:install_cli /usr/local/bin`) to link there instead;
+`!` replaces a `med` that is there already. Where med is not allowed to
+write, it shows the `sudo ln -sf …` to run.
 `scripts/bundle.sh [debug|release]` wraps the binary in a `med.app`.
 
 Environment variables: `MED_FONT`, `MED_FONT_SIZE` (default 14),

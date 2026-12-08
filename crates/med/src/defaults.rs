@@ -36,6 +36,7 @@ pub const EX: &[(&[&str], &str)] = &[
         &["install_default_config"],
         "workspace.install_default_config",
     ),
+    (&["install_cli"], "workspace.install_cli"),
     (&["rename"], "editor.rename"),
     (&["format", "fmt"], "editor.format"),
     (&["preview"], "workspace.markdown_preview"),
@@ -69,6 +70,7 @@ pub const EX_ARGS: &[(&str, ExArg)] = &[
     ("workspace.save", ExArg::File),
     ("workspace.new_tab", ExArg::File),
     ("workspace.open_project", ExArg::File),
+    ("workspace.install_cli", ExArg::File),
     ("workspace.help", ExArg::Command),
 ];
 

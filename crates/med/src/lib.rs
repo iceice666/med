@@ -1,6 +1,7 @@
 //! med — a modal editor built on GPUI.
 
 pub mod buffer_api;
+pub mod cli_install;
 mod cmdline;
 pub mod commands;
 mod curl_http;
