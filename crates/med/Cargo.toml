@@ -71,11 +71,14 @@ binaries = [{ path = "med", main = true }]
 # Drawn in icons/med.svg; the AppImage cannot be made without a square icon.
 icons = ["icons/med.png"]
 # The licences of the crates med is built from, made fresh each time (needs
-# cargo-about). It lands in med.app/Contents/Resources, and in
-# /usr/lib/med in the .deb and the AppImage. Paths are from crates/med.
-before-packaging-command = "sh ../../scripts/third-party-licenses.sh"
+# cargo-about), and the shell completions, from the med just built. They
+# land in med.app/Contents/Resources, and in /usr/lib/med in the .deb and
+# the AppImage. Paths are from crates/med.
+before-packaging-command = "sh ../../scripts/third-party-licenses.sh && sh ../../scripts/completions.sh"
 resources = [
   { src = "../../target/THIRD-PARTY-LICENSES.txt", target = "THIRD-PARTY-LICENSES.txt" },
+  # Where the Homebrew cask takes them from (scripts/homebrew-cask.sh).
+  { src = "../../target/completions", target = "completions" },
 ]
 
 [package.metadata.packager.macos]
@@ -99,3 +102,5 @@ depends = [
   # :install_default_config and `load "gh:…"` download with it.
   "curl",
 ]
+# The shell completions, where bash, zsh and fish look for them.
+files = { "../../target/completions/med.bash" = "usr/share/bash-completion/completions/med", "../../target/completions/_med" = "usr/share/zsh/vendor-completions/_med", "../../target/completions/med.fish" = "usr/share/fish/vendor_completions.d/med.fish" }
