@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.10](https://github.com/iceice666/med/compare/v0.2.9...v0.2.10) - 2026-12-09
+
+### Added
+
+- *(med/cli)* print shell completions with med completions
+- *(med/cli)* edit what stdin gives with med -
+- *(med/cli)* leave the terminal and wait with -w
+- *(med/cli)* open files in the med already running
+- *(med/cli)* add doctor, plugin, config and install-cli
+- *(med/cmdline)* complete ~/ paths with tab
+- *(med/cli)* open files at a line and run -c commands
+- *(med/cli)* parse the command line with clap
+- *(med)* link med onto PATH with :install_cli
+
+### Other
+
+- *(med/packaging)* carry the shell completions in the packages
+
 ## [0.2.9](https://github.com/iceice666/med/compare/v0.2.8...v0.2.9) - 2026-12-07
 
 ### Added
