@@ -1,5 +1,5 @@
-//! `med doctor`, `med plugin …`, `med config install` and
-//! `med install-cli`: what med does in a terminal, with no window. What
+//! `med doctor`, `med plugin …`, `med config install`, `med install-cli`
+//! and `med completions`: what med does in a terminal, with no window. What
 //! they find is printed on stdout, and what went wrong on stderr; the exit
 //! code is 0 when it went well and 1 when not.
 
@@ -18,6 +18,31 @@ pub fn run(command: Command, args: Cli, cwd: PathBuf) -> i32 {
         }
         Command::Doctor => in_app(args, move |init, cx| doctor(&cwd, init, cx)),
         Command::Plugin(command) => in_app(args, move |_, cx| plugin(command, cx)),
+        Command::Completions { shell } => {
+            completions(shell, &mut std::io::stdout());
+            0
+        }
+    }
+}
+
+/// What makes `shell` complete med's command line, written to `out`.
+fn completions(shell: clap_complete::Shell, out: &mut dyn std::io::Write) {
+    let mut command = <Cli as clap::CommandFactory>::command();
+    clap_complete::generate(shell, &mut command, "med", out);
+    // fish is given no values for a command's argument, only an option's:
+    // with no files to stand in, the shells.
+    if shell == clap_complete::Shell::Fish {
+        use clap::ValueEnum as _;
+        let shells = clap_complete::Shell::value_variants()
+            .iter()
+            .filter_map(|shell| Some(shell.to_possible_value()?.get_name().to_string()))
+            .collect::<Vec<_>>();
+        writeln!(
+            out,
+            "complete -c med -n \"__fish_med_using_subcommand completions\" -f -a \"{}\"",
+            shells.join(" ")
+        )
+        .ok();
     }
 }
 
@@ -241,4 +266,38 @@ pub(crate) fn doctor_report(cwd: &Path, init: Option<&Path>, cx: &App) -> (Strin
         line!(out, "  not found: {}", missing.join(" "));
     }
     (out, stopped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap_complete::Shell;
+
+    fn completed(shell: Shell) -> String {
+        let mut out = Vec::new();
+        completions(shell, &mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn completions_have_the_options_and_commands() {
+        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
+            let script = completed(shell);
+            for option in ["wait", "foreground", "no-lsp"] {
+                let option = match shell {
+                    Shell::Fish => format!("-l {option}"),
+                    _ => format!("--{option}"),
+                };
+                assert!(script.contains(&option), "{shell}: no {option}");
+            }
+            for command in ["doctor", "install-cli", "completions"] {
+                assert!(script.contains(command), "{shell}: no {command}");
+            }
+        }
+        assert!(completed(Shell::Fish).contains("completions\" -f -a \"bash "));
+        // Paths are completed as files, directories as directories.
+        let zsh = completed(Shell::Zsh);
+        assert!(zsh.contains("_files"), "{zsh}");
+        assert!(zsh.contains("_files -/"), "{zsh}");
+    }
 }

@@ -18,6 +18,8 @@ gpui.workspace = true
 anyhow.workspace = true
 # The command line: `med --help`, unknown options refused (plans/cli.md D1).
 clap = { version = "4.6", features = ["derive"] }
+# `med completions SHELL` (plans/cli.md D10).
+clap_complete = "4.6"
 # The images a Markdown preview shows: `data:` URLs, and `%20` in paths.
 data-url = "0.3"
 # How large a picture is, for `image-size`: read from its first bytes.

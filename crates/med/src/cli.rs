@@ -2,7 +2,7 @@
 //! starts, so `--help`, `--version` and a mistake are answered with no
 //! window and no display.
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueHint};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -31,7 +31,8 @@ After '--' every argument is a path as it is, even '-', '-n', '+12' or
 'a:1': med -- -n
 
 A command is only read as the first argument: to open a file named
-doctor, plugin, config or install-cli, give med ./doctor or med -- doctor.
+doctor, plugin, config, install-cli or completions, give med ./doctor or
+med -- doctor.
 
 In med, :install_cli puts med on the shell's PATH; so does
 med install-cli.";
@@ -49,12 +50,12 @@ med install-cli.";
 pub struct Cli {
     /// A project directory, files to open, or nothing for the current
     /// directory
-    #[arg(value_name = "PATH")]
+    #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
     pub paths: Vec<PathBuf>,
 
     /// The paths after `--`: taken as they are, never as `+N` or
     /// `file:line`.
-    #[arg(last = true, value_name = "PATH", hide = true)]
+    #[arg(last = true, value_name = "PATH", hide = true, value_hint = ValueHint::AnyPath)]
     pub literal: Vec<PathBuf>,
 
     /// Run this ex command once the files are open, as if typed after
@@ -78,8 +79,10 @@ pub struct Cli {
     #[arg(long)]
     pub foreground: bool,
 
-    /// Listen for other meds, and open nothing until one sends what to:
-    /// how a med leaving the terminal starts the one that stays.
+    /// For med's own use: listen for other meds, and open nothing until
+    /// one sends what to, as a med leaving the terminal starts the one
+    /// that stays.
+    // Hidden from --help; completions list it all the same.
     #[arg(long, hide = true)]
     pub serve: bool,
 
@@ -97,11 +100,11 @@ pub struct Cli {
     pub no_project_env: bool,
 
     /// Where the init file and themes are (as MED_CONFIG_DIR)
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub config_dir: Option<PathBuf>,
 
     /// Where sessions, undo history and plugins are kept (as MED_STATE_DIR)
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub state_dir: Option<PathBuf>,
 
     /// Something to do with no window, instead of opening files
@@ -125,11 +128,18 @@ pub enum Command {
     /// Put med on the shell's PATH: link it into ~/.local/bin, or DIR
     InstallCli {
         /// Where to put the link
-        #[arg(value_name = "DIR")]
+        #[arg(value_name = "DIR", value_hint = ValueHint::DirPath)]
         dir: Option<PathBuf>,
         /// Replace a med that is there already
         #[arg(long)]
         force: bool,
+    },
+    /// Print what makes SHELL complete med's options, commands and paths,
+    /// for where the shell reads completions: med completions zsh >
+    /// ~/.zfunc/_med
+    Completions {
+        #[arg(value_name = "SHELL")]
+        shell: clap_complete::Shell,
     },
 }
 
@@ -666,6 +676,16 @@ mod tests {
                 git_ref: Some("main".to_string()),
                 force: false
             }))
+        );
+        assert_eq!(
+            command(&["completions", "zsh"]),
+            Some(Command::Completions {
+                shell: clap_complete::Shell::Zsh
+            })
+        );
+        assert_eq!(
+            parse_str(&["completions", "tcsh"]).unwrap_err().kind(),
+            ErrorKind::InvalidValue
         );
         // Options before it are still med's.
         let cli = parse_str(&["--config-dir", "conf", "plugin", "list"]).unwrap();
