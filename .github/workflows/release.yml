@@ -145,3 +145,67 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-assets.sh "$TAG" "$GITHUB_WORKSPACE/dist"
+
+  # Keep the Homebrew cask in iceice666/homebrew-tap at the latest release:
+  # `brew install --cask iceice666/tap/med`. Needs the repository secret
+  # HOMEBREW_TAP_TOKEN, a fine-grained token that can write the contents of
+  # iceice666/homebrew-tap; without it, this job says so and does nothing.
+  # The cask is written by scripts/homebrew-cask.sh, from this commit, for
+  # the release's zipped app.
+  homebrew:
+    name: Homebrew cask
+    needs: [release, package]
+    # Run though a Linux package failed: the cask needs only the macOS one,
+    # and without it the script fails, which shows.
+    if: >-
+      always() && github.repository_owner == 'iceice666' && (
+        (github.event_name == 'push' && needs.release.outputs.tag != '') ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.release.outputs.tag || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # A rebuilt older release leaves the cask at the latest.
+      - id: decide
+        env:
+          HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          if [ "$HAS_TOKEN" != true ]; then
+            echo "::warning::No HOMEBREW_TAP_TOKEN secret: the Homebrew cask is not updated"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          elif [ "$latest" != "$TAG" ]; then
+            echo "$TAG is not the latest release ($latest): the cask stays as it is"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.decide.outputs.go == 'true'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - if: steps.decide.outputs.go == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: iceice666/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Write and push the cask
+        if: steps.decide.outputs.go == 'true'
+        run: |
+          mkdir -p tap/Casks
+          scripts/homebrew-cask.sh "$TAG" > tap/Casks/med.rb
+          cd tap
+          git add Casks/med.rb
+          if git diff --cached --quiet; then
+            echo "The cask is already at $TAG"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "med ${TAG#v}"
+          git push
