@@ -64,6 +64,10 @@ keeps it there, printing what goes wrong, which otherwise goes to
 `--no-lsp`, `--no-session`, `--no-project-env` and `--config-dir` do.
 `-w` waits until the files' tabs are closed (or, with no file named, the
 window), so use `EDITOR="med -w"` for `git commit` and the like.
+`med -` reads stdin to its end and opens it in a tab of no file
+(`git diff | med -`), as `[No Name]`: `:w NAME` writes it to a file, and
+it is unsaved once edited. With `-w`, med waits until that tab is closed.
+After `--`, `-` is a file of that name (`med -- -`).
 `:install_cli` (in med) links the running med into `~/.local/bin`, so `med`
 works from a shell: med.app, an AppImage or a build of your own alike. Give
 it another directory (`:install_cli /usr/local/bin`) to link there instead;
@@ -94,11 +98,11 @@ Environment variables: `MED_FONT`, `MED_FONT_SIZE` (default 14),
 Started with no file named (`med` or `med dir`), med opens what the project
 had open when it last quit there: the panes as they were split, the files in
 each and where the cursor was. Files no longer on disk are left out, and
-terminals and the texts of programs are never kept. Started with files,
-med opens only those, and quitting leaves the project's session as it was;
-`:mksession` (`:mks`) keeps what is open now either way. Sessions are kept
-in `sessions/` under `MED_STATE_DIR`, one file per project; `MED_NO_SESSION`
-turns them off.
+terminals and the texts of programs are never kept. Started with files
+(or with `-`), med opens only those, and quitting leaves the project's
+session as it was; `:mksession` (`:mks`) keeps what is open now either
+way. Sessions are kept in `sessions/` under `MED_STATE_DIR`, one file per
+project; `MED_NO_SESSION` turns them off.
 
 Each window is one project. `:project dir` opens another in a window of
 its own, and with `picker.mlisp`, `space p` lists the projects opened

@@ -1143,9 +1143,13 @@ impl Editor {
     }
 
     /// The empty tab that stands in when no file is open: no file, no
-    /// program's text, never typed in. The next file opened takes its place.
+    /// program's text, never typed in, nothing in it (as `med -` gives
+    /// it). The next file opened takes its place.
     pub fn is_pristine(&self) -> bool {
-        self.path.is_none() && self.scratch.is_none() && self.buf.version() == 0
+        self.path.is_none()
+            && self.scratch.is_none()
+            && self.buf.version() == 0
+            && self.buf.len_bytes() <= 1
     }
 
     /// Whether there is anything to lose: a program's text that it does not

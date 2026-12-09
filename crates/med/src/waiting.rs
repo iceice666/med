@@ -1,6 +1,7 @@
 //! `med -w`: what another `med` sent is watched until it is closed, for
 //! that `med` to exit then, and git, say, to read what was written.
 
+use crate::editor::Editor;
 use crate::workspace::Workspace;
 use futures::channel::oneshot;
 use gpui::{AnyWindowHandle, App, Entity, Global, Subscription, WeakEntity};
@@ -10,8 +11,10 @@ use std::path::PathBuf;
 struct Waiter {
     window: AnyWindowHandle,
     workspace: WeakEntity<Workspace>,
-    /// The files it opened; none for the window itself.
+    /// The files it opened, and the tab of what it read from stdin; none
+    /// for the window itself.
     paths: Vec<PathBuf>,
+    text: Option<WeakEntity<Editor>>,
     done: oneshot::Sender<()>,
     /// Looked at again as the workspace changes.
     _changed: Subscription,
@@ -22,13 +25,14 @@ struct Waiters(Vec<Waiter>);
 
 impl Global for Waiters {}
 
-/// Wait until no tab of `workspace` has one of `paths` open, or with no
-/// paths, until its window is closed. The receiver is answered then, or
-/// dropped when med quits.
+/// Wait until no tab of `workspace` has one of `paths` open, nor is
+/// `text`'s, or with neither, until its window is closed. The receiver is
+/// answered then, or dropped when med quits.
 pub fn until_closed(
     window: AnyWindowHandle,
     workspace: &Entity<Workspace>,
     paths: Vec<PathBuf>,
+    text: Option<WeakEntity<Editor>>,
     cx: &mut App,
 ) -> oneshot::Receiver<()> {
     if !cx.has_global::<Waiters>() {
@@ -43,6 +47,7 @@ pub fn until_closed(
         window,
         workspace: workspace.downgrade(),
         paths,
+        text,
         done,
         _changed: changed,
     });
@@ -77,5 +82,13 @@ fn closed(waiter: &Waiter, windows: &[AnyWindowHandle], cx: &App) -> bool {
     if !windows.contains(&waiter.window) {
         return true;
     }
-    !waiter.paths.is_empty() && !workspace.read(cx).has_tab_of(&waiter.paths, cx)
+    if waiter.paths.is_empty() && waiter.text.is_none() {
+        return false;
+    }
+    let workspace = workspace.read(cx);
+    let text_open = waiter
+        .text
+        .as_ref()
+        .is_some_and(|text| workspace.has_editor(text));
+    !text_open && !workspace.has_tab_of(&waiter.paths, cx)
 }

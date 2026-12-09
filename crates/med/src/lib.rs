@@ -361,21 +361,31 @@ pub fn run() {
     // as one Finder started, has none to leave, and is the one to stay;
     // but `-w` waits through the socket, as a git with no terminal asks.
     let leave = !args.foreground() && (in_terminal() || args.wait);
-    let start = args.project(&cwd);
+    let mut start = args.project(&cwd);
+    // Read to the end before anything else: a med started to stay is
+    // given it, with no stdin of its own.
+    if args.reads_stdin() {
+        start.stdin = Some(read_stdin().unwrap_or_else(|why| fail(&why)));
+    }
+    let stdin = start.stdin.clone();
     let socket = match socket {
         Some(socket) if !args.new_instance() => socket,
         // A med of its own, which `-w` waits on until it quits.
-        _ if leave && !args.wait => std::process::exit(leave_terminal(&cwd)),
+        _ if leave && !args.wait => std::process::exit(leave_terminal(&cwd, stdin.as_deref())),
         _ => return open_app(args, Some(start), None),
     };
     let request = instance::Request::new(start.clone(), args.wait);
     if leave {
+        // Before a med is started to be sent it.
+        if let Err(why) = request.line() {
+            fail(&why);
+        }
         match send_or_start(&socket, &request, &cwd) {
             Ok(code) => std::process::exit(code),
             Err(why) => {
                 eprintln!("med: other meds cannot send files here: {why}");
                 if !args.wait {
-                    std::process::exit(leave_terminal(&cwd));
+                    std::process::exit(leave_terminal(&cwd, stdin.as_deref()));
                 }
                 return open_app(args, Some(start), None);
             }
@@ -408,6 +418,20 @@ fn exit_code(result: Result<(), String>) -> i32 {
             1
         }
     }
+}
+
+/// What `med -` edits: stdin, to its end, as text.
+fn read_stdin() -> Result<String, String> {
+    use std::io::{IsTerminal as _, Read as _};
+    let mut stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprintln!("med: reading from stdin (ctrl-d to end)");
+    }
+    let mut bytes = Vec::new();
+    stdin
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Cannot read stdin: {error}"))?;
+    String::from_utf8(bytes).map_err(|_| "What was read from stdin is not UTF-8 text".to_string())
 }
 
 /// Whether med was started in a terminal, to leave.
@@ -445,7 +469,7 @@ fn send_or_start(
                 if let Some(dir) = state_dir() {
                     args.extend(["--state-dir".into(), dir.into_os_string()]);
                 }
-                match start_detached(&args, cwd) {
+                match start_detached(&args, cwd, None) {
                     Ok(child) => started = Some(child),
                     Err(error) => fail(&format!("Cannot start med: {error}")),
                 }
@@ -475,13 +499,13 @@ fn send_or_start(
 }
 
 /// Start a med of its own that stays when this one leaves the terminal,
-/// given the same arguments: what it prints goes to the log. Gives the
-/// exit code.
-fn leave_terminal(cwd: &std::path::Path) -> i32 {
+/// given the same arguments, and what `-` read: what it prints goes to
+/// the log. Gives the exit code.
+fn leave_terminal(cwd: &std::path::Path, stdin: Option<&str>) -> i32 {
     let args = std::iter::once(std::ffi::OsString::from("--foreground"))
         .chain(std::env::args_os().skip(1))
         .collect::<Vec<_>>();
-    match start_detached(&args, cwd) {
+    match start_detached(&args, cwd, stdin) {
         Ok(_) => 0,
         Err(error) => {
             eprintln!("med: Cannot start med: {error}");
@@ -492,9 +516,11 @@ fn leave_terminal(cwd: &std::path::Path) -> i32 {
 
 /// Start this med again with `args`, in `cwd`, on its own: in a session of
 /// its own, which closing the terminal does not end, printing to the log.
+/// Its stdin is `stdin`, or nothing.
 fn start_detached(
     args: &[std::ffi::OsString],
     cwd: &std::path::Path,
+    stdin: Option<&str>,
 ) -> std::io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt as _;
     use std::process::Stdio;
@@ -503,7 +529,10 @@ fn start_detached(
     let program = cli_install::program()
         .ok_or_else(|| std::io::Error::other("cannot tell where this med is"))?;
     let mut command = std::process::Command::new(program);
-    command.args(args).current_dir(cwd).stdin(Stdio::null());
+    command.args(args).current_dir(cwd).stdin(match stdin {
+        Some(_) => Stdio::piped(),
+        None => Stdio::null(),
+    });
     match log_file() {
         Some(log) => command.stdout(log.try_clone()?).stderr(log),
         None => command.stdout(Stdio::null()).stderr(Stdio::null()),
@@ -518,7 +547,14 @@ fn start_detached(
             Ok(())
         });
     }
-    command.spawn()
+    let mut child = command.spawn()?;
+    // Read by it to the end before it starts GPUI; closed then, for it
+    // to see the end.
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        use std::io::Write as _;
+        pipe.write_all(text.as_bytes())?;
+    }
+    Ok(child)
 }
 
 /// The longest the log grows to before it starts again.
@@ -586,12 +622,15 @@ fn open_app(args: cli::Cli, start: Option<cli::Start>, listener: Option<instance
             match start {
                 Some(start) => {
                     cx.activate(true);
-                    let (window, workspace) = open_workspace(start.root.clone(), start.paths(), cx);
+                    let (window, workspace) = open_start(&start, cx);
                     workspace::update(
                         &window,
                         &workspace.downgrade(),
                         cx,
                         |workspace, window, cx| {
+                            if let Some(text) = &start.stdin {
+                                workspace.open_text(text, window, cx);
+                            }
                             workspace.start(&start.files, start.commands.clone(), window, cx)
                         },
                     );
@@ -676,15 +715,21 @@ pub fn open_request(
             (window, workspace)
         }
         None => {
-            let (window, workspace) = open_workspace(start.root.clone(), start.paths(), cx);
+            let (window, workspace) = open_start(&start, cx);
             (window, workspace.downgrade())
         }
     };
     // Up first: a command may close it, or quit med.
     cx.activate(true);
-    workspace::update(&window, &workspace, cx, |workspace, window, cx| {
+    let text = workspace::update(&window, &workspace, cx, |workspace, window, cx| {
         window.activate_window();
+        // Shown, after the files: it is what was just given.
+        let text = start
+            .stdin
+            .as_ref()
+            .map(|text| workspace.open_text(text, window, cx).downgrade());
         workspace.start(&start.files, start.commands.clone(), window, cx);
+        text
     })
     .ok_or_else(|| "The window closed".to_string())?;
     if !wait {
@@ -701,7 +746,7 @@ pub fn open_request(
         })
         .collect();
     Ok(Some(match workspace.upgrade() {
-        Some(workspace) => waiting::until_closed(window, &workspace, paths, cx),
+        Some(workspace) => waiting::until_closed(window, &workspace, paths, text, cx),
         // Its commands closed the window: closed already.
         None => {
             let (done, closed) = futures::channel::oneshot::channel();
@@ -758,6 +803,23 @@ pub fn open_workspace(
     files: Vec<PathBuf>,
     cx: &mut App,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
+    let session = files.is_empty();
+    open_window(root, files, session, cx)
+}
+
+/// A window on the project a command line named, with its files open, or
+/// with none (and nothing from stdin), what the project's session had.
+fn open_start(start: &cli::Start, cx: &mut App) -> (AnyWindowHandle, Entity<Workspace>) {
+    let session = start.files.is_empty() && start.stdin.is_none();
+    open_window(start.root.clone(), start.paths(), session, cx)
+}
+
+fn open_window(
+    root: PathBuf,
+    files: Vec<PathBuf>,
+    session: bool,
+    cx: &mut App,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
     gpui::open_window(
         // The title bar is drawn by the workspace, which a program can give
@@ -771,7 +833,7 @@ pub fn open_workspace(
             ..TitleBar::window_options()
         },
         cx,
-        |window, cx| cx.new(|cx| Workspace::new(root, files, window, cx)),
+        |window, cx| cx.new(|cx| Workspace::opening(root, files, session, window, cx)),
     )
     .expect("failed to open window")
 }

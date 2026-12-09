@@ -20,10 +20,11 @@ use std::time::Duration;
 
 /// Changed when what is sent changes: a med from before an upgrade, still
 /// running, is told so. 2: `wait`, which a med before it would not do.
-const VERSION: u32 = 2;
+/// 3: what `-` read from stdin, which it would leave out.
+const VERSION: u32 = 3;
 
-/// The longest request read: a command line, not a file.
-const MOST: u64 = 1 << 20;
+/// The longest request read: a command line, and what `-` read.
+const MOST: u64 = 64 << 20;
 
 /// How long a `med` waits for the one running to answer. Long enough for
 /// one still starting: it answers once its init file ran.
@@ -50,6 +51,21 @@ impl Request {
             start,
             wait,
         }
+    }
+
+    /// The line sent, or why it cannot be: it is too long for the med
+    /// running to read.
+    pub fn line(&self) -> Result<String, String> {
+        let mut line = serde_json::to_string(self)
+            .map_err(|error| format!("Cannot send the command line to the running med: {error}"))?;
+        line.push('\n');
+        if line.len() as u64 > MOST {
+            return Err(format!(
+                "What was read from stdin is over {} MiB, more than med sends to another med: med -n - opens it in a med of its own",
+                MOST >> 20
+            ));
+        }
+        Ok(line)
     }
 }
 
@@ -124,9 +140,7 @@ fn sent(stream: UnixStream, request: Option<&Request>) -> Result<(), String> {
 }
 
 fn send(mut stream: UnixStream, request: &Request) -> Result<(), String> {
-    let mut line = serde_json::to_string(request)
-        .map_err(|error| format!("Cannot send the command line to the running med: {error}"))?;
-    line.push('\n');
+    let line = request.line()?;
     let failed = |error: io::Error| format!("The running med did not answer: {error}");
     stream.write_all(line.as_bytes()).map_err(failed)?;
     stream.set_read_timeout(Some(WAIT)).map_err(failed)?;
@@ -466,6 +480,7 @@ mod tests {
                 column: None,
             }],
             commands: vec!["vs".to_string()],
+            stdin: Some("piped\r\nin\n".to_string()),
         }
     }
 
@@ -601,13 +616,29 @@ mod tests {
         assert!(error.contains("another version"), "{error}");
         let line = serde_json::to_string(&request()).unwrap();
         assert_eq!(read_request(&line).unwrap(), request());
-        // From a med before `wait`, which it is told it is.
-        let before = line.replace("\"version\":2", "\"version\":1");
-        assert!(
-            read_request(&before)
-                .unwrap_err()
-                .contains("another version")
-        );
+        // From a med before `wait`, or before stdin, which it is told it
+        // is: it would leave them out.
+        for version in [1, 2] {
+            let before = line.replace(
+                &format!("\"version\":{VERSION}"),
+                &format!("\"version\":{version}"),
+            );
+            assert_ne!(before, line);
+            assert!(
+                read_request(&before)
+                    .unwrap_err()
+                    .contains("another version")
+            );
+        }
+    }
+
+    #[test]
+    fn stdin_too_long_to_read_is_not_sent() {
+        let mut start = start();
+        start.stdin = Some("x".repeat(MOST as usize));
+        let error = Request::new(start, false).line().unwrap_err();
+        assert!(error.contains("med -n -"), "{error}");
+        assert!(request().line().is_ok_and(|line| line.ends_with('\n')));
     }
 
     /// What `answer` writes back for `line`, the request handed on being

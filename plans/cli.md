@@ -122,6 +122,21 @@ pub struct Invocation {
 - `med -`：先讀到 EOF，再開成一個 scratch tab（`editor::Scratch`，跟 `:help` 一樣），不和任何檔案連在一起，存檔時要給名字。
 - 只有明確給 `-` 才讀；stdin 不是 tty 但沒有 `-` 時不讀，免得被 script 卡住。
 
+實作（M6）：
+- 改成不用 scratch tab：`Scratch` 沒有 `on_save` 時永遠不算未存檔，改過的內容 `:q` 就丟了；而且它會出現在 `scratch-tabs`、`scratch-name`，被當成程式的 tab，`open-scratch` 還會用名字找到它、換掉內容。現在是沒有路徑的一般 editor，名稱 `[No Name]`（跟 vim 一樣）：改過就算未存檔，`:q` 會擋；`:w` 說 `No file name`；`:w 檔名` 之後就是那個檔案。`-c` 在它上面執行。
+- `-` 只在 `--` 之前才算 stdin，可以給多次（只讀一次）；`med -- -` 開名叫 `-` 的檔案。
+- 在 `run()` 一開始就讀到 EOF（stdin 是終端機時先印一行 `reading from stdin (ctrl-d to end)`），不是 UTF-8 就 exit 1，跟開不是 UTF-8 的檔案一樣拒絕。
+- 文字放在請求的 `start.stdin` 裡送，協定版本升到 3：版本 2 的 med 會忽略不認得的欄位，什麼都不開卻回覆成功。server 讀的一行上限從 1 MiB 改成 64 MiB；要送的請求超過時 exit 1，建議 `med -n -`。離開終端機時在啟動任何 med 之前就檢查；`--foreground` 而沒有 med 在跑時不送，由自己開，所以不受限。
+- `-n`（離開終端機時）重新執行自己，stdin 改成 pipe，把讀到的文字寫進去再關掉，子程序照樣讀 `-`。
+- tab 開在目前 pane 的最後（所以在給的檔案之後）、成為顯示的那個，在 `-c` 之前；送到已經開著的視窗時也一樣。內容是空的（只有換行）時算空白 tab，下一個開的檔案會取代它，跟 `[No Name]` 一樣。
+- 給了 `-` 時新視窗不開 session，結束時也不寫 session，跟給了檔案一樣。
+- `-w -` 等那個 editor 從所有 tab 消失（`:w 檔名` 之後也一樣，認的是 editor 而不是路徑）。
+- 行尾和最後的換行跟開檔一樣處理：CRLF 寫回 CRLF；沒有最後換行時會補上，跟其他檔案一樣。
+- `:wa` 跳過沒有名字的 tab（`0 file(s) written`），接著 `:qa` 會因為它未存檔而不結束，文字不會丟。
+- 實測（macOS）：CRLF 與 UTF-8 的輸入經 `--serve`、已在跑的 med、`-n` 離開終端機、`--foreground -n` 四條路，用 `-c 'w out' -c q` 寫出來，`cmp` 都完全相同，結束後沒有 med 留著。`-w -` 時不是 UTF-8、超過 64 MiB 都在啟動任何 med 之前 exit 1。
+- 已知限制：在已開專案的子目錄裡 `med -`，會開一個以子目錄為根的新視窗（跟不給參數的 `med` 一樣）。stdin 是空的時 `med -w -` 在下一個開的檔案取代那個空白 tab 時就結束。
+- 未驗證：Linux；stdin 是終端機時打字再 ctrl-d；`med -` 在 med 自己的終端機裡。
+
 ### D7. 啟動時的命令
 
 - `-c CMD`：開好檔之後執行 ex 命令，可以給多次，依順序執行。`+N` 就是 `-c N`。
@@ -193,7 +208,7 @@ pub struct Invocation {
 - [x] **M3 不開視窗的子命令**：`doctor`、`plugin`、`config install`、`install-cli`（D8）。測試 6。
 - [x] **M4 單一實例**：socket、請求、開在既有視窗、`-n`（D3）。測試 4。
 - [x] **M5 離開終端機與 `--wait`**：（D4、D5）。測試 5、7。
-- [ ] **M6 stdin**：`med -`（D6）。
+- [x] **M6 stdin**：`med -`（D6）。
 - [ ] **M7 文件與打包**：補完、Homebrew cask、`docs/` 和 README 的兩個語言版本（D10）。
 
 M1–M3 不需要 socket，可以先做；M5 要等 M4。

@@ -347,9 +347,24 @@ impl Focusable for Workspace {
 }
 
 impl Workspace {
+    /// The project at `root` with `files` open, or with none, what its
+    /// session had.
     pub fn new(
         root: PathBuf,
         files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let session = files.is_empty();
+        Self::opening(root, files, session, window, cx)
+    }
+
+    /// The project at `root` with `files` open, and with `session`, what
+    /// its session had too, which is kept on quitting.
+    pub fn opening(
+        root: PathBuf,
+        files: Vec<PathBuf>,
+        session: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -451,7 +466,7 @@ impl Workspace {
             jumps: Vec::new(),
             jump_index: 0,
             seen: None,
-            keeps_session: files.is_empty(),
+            keeps_session: session,
             line: None,
             line_return: None,
             _subscriptions: subscriptions,
@@ -507,6 +522,34 @@ impl Workspace {
     /// The tabs of the focused pane.
     pub(crate) fn tabs(&self) -> &[Item] {
         &self.pane().tabs
+    }
+
+    /// Whether a tab of any pane is `editor`'s.
+    pub(crate) fn has_editor(&self, editor: &WeakEntity<Editor>) -> bool {
+        self.panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .any(|tab| tab.editor().is_some_and(|tab| tab.downgrade() == *editor))
+    }
+
+    /// Open `text`, as `med -` read it from stdin, in a tab of no file,
+    /// shown, after every other of the pane (the files given with it
+    /// too): `:w name` makes it one. Edited, it is unsaved as a file is.
+    pub fn open_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        // Its language server once it is a file.
+        let lsp = self.lsp.clone();
+        let editor = cx.new(|cx| Editor::new(None, text, Some(lsp), cx));
+        let last = self.tabs().len().saturating_sub(1);
+        if !self.tabs().is_empty() {
+            self.activate(last, window, cx);
+        }
+        self.add_tab(editor.clone(), window, cx);
+        editor
     }
 
     /// Whether a tab of any pane has one of `paths` open.

@@ -24,8 +24,11 @@ the window is closed.
 Open a file at a line: med src/main.rs:12, med src/main.rs:12:5 (as a
 compiler prints it), or med +12 src/main.rs.
 
-After '--' every argument is a path as it is, even '-n', '+12' or 'a:1':
-med -- -n
+med - reads what to edit from stdin, into a tab of no file, as in
+git diff | med -; :w NAME writes it to a file.
+
+After '--' every argument is a path as it is, even '-', '-n', '+12' or
+'a:1': med -- -n
 
 A command is only read as the first argument: to open a file named
 doctor, plugin, config or install-cli, give med ./doctor or med -- doctor.
@@ -223,6 +226,9 @@ pub struct Start {
     pub root: PathBuf,
     pub files: Vec<FileArg>,
     pub commands: Vec<String>,
+    /// What `-` read from stdin, to open in a tab of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
 }
 
 impl Start {
@@ -299,6 +305,10 @@ impl Cli {
         let parsed = self.paths.iter().map(|path| (path, true));
         let literal = self.literal.iter().map(|path| (path, false));
         for (arg, parse) in parsed.chain(literal) {
+            // Read by `run`, not opened as a file.
+            if parse && is_stdin(arg) {
+                continue;
+            }
             if parse && let Some(number) = plus_line(arg) {
                 line = Some(number);
                 continue;
@@ -341,8 +351,19 @@ impl Cli {
             root,
             files,
             commands,
+            stdin: None,
         }
     }
+
+    /// Whether `-` is given, before any `--`: the text to edit is read
+    /// from stdin. After `--`, `-` is a file of that name.
+    pub fn reads_stdin(&self) -> bool {
+        self.paths.iter().any(|path| is_stdin(path))
+    }
+}
+
+fn is_stdin(arg: &Path) -> bool {
+    arg.as_os_str() == "-"
 }
 
 /// The root when the command line names none: the current directory, unless
@@ -395,8 +416,10 @@ mod tests {
         let cli = parse_str(&["--no-project-env", "--state-dir=st"]).unwrap();
         assert!(cli.no_project_env);
         assert_eq!(cli.state_dir, Some(PathBuf::from("st")));
-        // A lone `-` is a path, for now (plans/cli.md D6).
-        assert_eq!(paths(&["-"]), [PathBuf::from("-")]);
+        // `-` is stdin, read by `run`; after `--`, a file of that name.
+        assert!(parse_str(&["a.rs", "-"]).unwrap().reads_stdin());
+        assert!(!parse_str(&["a.rs"]).unwrap().reads_stdin());
+        assert!(!parse_str(&["--", "-"]).unwrap().reads_stdin());
     }
 
     #[test]
@@ -519,6 +542,16 @@ mod tests {
         assert_eq!(
             root_and_paths(&["proj/src/a.rs"], &dir.0),
             (proj.join("src"), vec![proj.join("src/a.rs")])
+        );
+        // `-` is stdin, no file, given once or twice; after `--`, a file.
+        assert_eq!(root_and_paths(&["-", "-"], &proj), (proj.clone(), vec![]));
+        assert_eq!(
+            root_and_paths(&["src/a.rs", "-"], &proj),
+            (proj.join("src"), vec![proj.join("src/a.rs")])
+        );
+        assert_eq!(
+            root_and_paths(&["--", "-"], &proj),
+            (proj.clone(), vec![proj.join("-")])
         );
     }
 

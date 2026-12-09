@@ -10474,6 +10474,7 @@ fn files_sent_by_another_med_open_in_their_project(cx: &mut TestAppContext) {
         root: a.0.clone(),
         files: vec![file(a.path("a.txt"), Some(2)), file(a.path("b.txt"), None)],
         commands: vec!["d".to_string()],
+        stdin: None,
     };
     assert_eq!(send(start, cx, vcx), Ok(()));
     assert_eq!(count(vcx), 1);
@@ -10486,6 +10487,7 @@ fn files_sent_by_another_med_open_in_their_project(cx: &mut TestAppContext) {
         root: a.path("sub"),
         files: vec![file(a.path("sub/c.txt"), None)],
         commands: Vec::new(),
+        stdin: None,
     };
     assert_eq!(send(start, cx, vcx), Ok(()));
     assert_eq!(count(vcx), 1);
@@ -10497,6 +10499,7 @@ fn files_sent_by_another_med_open_in_their_project(cx: &mut TestAppContext) {
         root: other.0.clone(),
         files: Vec::new(),
         commands: Vec::new(),
+        stdin: None,
     };
     assert_eq!(send(start, cx, vcx), Ok(()));
     assert_eq!(count(vcx), 2);
@@ -10507,6 +10510,7 @@ fn files_sent_by_another_med_open_in_their_project(cx: &mut TestAppContext) {
         root: a.path("sub"),
         files: Vec::new(),
         commands: Vec::new(),
+        stdin: None,
     };
     assert_eq!(send(start, cx, vcx), Ok(()));
     assert_eq!(count(vcx), 3);
@@ -10516,6 +10520,7 @@ fn files_sent_by_another_med_open_in_their_project(cx: &mut TestAppContext) {
         root: other.path("elsewhere"),
         files: vec![file(a.path("sub/c.txt"), None)],
         commands: Vec::new(),
+        stdin: None,
     };
     assert_eq!(send(start, cx, vcx), Ok(()));
     assert_eq!(count(vcx), 3);
@@ -10551,6 +10556,7 @@ fn a_med_waiting_is_told_once_what_it_opened_is_closed(cx: &mut TestAppContext) 
             })
             .collect(),
         commands: commands.iter().map(|command| command.to_string()).collect(),
+        stdin: None,
     };
     let send = |start: Start, cx: &mut TestAppContext, vcx: &mut VisualTestContext| {
         let closed = cx.update(|cx| crate::open_request(start, true, cx));
@@ -10598,4 +10604,122 @@ fn a_med_waiting_is_told_once_what_it_opened_is_closed(cx: &mut TestAppContext) 
     assert_eq!(closed.try_recv(), Ok(None));
     run_line(&theirs, "workspace.quit_window!", &mut theirs_cx);
     assert_eq!(closed.try_recv(), Ok(Some(())));
+}
+
+/// `med -`: what was read from stdin opens in a tab of no file, shown,
+/// with nothing of the project's session; `-c` runs in it, it is unsaved
+/// once edited, `:w name` makes it a file, and `-w` waits until it is
+/// closed.
+#[gpui::test]
+fn what_med_read_from_stdin_opens_in_a_tab_of_no_file(cx: &mut TestAppContext) {
+    use crate::cli::{FileArg, Start};
+    let a = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
+    let other = Project::new(&[("d.txt", "d\n")]);
+    let windows = open_projects(&[&a, &other], a.path(".state/projects"), cx);
+    let mut windows = windows
+        .into_iter()
+        .partition::<Vec<_>, _>(|(ws, vcx)| ws.read_with(vcx, |ws, _| ws.root() == a.0));
+    let (ws, mut vcx) = windows.0.pop().unwrap();
+    let (theirs, mut theirs_cx) = windows.1.pop().unwrap();
+    let vcx = &mut vcx;
+    let start = |project: &Project, files: &[&str], commands: &[&str], stdin: &str| Start {
+        root: project.0.clone(),
+        files: files
+            .iter()
+            .map(|name| FileArg {
+                path: project.path(name),
+                line: None,
+                column: None,
+            })
+            .collect(),
+        commands: commands.iter().map(|command| command.to_string()).collect(),
+        stdin: Some(stdin.to_string()),
+    };
+    let send = |start: Start, wait: bool, cx: &mut TestAppContext, vcx: &mut VisualTestContext| {
+        let closed = cx.update(|cx| crate::open_request(start, wait, cx));
+        vcx.run_until_parked();
+        closed.unwrap()
+    };
+    let ex = |line: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(line);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    let count = |vcx: &mut VisualTestContext| vcx.update(|_, cx| crate::workspace::all(cx).len());
+
+    // In the project's window, shown; its commands run in it.
+    ws.update_in(vcx, |ws, window, cx| {
+        ws.open_path(&a.path("a.txt"), window, cx)
+    });
+    let mut closed = send(start(&a, &[], &["d"], "one\r\ntwo\n"), true, cx, vcx).unwrap();
+    assert_eq!(count(vcx), 2);
+    assert_eq!(tab_titles(&ws, vcx), ["a.txt", "[No Name]"]);
+    assert_eq!(active_file(&ws, vcx), None);
+    assert_eq!(text(&ws, vcx), "two\n");
+    assert_eq!(closed.try_recv(), Ok(None));
+    // Edited, it is not closed unwritten; with no name, not written.
+    assert!(dirty(&ws, vcx));
+    ex("q", vcx);
+    assert!(
+        message(&ws, vcx).contains("No write"),
+        "{}",
+        message(&ws, vcx)
+    );
+    ex("wq", vcx);
+    assert!(
+        message(&ws, vcx).contains("No file name"),
+        "{}",
+        message(&ws, vcx)
+    );
+    assert_eq!(tab_titles(&ws, vcx), ["a.txt", "[No Name]"]);
+    assert_eq!(closed.try_recv(), Ok(None));
+    // Written under a name, as it was read: a file from then on, its tab
+    // still waited on.
+    ex("w piped.txt", vcx);
+    assert_eq!(fs::read_to_string(a.path("piped.txt")).unwrap(), "two\r\n");
+    assert_eq!(active_file(&ws, vcx), Some(a.path("piped.txt")));
+    assert_eq!(closed.try_recv(), Ok(None));
+    ex("q", vcx);
+    assert_eq!(closed.try_recv(), Ok(Some(())));
+    assert_eq!(tab_titles(&ws, vcx), ["a.txt"]);
+
+    // After the files named, shown.
+    send(start(&a, &["b.txt", "c.txt"], &[], "x\n"), false, cx, vcx);
+    assert_eq!(
+        tab_titles(&ws, vcx),
+        ["a.txt", "b.txt", "c.txt", "[No Name]"]
+    );
+    assert_eq!(text(&ws, vcx), "x\n");
+    // Nothing read is a tab too, which the next file opened replaces.
+    send(start(&a, &[], &[], ""), false, cx, vcx);
+    let blank = ["a.txt", "b.txt", "c.txt", "[No Name]", "[No Name]"];
+    assert_eq!(tab_titles(&ws, vcx), blank);
+    ws.update_in(vcx, |ws, window, cx| {
+        ws.open_path(&a.path("new.txt"), window, cx)
+    });
+    let replaced = ["a.txt", "b.txt", "c.txt", "[No Name]", "new.txt"];
+    assert_eq!(tab_titles(&ws, vcx), replaced);
+
+    // A new window: with what was read, and none of the session.
+    theirs.update_in(&mut theirs_cx, |ws, window, cx| {
+        ws.open_path(&other.path("d.txt"), window, cx)
+    });
+    cx.update(|cx| {
+        cx.global_mut::<crate::Settings>().session_dir = Some(other.path(".state/sessions"));
+    });
+    run_line(&theirs, "workspace.save_session", &mut theirs_cx);
+    run_line(&theirs, "workspace.quit_window!", &mut theirs_cx);
+    assert_eq!(count(vcx), 1);
+    send(start(&other, &[], &[], "read\n"), false, cx, vcx);
+    assert_eq!(count(vcx), 2);
+    let theirs = vcx.update(|_, cx| {
+        crate::workspace::all(cx)
+            .into_iter()
+            .filter_map(|(_, workspace)| workspace.upgrade())
+            .find(|workspace| workspace.read(cx).root() == other.0)
+            .unwrap()
+    });
+    assert_eq!(tab_titles(&theirs, vcx), ["[No Name]"]);
+    assert_eq!(text(&theirs, vcx), "read\n");
 }
