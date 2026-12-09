@@ -146,7 +146,7 @@ CI 沒辦法用單元測試來測，要在一個分支上實際試：
 
 ## 6. Milestones
 
-- [ ] **M1 `ci.yml`**：`fmt`、`clippy`、`test`（Linux 和 macOS），快取、timeout、concurrency（D1、D2、D3）。這一步 apt 清單先直接寫在 `ci.yml` 裡。驗收 1–4。
+- [x] **M1 `ci.yml`**：`fmt`、`clippy`、`test`（Linux 和 macOS），快取、timeout、concurrency（D1、D2、D3）。這一步 apt 清單先直接寫在 `ci.yml` 裡。驗收 1–4。
 - [ ] **M2 共用 script 與 release 把關**：`scripts/linux-build-deps.sh`（D4）；`release.yml` 的 `ci` job 和 `needs`（D5）。驗收 6、7。
 - [ ] **M3 不悄悄跳過**：`MED_TEST_REQUIRE_TOOLS`（D6）；Linux 裝 `clangd`；確認 macOS runner 上找得到 `clangd`。驗收 5。
 - [ ] **M4 文件**：README 兩個語言的版本、badge（D7）。如果 Q2 決定要，在 GitHub 的設定裡把三個 job 設成 `main` 的必要檢查（這一步要由 repo 擁有者在網頁上做）。
