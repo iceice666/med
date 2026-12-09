@@ -176,6 +176,14 @@ pub struct Invocation {
 - Homebrew cask 用 `binary "#{appdir}/med.app/Contents/MacOS/med"`，安裝時就放到 `PATH` 上，不必跑 `:install_cli`。
 - exit code：0 成功，1 執行失敗，2 用法錯誤。
 
+實作（M7）：
+- `med completions SHELL`：bash、zsh、fish、elvish、powershell（clap_complete 的 `Shell`）。路徑參數用 `ValueHint` 標成檔案或目錄。clap_complete 也會列出隱藏的 `--serve`（沒辦法拿掉），所以它的說明改成寫明是給 med 自己用的。fish 的輸出不會補 `completions` 後面的 shell 名稱，med 在後面自己補一行。實測：bash 和 fish 實際補出選項、命令和 shell 名稱；zsh 只確認語法正確、compinit 會把 `_med` 註冊給 `med`。
+- 打包：`scripts/completions.sh` 用剛建好的 `target/release/med` 寫出三個補完檔到 `target/completions`，由 `before-packaging-command` 跟授權檔一起執行。它們放進 med.app 的 `Contents/Resources/completions`（本機打包確認過，簽章仍然有效）；`.deb` 用 `files` 放到 bash、zsh（`vendor-completions`）、fish 找補完的地方。`.deb` 在 macOS 上打不出來，所以 `.deb` 的路徑沒驗證，要等 Linux 的 CI。
+- Homebrew cask：`scripts/homebrew-cask.sh <tag>` 印出某個 release 的 cask。sha256 用 GitHub 記錄的 asset digest，不必下載。內容：`app`、`binary "#{appdir}/med.app/Contents/MacOS/med"`、三個補完、`depends_on arch: :arm64` 和 `macos: :ventura`、清掉 quarantine。Homebrew 7 不再接受 `postflight` 區塊，改用 `postflight_steps`（在 sandbox 裡執行）的 `run "/usr/bin/xattr"`。`brew style` 沒有問題，Homebrew 的 loader 讀得到每個 artifact；沒有實際安裝過（/Applications 已經有使用者自己的 med.app）。v0.2.8、v0.2.9 的 app 裡沒有補完檔，所以 cask 要從 v0.2.9 的下一個 release 開始用。GitHub 沒有記錄 digest 時，script 改成下載 zip 自己算（這條路沒實測）。
+- tap：`iceice666/homebrew-tap`（public，2026-12-09 建立，只有 README）。release workflow 的 `homebrew` job 在 `package` 之後（Linux 失敗也照跑），只在那個 tag 是最新 release 時，用 main 上的 script 寫出 `Casks/med.rb` 並 push 到 tap。需要 med repo 的 secret `HOMEBREW_TAP_TOKEN`（能寫 tap 內容的 fine-grained token），沒有時只發警告、不做事。安裝指令：`brew install --cask iceice666/tap/med`。
+- 未驗證：這個 job 還沒跑過（要等下一個 release）；actionlint 沒有裝，workflow 只確認 YAML 讀得進來。
+- 文件：新增 `docs/cli.md`、`docs/cli.zh-TW.md`，README 的命令列段落縮成摘要並連過去。
+
 ### D11. `:install_cli` 的位置
 
 已決定（Q5）：預設 `~/.local/bin`，不需要管理員權限；不在 `PATH` 上時 med 會提示。要放到別的地方就給目錄：`:install_cli /usr/local/bin`、`:install_cli ~/bin`（`~` 會展開）。沒有寫入權限時只顯示 `sudo ln -sf …`，不用 `osascript` 問密碼。M3 的 `med install-cli [dir]` 用同樣的規則。
@@ -209,7 +217,7 @@ pub struct Invocation {
 - [x] **M4 單一實例**：socket、請求、開在既有視窗、`-n`（D3）。測試 4。
 - [x] **M5 離開終端機與 `--wait`**：（D4、D5）。測試 5、7。
 - [x] **M6 stdin**：`med -`（D6）。
-- [ ] **M7 文件與打包**：補完、Homebrew cask、`docs/` 和 README 的兩個語言版本（D10）。
+- [x] **M7 文件與打包**：補完、Homebrew cask、`docs/` 和 README 的兩個語言版本（D10）。tap 的 job 要等下一個 release 才會第一次跑，見 D10。
 
 M1–M3 不需要 socket，可以先做；M5 要等 M4。
 

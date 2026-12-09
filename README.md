@@ -26,9 +26,16 @@ Each [release](https://github.com/iceice666/med/releases) has a `.dmg` and a
 zipped `med.app` for macOS on Apple silicon, and a `.deb` and an `.AppImage`
 for Linux on x86_64 and arm64.
 
+On macOS, Homebrew installs it, puts `med` on the PATH and adds its shell
+completions (from the release after v0.2.9 on):
+
+```sh
+brew install --cask iceice666/tap/med
+```
+
 The macOS app is not signed by an Apple developer, so macOS reports a
 downloaded copy as "damaged". After moving it to Applications, clear the
-quarantine flag once:
+quarantine flag once (the cask does this itself):
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/med.app
@@ -45,53 +52,30 @@ cargo run -p med -- path/to/project
 cargo test --workspace
 ```
 
-`med` takes a project directory, files to open, or nothing (the current
-directory). `med --help` lists the options: `--no-lsp`, `--no-session`,
-`--no-project-env`, `--config-dir DIR` and `--state-dir DIR` do what the
-variables below do. An option med does not know is an error; to open a
-file whose name starts with `-`, put it after `--` (`med -- -n`).
-`med src/main.rs:12`, `med src/main.rs:12:5` (as compilers and grep print
-them) and `med +12 src/main.rs` open the file at that line and column; a
-file really named `main.rs:12` is still opened as it is. `-c CMD` runs an
-ex command once the files are open, as if typed after `:`; give it more
-than once to run several in order (`med -c vs -c 'eval (…)' a.rs`).
-`med --version` prints the version and exits.
-With a med running, `med` sends it the files and exits: they open in the
-window of their project, or in a new window. With none, `med` starts one
-that leaves the terminal, and exits; `--foreground` (or `MED_FOREGROUND`)
-keeps it there, printing what goes wrong, which otherwise goes to
-`med.log` in the state directory. `-n` starts a med of its own, as
-`--no-lsp`, `--no-session`, `--no-project-env` and `--config-dir` do.
-`-w` waits until the files' tabs are closed (or, with no file named, the
-window), so use `EDITOR="med -w"` for `git commit` and the like.
-`med -` reads stdin to its end and opens it in a tab of no file
-(`git diff | med -`), as `[No Name]`: `:w NAME` writes it to a file, and
-it is unsaved once edited. With `-w`, med waits until that tab is closed.
-After `--`, `-` is a file of that name (`med -- -`).
-`:install_cli` (in med) links the running med into `~/.local/bin`, so `med`
-works from a shell: med.app, an AppImage or a build of your own alike. Give
-it another directory (`:install_cli /usr/local/bin`) to link there instead;
-`!` replaces a `med` that is there already. Where med is not allowed to
-write, it shows the `sudo ln -sf …` to run.
-A few commands work in a terminal with no window, when given as the first
-argument (to open a file of that name, write `med ./doctor`):
-`med doctor` says where med looks for things and what it finds: the init
-file, the plugins, git, curl and the language servers of this directory.
-`med plugin install [NAME]` and `med plugin update [NAME]` list the commits
-the plugins would be at and ask before installing those; `--yes` installs
-without listing or asking. `med plugin list` and `med plugin check` list
-the plugins and what is wrong with them. `med config install [REF]
-[--force]` writes the example configuration, as `:install_default_config`
-does, and `med install-cli [DIR] [--force]` does what `:install_cli` does.
-They exit with 0 when it went well, 1 when not, and 2 for a mistake in
-the command line.
 `scripts/bundle.sh [debug|release]` wraps the binary in a `med.app`.
 
-Environment variables: `MED_FONT`, `MED_FONT_SIZE` (default 14),
-`MED_NO_LSP`, `MED_NO_PROJECT_ENV`, `MED_NO_SESSION`, `MED_CONFIG_DIR`
-(default `$XDG_CONFIG_HOME/med`, else `~/.config/med`), `MED_STATE_DIR`
-(default `$XDG_STATE_HOME/med`, else `~/.local/state/med`),
-`MED_FOREGROUND`.
+### The command line
+
+`:install_cli` (in med) puts `med` on the shell's PATH: med.app, an
+AppImage or a build of your own alike. Then:
+
+```sh
+med                       # the current directory, or a project: med dir
+med src/main.rs:12        # a file, at a line (or +12, or :12:5)
+med -c vs a.rs b.rs       # and an ex command once they are open
+git diff | med -          # what stdin gives, in a tab of no file
+export EDITOR="med -w"    # exits once the files are closed, for git
+med doctor                # what med finds: config, plugins, servers
+med completions zsh       # the shell completions (or bash, fish)
+```
+
+With a med running, `med` sends it the files and exits: one med has a
+window for each project. With none, it starts one that leaves the
+terminal (`--foreground` keeps it there), and `-n` starts a med of its
+own. [The command line](docs/cli.md) has all of it: positions, waiting,
+stdin, the commands with no window (`doctor`, `plugin`, `config`,
+`install-cli`, `completions`), the options and the environment
+variables (`MED_CONFIG_DIR`, `MED_STATE_DIR`, `MED_FONT`, …).
 
 ### Sessions
 
@@ -188,6 +172,9 @@ react to hooks. The reference is in `docs/`:
   hooks, the buffer API and the Lisp itself
 - [Plugins](docs/plugins.md): `use`, installing and updating plugins,
   the plugins screen, and finding plugins on GitHub
+- [The command line](docs/cli.md): opening files from a shell, `-w` for
+  `EDITOR`, stdin, the commands with no window, completions and the
+  environment variables
 
 Try the Lisp without the editor: `cargo run -p med-lisp --example repl`.
 

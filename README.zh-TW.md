@@ -13,7 +13,13 @@
 
 每個 [release](https://github.com/iceice666/med/releases) 都提供 Apple silicon macOS 用的 `.dmg` 與壓縮的 `med.app`，以及 x86_64 和 arm64 Linux 用的 `.deb` 與 `.AppImage`。
 
-macOS 版沒有經過 Apple 開發者簽署，因此 macOS 會說下載來的副本「已損毀」。移到「應用程式」後，清除一次隔離標記即可：
+在 macOS 上可以用 Homebrew 安裝，它會把 `med` 放到 PATH 上並裝好 shell 補完（從 v0.2.9 的下一個 release 開始）：
+
+```sh
+brew install --cask iceice666/tap/med
+```
+
+macOS 版沒有經過 Apple 開發者簽署，因此 macOS 會說下載來的副本「已損毀」。移到「應用程式」後，清除一次隔離標記即可（cask 會自己做）：
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/med.app
@@ -29,9 +35,23 @@ cargo run -p med -- path/to/project
 cargo test --workspace
 ```
 
-`med` 接受一個專案目錄、要開啟的檔案，或什麼都不給（即目前目錄）。`med --help` 會列出選項：`--no-lsp`、`--no-session`、`--no-project-env`、`--config-dir DIR`、`--state-dir DIR` 的作用跟下面對應的環境變數一樣。不認得的選項會報錯；要開名字以 `-` 開頭的檔案，就放在 `--` 後面（`med -- -n`）。`med src/main.rs:12`、`med src/main.rs:12:5`（編譯器和 grep 印出的格式）與 `med +12 src/main.rs` 會在那一行、那一欄開檔；真的叫 `main.rs:12` 的檔案仍照原名開啟。`-c CMD` 會在檔案開好後執行一個 ex 命令，就像在 `:` 後面輸入；給多次就依序執行（`med -c vs -c 'eval (…)' a.rs`）。`med --version` 會印出版本後結束。已經有 med 在跑時，`med` 會把檔案交給它然後結束：檔案開在所屬專案的視窗，沒有的話開新視窗。沒有 med 在跑時，`med` 會啟動一個離開終端機的 med，然後結束；`--foreground`（或 `MED_FOREGROUND`）讓它留在終端機，錯誤訊息印在那裡，否則寫到狀態目錄的 `med.log`。`-n` 會另外啟動一個 med，`--no-lsp`、`--no-session`、`--no-project-env`、`--config-dir` 也一樣。`-w` 會等到這些檔案的 tab 都關掉（沒給檔案時等視窗關掉）才結束，所以 `git commit` 這類用途請設 `EDITOR="med -w"`。`med -` 會把 stdin 讀到結束，開在一個不對應任何檔案的 tab（`git diff | med -`），名稱是 `[No Name]`：`:w 檔名` 把它寫成檔案，改過之後就算未存檔。加上 `-w` 時，med 會等到這個 tab 關掉。放在 `--` 後面的 `-` 則是名叫 `-` 的檔案（`med -- -`）。在 med 裡執行 `:install_cli` 會把正在執行的 med 連結到 `~/.local/bin`，之後在 shell 裡就能用 `med`，不論是 med.app、AppImage 還是自己建置的都一樣。給它其他目錄（`:install_cli /usr/local/bin`）就連結到那裡；`!` 會取代那裡已經有的 `med`。沒有權限寫入時，它會顯示要執行的 `sudo ln -sf …`。有幾個指令不開視窗、在終端機裡就能用，只有放在第一個參數時才算（要開同名的檔案，寫 `med ./doctor`）：`med doctor` 會列出 med 在哪裡找東西、找到了什麼：init 檔、插件、git、curl 和目前目錄能用的語言伺服器。`med plugin install [名稱]` 與 `med plugin update [名稱]` 先列出插件會裝到的 commit，問過才裝那些 commit；`--yes` 不列也不問。`med plugin list` 與 `med plugin check` 列出插件和它們的問題。`med config install [REF] [--force]` 跟 `:install_default_config` 一樣寫入範例設定，`med install-cli [DIR] [--force]` 跟 `:install_cli` 一樣。成功時 exit code 是 0，失敗是 1，參數寫錯是 2。`scripts/bundle.sh [debug|release]` 會把執行檔包成 `med.app`。
+`scripts/bundle.sh [debug|release]` 會把執行檔包成 `med.app`。
 
-環境變數：`MED_FONT`、`MED_FONT_SIZE`（預設 14）、`MED_NO_LSP`、`MED_NO_PROJECT_ENV`、`MED_NO_SESSION`、`MED_CONFIG_DIR`（預設為 `$XDG_CONFIG_HOME/med`，否則為 `~/.config/med`）、`MED_STATE_DIR`（預設為 `$XDG_STATE_HOME/med`，否則為 `~/.local/state/med`）、`MED_FOREGROUND`。
+### 命令列
+
+在 med 裡執行 `:install_cli` 會把 `med` 放到 shell 的 PATH 上，不論是 med.app、AppImage 還是自己建置的都一樣。之後：
+
+```sh
+med                       # 目前目錄，或一個專案：med dir
+med src/main.rs:12        # 開檔，在某一行（或 +12、:12:5）
+med -c vs a.rs b.rs       # 開好之後再執行一個 ex 命令
+git diff | med -          # stdin 的內容，開在不對應檔案的 tab
+export EDITOR="med -w"    # 等檔案關掉才結束，給 git 用
+med doctor                # med 找到了什麼：設定、插件、語言伺服器
+med completions zsh       # shell 補完（或 bash、fish）
+```
+
+已經有 med 在跑時，`med` 會把檔案交給它然後結束：一個 med，每個專案一個視窗。沒有 med 在跑時，它會啟動一個離開終端機的 med（`--foreground` 讓它留下），`-n` 則另外啟動一個 med。完整說明見[命令列](docs/cli.zh-TW.md)：開檔的位置、等待、stdin、不開視窗的命令（`doctor`、`plugin`、`config`、`install-cli`、`completions`）、選項和環境變數（`MED_CONFIG_DIR`、`MED_STATE_DIR`、`MED_FONT` 等）。
 
 ### Session
 
@@ -97,6 +117,7 @@ cargo test --workspace
 - [範例程式](docs/examples.zh-TW.md)：oil、檔案樹、搜尋器、git 畫面、which-key 與 dired 的詳細說明
 - [腳本](docs/lisp.zh-TW.md)：面板、版面、狀態列與標題列、宿主函式、hook、緩衝區 API 以及 Lisp 本身
 - [插件](docs/plugins.zh-TW.md)：`use`、安裝與更新插件、插件畫面，以及在 GitHub 上找插件
+- [命令列](docs/cli.zh-TW.md)：從 shell 開檔、給 `EDITOR` 用的 `-w`、stdin、不開視窗的命令、補完和環境變數
 
 不開編輯器也能試用這個 Lisp：`cargo run -p med-lisp --example repl`。
 
