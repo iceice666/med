@@ -19,6 +19,20 @@ fn has_program(name: &str) -> bool {
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }
 
+/// Whether the test can run: `name` is on PATH. Without it the test is
+/// skipped, unless MED_TEST_REQUIRE_TOOLS is set (as on CI), where a
+/// missing program is a failure rather than a test that ran nothing.
+fn require_program(name: &str) -> bool {
+    if has_program(name) {
+        return true;
+    }
+    if std::env::var_os("MED_TEST_REQUIRE_TOOLS").is_some_and(|v| !v.is_empty()) {
+        panic!("{name} not found in PATH, and MED_TEST_REQUIRE_TOOLS is set");
+    }
+    println!("skipped: {name} not found in PATH");
+    false
+}
+
 /// What each server says it was told, by its name.
 fn told(editor: &Editor) -> Vec<Value> {
     let mut all: Vec<Value> = editor
@@ -115,8 +129,7 @@ async fn scenario(editor: Entity<Editor>, cx: &mut AsyncApp) -> Result<(), Strin
 }
 
 fn main() {
-    if !has_program("python3") {
-        println!("skipped: python3 not found in PATH");
+    if !require_program("python3") {
         return;
     }
     let server = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_lsp.py");

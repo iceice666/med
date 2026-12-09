@@ -119,6 +119,8 @@ CI 另外多裝 `clangd`，讓 LSP 的測試真的有跑（D6）。這個不放�
 
 macOS runner 上 `clangd` 來自 Xcode（`xcrun --find clangd`），不一定在 `PATH` 裡。M3 要確認；不在的話，`test` job 在 macOS 上把它的資料夾加進 `PATH`。
 
+M3 的結果：macOS 有 `/usr/bin/clangd`，它會去執行 Xcode 裡的 clangd，而 `/usr/bin` 本來就在 `PATH` 上，所以不用改 `PATH`（本機確認過，runner 上還沒）。`test` job 多一步印出 `clangd --version` 和 `python3 --version`：runner 上少了任何一個，這一步就會失敗，在跑測試之前就看得出來。
+
 ### D7. 文件
 
 - `README.md` 和 `README.zh-TW.md` 的「建置與執行」加一句：送 PR 前跑哪三個命令。
@@ -150,7 +152,7 @@ CI 沒辦法用單元測試來測，要在一個分支上實際試：
 
 - [x] **M1 `ci.yml`**：`fmt`、`clippy`、`test`（Linux 和 macOS），快取、timeout、concurrency（D1、D2、D3）。這一步 apt 清單先直接寫在 `ci.yml` 裡。驗收 1–4。
 - [x] **M2 共用 script 與 release 把關**：`scripts/linux-build-deps.sh`（D4）；`release.yml` 的 `ci` job 和 `needs`（D5）。驗收 6、7。
-- [ ] **M3 不悄悄跳過**：`MED_TEST_REQUIRE_TOOLS`（D6）；Linux 裝 `clangd`；確認 macOS runner 上找得到 `clangd`。驗收 5。
+- [x] **M3 不悄悄跳過**：`MED_TEST_REQUIRE_TOOLS`（D6）；Linux 裝 `clangd`；確認 macOS runner 上找得到 `clangd`。驗收 5。
 - [ ] **M4 文件**：README 兩個語言的版本、badge（D7）。如果 Q2 決定要，在 GitHub 的設定裡把三個 job 設成 `main` 的必要檢查（這一步要由 repo 擁有者在網頁上做）。
 
 ## 7. 待確認

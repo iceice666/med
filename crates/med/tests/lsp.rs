@@ -30,6 +30,20 @@ fn has_program(name: &str) -> bool {
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }
 
+/// Whether the test can run: `name` is on PATH. Without it the test is
+/// skipped, unless MED_TEST_REQUIRE_TOOLS is set (as on CI), where a
+/// missing program is a failure rather than a test that ran nothing.
+fn require_program(name: &str) -> bool {
+    if has_program(name) {
+        return true;
+    }
+    if std::env::var_os("MED_TEST_REQUIRE_TOOLS").is_some_and(|v| !v.is_empty()) {
+        panic!("{name} not found in PATH, and MED_TEST_REQUIRE_TOOLS is set");
+    }
+    println!("skipped: {name} not found in PATH");
+    false
+}
+
 fn keys(text: &str) -> Vec<Key> {
     text.chars().map(Key::Char).collect()
 }
@@ -543,8 +557,7 @@ async fn listed(
 }
 
 fn main() {
-    if !has_program("clangd") {
-        println!("skipped: clangd not found in PATH");
+    if !require_program("clangd") {
         return;
     }
     let dir = std::env::temp_dir().join(format!("med-lsp-test-{}", std::process::id()));

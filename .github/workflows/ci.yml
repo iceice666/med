@@ -66,13 +66,23 @@ jobs:
             os: macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # The language-server tests fail, instead of skipping, without
+      # clangd or python3.
+      MED_TEST_REQUIRE_TOOLS: 1
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # clangd is only for the tests, so it is not in the shared list.
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: scripts/linux-build-deps.sh
+        run: scripts/linux-build-deps.sh clangd
+      # On macOS, /usr/bin/clangd runs the one in Xcode.
+      - name: Show the programs the tests use
+        run: |
+          clangd --version
+          python3 --version
       - run: cargo test --workspace --locked
