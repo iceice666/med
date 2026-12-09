@@ -2,6 +2,9 @@
 # CHANGELOG.md). Merging it tags `v{version}` and creates the GitHub release;
 # the `package` jobs then build med and attach the macOS and Linux packages.
 #
+# The release job waits for the checks in ci.yml, so a main that fails
+# them is not released.
+#
 # Tags made with GITHUB_TOKEN start no other workflow, so packaging runs here,
 # as jobs that need the release job, rather than on `push: tags`.
 #
@@ -44,8 +47,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # The checks of ci.yml, on what was pushed. `release` waits for them, so
+  # a main that fails them is not tagged or packaged. `release-pr` does not
+  # wait: the release PR still gets its version and changelog. On a manual
+  # run this is skipped, and `package` goes ahead as before.
+  ci:
+    name: CI
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   release:
     name: Release
+    needs: ci
     if: github.event_name == 'push' && github.repository_owner == 'iceice666'
     runs-on: ubuntu-latest
     permissions:
@@ -105,14 +120,19 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Tags made before scripts/linux-build-deps.sh have no such file, so
+      # take it from the commit this workflow runs from.
+      - name: Fetch the workflow's scripts
+        if: runner.os == 'Linux'
+        uses: actions/checkout@v6
+        with:
+          path: .workflow
+          sparse-checkout: scripts/linux-build-deps.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libfontconfig-dev libfreetype-dev libwayland-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev \
-            libxcb1-dev libvulkan1
+        run: .workflow/scripts/linux-build-deps.sh
       # cargo-about writes the third-party licence file the packages carry.
       # Its binary needs the `cli` feature; without it cargo installs
       # nothing and still succeeds.
