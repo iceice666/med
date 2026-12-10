@@ -44,6 +44,18 @@ fn require_program(name: &str) -> bool {
     false
 }
 
+/// The major version of the clangd on PATH, as `clangd --version` says it
+/// ("Ubuntu clangd version 18.1.3", "Apple clangd version 21.0.0").
+fn clangd_major() -> Option<u32> {
+    let output = std::process::Command::new("clangd")
+        .arg("--version")
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = text.split("clangd version ").nth(1)?;
+    version.split('.').next()?.trim().parse().ok()
+}
+
 fn keys(text: &str) -> Vec<Key> {
     text.chars().map(Key::Char).collect()
 }
@@ -425,15 +437,23 @@ async fn scenario(
         return Err(format!("callers of sum: {callers:?}"));
     }
     println!("ok  incoming calls: {callers:?}");
-    editor.update(cx, |editor, cx| {
-        editor.feed_keys(keys(&format!("{}G0w", main + 1)), cx)
-    });
-    run(&editor, cx, "editor.outgoing_calls", "");
-    let calls = listed("calls", &lists, cx).await?;
-    if calls != [("function sum".to_string(), sum)] {
-        return Err(format!("calls of main: {calls:?}"));
+    // clangd answers what a function calls from version 20 on.
+    match clangd_major() {
+        Some(major) if major < 20 => {
+            println!("skip outgoing calls: clangd {major} has none before 20");
+        }
+        _ => {
+            editor.update(cx, |editor, cx| {
+                editor.feed_keys(keys(&format!("{}G0w", main + 1)), cx)
+            });
+            run(&editor, cx, "editor.outgoing_calls", "");
+            let calls = listed("calls", &lists, cx).await?;
+            if calls != [("function sum".to_string(), sum)] {
+                return Err(format!("calls of main: {calls:?}"));
+            }
+            println!("ok  outgoing calls: {calls:?}");
+        }
     }
-    println!("ok  outgoing calls: {calls:?}");
 
     // 13. Workspace symbols: `sum`, found by its name.
     let mut found = Vec::new();
