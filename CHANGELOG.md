@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.11](https://github.com/iceice666/med/compare/v0.2.10...v0.2.11) - 2026-12-10
+
+### Added
+
+- *(med/panes)* move tabs between panes and resize panes
+- *(med/terminal)* open terminals as tabs with terminal-split
+- *(med/cmdline)* run a shell command into a tab with :!
+
+### Fixed
+
+- *(med/instance)* keep another med's socket on quit on Linux
+
+### Other
+
+- *(med/lsp)* skip outgoing calls before clangd 20
+- *(repo/ci)* run the language-server tests on CI instead of skipping them
+
 ## [0.2.10](https://github.com/iceice666/med/compare/v0.2.9...v0.2.10) - 2026-12-09
 
 ### Added
