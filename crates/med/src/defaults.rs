@@ -42,6 +42,7 @@ pub const EX: &[(&[&str], &str)] = &[
     (&["format", "fmt"], "editor.format"),
     (&["preview"], "workspace.markdown_preview"),
     (&["term", "terminal"], "workspace.terminal"),
+    (&["!"], "workspace.shell"),
     (&["vs", "vsplit"], "workspace.split_right"),
     (&["sp", "split"], "workspace.split_down"),
     (&["clo", "close"], "workspace.close_pane"),

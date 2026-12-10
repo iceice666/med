@@ -9387,6 +9387,58 @@ fn a_terminal_has_a_normal_mode_as_in_vim(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn bang_runs_a_command_into_a_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n"), ("sub/b.txt", "two\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let output = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let tabs = ws.scratch_tabs(cx);
+            let found = tabs
+                .into_iter()
+                .find(|(name, _, _)| name == crate::workspace::SHELL_OUTPUT);
+            found.map(|(_, _, text)| text)
+        })
+    };
+
+    // Typed after `:`, with no space after the `!`; the tab is in the
+    // pane being edited, which is not split.
+    cx.simulate_keystrokes(": ! e c h o space h i enter");
+    let done = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        output(ws, cx).is_some_and(|text| text.contains("[exit"))
+    };
+    assert!(wait_for(cx, |cx| done(&ws, cx)), "{:?}", output(&ws, cx));
+    assert_eq!(output(&ws, cx).unwrap(), "$ echo hi\n\nhi\n[exit 0]\n");
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "shell output"]);
+    assert_eq!(ws.read_with(cx, |ws, cx| ws.pane_infos(cx).len()), 1);
+    assert_eq!(message(&ws, cx), ":!echo hi: exit 0");
+
+    // In the project's root, stdout and stderr as they came, and how it
+    // ended; the same tab again.
+    let command = "ls sub; echo wrong >&2; echo after; exit 3";
+    ws.update_in(cx, |ws, window, cx| {
+        let args = crate::commands::Args {
+            arg: command.into(),
+            ..Default::default()
+        };
+        ws.run_command("workspace.shell", &args, window, cx);
+    });
+    assert!(wait_for(cx, |cx| done(&ws, cx)), "{:?}", output(&ws, cx));
+    assert_eq!(
+        output(&ws, cx).unwrap(),
+        format!("$ {command}\n\nb.txt\nwrong\nafter\n[exit 3]\n")
+    );
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "shell output"]);
+
+    // With nothing to run, a word on how to use it.
+    cx.simulate_keystrokes(": ! enter");
+    assert!(
+        message(&ws, cx).starts_with("Give :! a command"),
+        "{}",
+        message(&ws, cx)
+    );
+}
+
+#[gpui::test]
 fn programs_drive_terminals(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "one\n"), ("sub/b.txt", "two\n")]);
     let (ws, cx) = open(&project, &["a.txt"], cx);

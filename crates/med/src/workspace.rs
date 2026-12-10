@@ -48,6 +48,8 @@ pub struct Workspace {
     _branch_task: Option<Task<()>>,
     /// The example configuration being downloaded.
     _install_task: Option<Task<()>>,
+    /// The command `:!` is running, to put what it printed in its tab.
+    _shell_task: Option<Task<()>>,
     /// One-line feedback shown in the status bar until the next key.
     pub(crate) message: Option<SharedString>,
     /// The popup that says how to get keys, put away by escape or a click.
@@ -461,6 +463,7 @@ impl Workspace {
             status_bar_left: Default::default(),
             _branch_task: None,
             _install_task: None,
+            _shell_task: None,
             message: None,
             welcome_closed: false,
             jumps: Vec::new(),
@@ -1425,6 +1428,77 @@ impl Workspace {
         }
         let cwd = self.root.clone();
         self.open_terminal(command, cwd, new, window, cx);
+    }
+
+    /// `:!command`: `command` run by the project's `$SHELL`, in the
+    /// project's root and environment, and what it prints, stdout and
+    /// stderr in the order they came, in the tab [`SHELL_OUTPUT`] of the
+    /// pane being edited, once it is done. The tab says it is running
+    /// until then; a `:!` run meanwhile takes the tab over.
+    fn shell(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
+        if command.is_empty() {
+            self.set_message("Give :! a command to run, as in :!cargo test", cx);
+            return;
+        }
+        let header = format!("$ {command}\n\n");
+        let running = format!("{header}Running…\n");
+        self.open_scratch(SHELL_OUTPUT, Some(&running), None, window, cx);
+        let env = self.env.clone();
+        let root = self.root.clone();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        // Not the executor's: the command, and the environment it waits
+        // for, can take minutes.
+        let spawned = std::thread::Builder::new().name("med-shell".into()).spawn({
+            let command = command.clone();
+            move || {
+                let _ = tx.send(run_shell(&env.wait(), &command, &root));
+            }
+        });
+        if let Err(error) = spawned {
+            self.set_message(format!("Could not run {command}: {error}"), cx);
+            return;
+        }
+        self._shell_task = Some(cx.spawn(async move |this, cx| {
+            let ran = rx
+                .await
+                .unwrap_or_else(|_| Err("it stopped before it was done".into()));
+            let _ = this.update(cx, |this, cx| this.shell_done(&command, &header, ran, cx));
+        }));
+    }
+
+    /// What `:!command` printed, in its tab if it is still open, and how
+    /// it ended, in the status bar.
+    fn shell_done(
+        &mut self,
+        command: &str,
+        header: &str,
+        ran: Result<(String, Option<i32>), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (body, said) = match ran {
+            Ok((mut out, code)) => {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                let end = match code {
+                    Some(code) => format!("exit {code}"),
+                    None => "stopped by a signal".to_string(),
+                };
+                (format!("{out}[{end}]\n"), format!(":!{command}: {end}"))
+            }
+            Err(problem) => (format!("{problem}\n"), format!(":!{command}: {problem}")),
+        };
+        let found = self.find_tab(cx, |editor| {
+            let scratch = editor.scratch.as_ref();
+            scratch.is_some_and(|scratch| scratch.name == SHELL_OUTPUT)
+        });
+        if let Some((pane, tab)) = found
+            && let Some(editor) = self.panes[pane].tabs[tab].editor().cloned()
+        {
+            let text = format!("{header}{body}");
+            editor.update(cx, |editor, cx| editor.replace_text(&text, cx));
+        }
+        self.set_message(said, cx);
     }
 
     /// Without `command`, and unless `new`, to the terminal still running,
@@ -2792,15 +2866,21 @@ impl Workspace {
         });
     }
 
-    /// An ex command line the vim engine left to us: `name[!] [argument]`.
+    /// An ex command line the vim engine left to us: `name[!] [argument]`,
+    /// or `!command`, which has no space after its name.
     fn run_ex(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (name, arg) = match command.split_once(char::is_whitespace) {
-            Some((name, arg)) => (name, arg.trim()),
-            None => (command, ""),
-        };
-        let (name, bang) = match name.strip_suffix('!') {
-            Some(name) => (name, true),
-            None => (name, false),
+        let ((name, arg), bang) = match command.strip_prefix('!') {
+            Some(rest) => (("!", rest.trim()), false),
+            None => {
+                let (name, arg) = match command.split_once(char::is_whitespace) {
+                    Some((name, arg)) => (name, arg.trim()),
+                    None => (command, ""),
+                };
+                match name.strip_suffix('!') {
+                    Some(name) => ((name, arg), true),
+                    None => ((name, arg), false),
+                }
+            }
         };
         match cx.global::<Commands>().resolve_ex(name) {
             Some(name) => {
@@ -3928,6 +4008,11 @@ pub(crate) fn register(commands: &mut Commands) {
         }),
     );
     commands.register(
+        "workspace.shell",
+        "Run a command with the project's $SHELL in the project's root, as :!cargo test, and show what it prints in a tab once it is done",
+        W(|ws, args, window, cx| ws.shell(args.arg.trim().to_string(), window, cx)),
+    );
+    commands.register(
         "workspace.install_default_config",
         "Write an init file that uses med's examples, at this version's tag or the ref given, where the init file is looked for, run it, and list the plugins for :plugin.install! to install (! to overwrite)",
         W(|ws, args, window, cx| match crate::config_dir() {
@@ -3982,6 +4067,43 @@ fn close_window(window: &mut Window, cx: &mut App) {
     } else {
         cx.quit();
     }
+}
+
+/// The tab `:!` puts what its command printed in.
+pub(crate) const SHELL_OUTPUT: &str = "shell output";
+
+/// `command` run by `$SHELL -c` (`/bin/sh` without one) in `dir` and
+/// `env`, with nothing to read: what it printed, stdout and stderr through
+/// one pipe so that they stay in order, and its exit code, none if a
+/// signal stopped it.
+fn run_shell(env: &ProjectEnv, command: &str, dir: &Path) -> Result<(String, Option<i32>), String> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    let shell = env
+        .get("SHELL")
+        .and_then(|shell| shell.to_str())
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or("/bin/sh")
+        .to_string();
+    let (mut reader, writer) = std::io::pipe().map_err(|error| error.to_string())?;
+    let out = writer.try_clone().map_err(|error| error.to_string())?;
+    let mut run = env.command(&shell);
+    run.arg("-c")
+        .arg(command)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(writer);
+    let child = run.spawn();
+    // The command keeps the pipe's ends to write to: until they are gone,
+    // the read below would never end.
+    drop(run);
+    let mut child = child.map_err(|error| format!("{shell}: {error}"))?;
+    let mut bytes = Vec::new();
+    let read = reader.read_to_end(&mut bytes);
+    let status = child.wait().map_err(|error| error.to_string())?;
+    read.map_err(|error| error.to_string())?;
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), status.code()))
 }
 
 /// Quit med, keeping each window's session. Unless `bang`, not while a
