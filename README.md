@@ -54,6 +54,19 @@ cargo test --workspace
 
 `scripts/bundle.sh [debug|release]` wraps the binary in a `med.app`.
 
+`.github/workflows/ci.yml` checks each pull request on Linux and macOS.
+Before you send one, run the same checks:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The language-server tests are skipped when `clangd` or `python3` is not on
+`PATH`. CI sets `MED_TEST_REQUIRE_TOOLS=1`, which makes a missing program a
+failure instead.
+
 ### The command line
 
 `:install_cli` (in med) puts `med` on the shell's PATH: med.app, an
@@ -194,8 +207,10 @@ Try the Lisp without the editor: `cargo run -p med-lisp --example repl`.
 [release-plz](https://release-plz.dev) keeps a release PR open on `main` that
 bumps the version and `CHANGELOG.md` from conventional commits. Merging it
 tags `v{version}`, and `.github/workflows/release.yml` builds the packages
-with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager). To
-package locally:
+with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager).
+Each push to `main` runs the CI checks first, and the release waits for
+them: a `main` that fails them is not tagged or packaged. To package
+locally:
 
 ```sh
 cargo install cargo-packager --locked

@@ -37,6 +37,16 @@ cargo test --workspace
 
 `scripts/bundle.sh [debug|release]` 會把執行檔包成 `med.app`。
 
+`.github/workflows/ci.yml` 會在 Linux 和 macOS 上檢查每個 pull request。送出之前，先在本機跑同樣的檢查：
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+`PATH` 上找不到 `clangd` 或 `python3` 時，語言伺服器的測試會跳過。CI 設定了 `MED_TEST_REQUIRE_TOOLS=1`，所以在 CI 上缺少這些程式會算失敗。
+
 ### 命令列
 
 在 med 裡執行 `:install_cli` 會把 `med` 放到 shell 的 PATH 上，不論是 med.app、AppImage 還是自己建置的都一樣。之後：
@@ -134,7 +144,7 @@ med completions zsh       # shell 補完（或 bash、fish）
 
 ## 發布
 
-[release-plz](https://release-plz.dev) 會在 `main` 上維持一個 release PR，依 conventional commits 更新版本號與 `CHANGELOG.md`。合併它會打上 `v{version}` 標籤，接著 `.github/workflows/release.yml` 用 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) 建置安裝包。在本機打包：
+[release-plz](https://release-plz.dev) 會在 `main` 上維持一個 release PR，依 conventional commits 更新版本號與 `CHANGELOG.md`。合併它會打上 `v{version}` 標籤，接著 `.github/workflows/release.yml` 用 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) 建置安裝包。每次推到 `main` 都會先跑 CI 的檢查，release 會等它：沒有通過的 `main` 不會打標籤，也不會出安裝包。在本機打包：
 
 ```sh
 cargo install cargo-packager --locked

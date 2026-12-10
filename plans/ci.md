@@ -1,7 +1,7 @@
 # 測試 CI 規劃
 
 > 狀態：草案（2026-12-08）。各 milestone 在 §6 的清單中，完成一個勾一個。
-> §7 有幾個還沒確認的問題（Q1–Q4）；其他決定見 §3。
+> §7 的 Q3 已決定（不放 badge）；Q1、Q2、Q4 還沒確認。其他決定見 §3。
 
 ## 1. 目標與不做的事
 
@@ -124,7 +124,8 @@ M3 的結果：macOS 有 `/usr/bin/clangd`，它會去執行 Xcode 裡的 clangd
 ### D7. 文件
 
 - `README.md` 和 `README.zh-TW.md` 的「建置與執行」加一句：送 PR 前跑哪三個命令。
-- README 開頭加 CI 狀態的 badge（見 Q3）。
+- 「發布」加一句：推到 `main` 時先跑 CI，沒過就不 release（D5）。
+- 不放 badge（Q3，2026-12-10 決定）。
 
 ## 4. 影響的檔案
 
@@ -153,11 +154,11 @@ CI 沒辦法用單元測試來測，要在一個分支上實際試：
 - [x] **M1 `ci.yml`**：`fmt`、`clippy`、`test`（Linux 和 macOS），快取、timeout、concurrency（D1、D2、D3）。這一步 apt 清單先直接寫在 `ci.yml` 裡。驗收 1–4。
 - [x] **M2 共用 script 與 release 把關**：`scripts/linux-build-deps.sh`（D4）；`release.yml` 的 `ci` job 和 `needs`（D5）。驗收 6、7。
 - [x] **M3 不悄悄跳過**：`MED_TEST_REQUIRE_TOOLS`（D6）；Linux 裝 `clangd`；確認 macOS runner 上找得到 `clangd`。驗收 5。
-- [ ] **M4 文件**：README 兩個語言的版本、badge（D7）。如果 Q2 決定要，在 GitHub 的設定裡把三個 job 設成 `main` 的必要檢查（這一步要由 repo 擁有者在網頁上做）。
+- [x] **M4 文件**：README 兩個語言的版本、badge（D7）。如果 Q2 決定要，在 GitHub 的設定裡把三個 job 設成 `main` 的必要檢查（這一步要由 repo 擁有者在網頁上做）。
 
 ## 7. 待確認
 
 - **Q1** 要不要用 `rust-toolchain.toml` 釘住 Rust 版本？建議：先不釘（D3）。釘住的話 flake 也要改成讀同一個檔案，不然本機和 CI 還是不同版本。
 - **Q2** 要不要開 branch protection，讓 `main` 只能經由通過 CI 的 PR 合併？現在大多是直接推到 `main`，開了之後這個習慣要改。建議：先不開，靠 D5 擋住 release。
-- **Q3** README 要不要放 CI badge？
+- **Q3** README 要不要放 CI badge？**決定（2026-12-10）：不放。** 推到 `main` 時，CI 是在 Release workflow 裡跑的（D5），GitHub 把那次算在 Release 上，所以 `ci.yml` 的 badge 只會顯示最近一次 PR 或手動執行，不是 `main` 的狀態。Release 的 badge 在安裝包或 Homebrew 那一步失敗時也會變紅，看不出是不是測試的問題。
 - **Q4** 要連網路的那個 ignored 測試（`defaults.rs:476`），要不要另外開一個每週跑一次的 workflow（`cargo test -- --ignored`）？它測的是從 GitHub 下載預設設定，這條路壞了的話使用者第一次安裝就會遇到。
