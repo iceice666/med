@@ -1978,7 +1978,8 @@ impl Workspace {
                     focused: index == self.focused,
                 }))
             }
-            Layout::Split(axis, parts) => {
+            // Sizes are not kept: a session's panes come back even.
+            Layout::Split(axis, parts, _) => {
                 let parts = parts.iter().filter_map(|part| self.saved_layout(part, cx));
                 Some(Saved::Split((*axis).into(), parts.collect()))
             }
@@ -2108,7 +2109,7 @@ impl Workspace {
                 match built.len() {
                     0 => None,
                     1 => built.pop(),
-                    _ => Some(Layout::Split(axis.into(), built)),
+                    _ => Some(Layout::even(axis.into(), built)),
                 }
             }
         }
@@ -2182,6 +2183,84 @@ impl Workspace {
         self.activate(active, window, cx);
     }
 
+    /// The tab shown goes to the pane `direction` of the focused one, and
+    /// the keys with it; with no pane that way, to a new one split off
+    /// there. A pane left with no tab is closed.
+    fn move_tab(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.pane().id;
+        let alone = self.tabs().len() == 1;
+        let to = self.layout.neighbor(from, direction);
+        if to.is_none() && alone {
+            self.set_message("There is no pane that way to move the tab to", cx);
+            return;
+        }
+        let item = if alone {
+            // The pane goes with its tab: the keys follow the tab.
+            self.layout.remove(from);
+            let mut gone = self.panes.remove(self.focused);
+            gone.tabs.remove(0)
+        } else {
+            let active = self.pane().active;
+            self.take_tab(self.focused, active, window, cx)
+        };
+        match to.and_then(|to| self.pane_index(to)) {
+            Some(pane) => {
+                self.focused = pane;
+                let index = self.place_tab(item, cx);
+                self.activate(index, window, cx);
+            }
+            None => {
+                let (axis, after) = match direction {
+                    Direction::Left => (Axis::Row, false),
+                    Direction::Right => (Axis::Row, true),
+                    Direction::Up => (Axis::Column, false),
+                    Direction::Down => (Axis::Column, true),
+                };
+                let id = self.next_pane;
+                self.next_pane += 1;
+                self.layout.insert(from, axis, id, after);
+                self.panes.push(Pane::new(id, vec![item], 0));
+                self.focus_pane(self.panes.len() - 1, window, cx);
+            }
+        }
+    }
+
+    /// The focused pane changes places with the pane or split after it,
+    /// or before it if it is the last; the keys stay with it.
+    fn exchange_pane(&mut self, cx: &mut Context<Self>) {
+        if !self.layout.exchange(self.pane().id) {
+            self.set_message("There is no other pane to exchange with", cx);
+        }
+        cx.notify();
+    }
+
+    /// The panes and splits beside the focused one, and it, each one
+    /// place on, the last coming round to the first; or back. The keys
+    /// stay with the pane.
+    fn rotate_panes(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.layout.rotate(self.pane().id, forward) {
+            self.set_message("There is no other pane to rotate", cx);
+        }
+        cx.notify();
+    }
+
+    /// The focused pane `steps` twentieths of its split taller, or wider,
+    /// from the pane beside it; smaller for fewer than 0.
+    fn resize_pane(&mut self, axis: Axis, steps: isize, cx: &mut Context<Self>) {
+        let share = steps as f32 * RESIZE_STEP;
+        if !self.layout.resize(self.pane().id, axis, share) {
+            let way = match axis {
+                Axis::Row => "beside",
+                Axis::Column => "above or below",
+            };
+            self.set_message(
+                format!("There is no pane {way} this one to take room from"),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
     /// Only the focused pane: the others' tabs come into it.
     fn only_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.pane().id;
@@ -2231,6 +2310,12 @@ impl Workspace {
     }
 
     /// The panes, from the top left, each as what it shows, for `(panes)`.
+    /// How the panes are split, and how big each part is.
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
     pub(crate) fn pane_infos(&self, cx: &App) -> Vec<PaneInfo> {
         let order = self.layout.panes();
         order
@@ -2917,29 +3002,43 @@ impl Workspace {
 
     // ---- rendering -----------------------------------------------------
 
-    /// The panes as the layout places them, split by lines.
-    fn render_layout(&self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
+    /// The panes as the layout places them, split by lines, each part as
+    /// big as its weight says. `path` is the parts down to `layout`, for a
+    /// drag of a line to find its split by.
+    fn render_layout(&self, layout: &Layout, path: &[usize], cx: &mut Context<Self>) -> AnyElement {
         match layout {
             Layout::Pane(id) => self.render_pane(*id, cx),
-            Layout::Split(axis, parts) => {
+            Layout::Split(axis, parts, weights) => {
                 let line = cx.theme().border;
                 let row = *axis == Axis::Row;
                 let parts: Vec<AnyElement> = parts
                     .iter()
+                    .zip(weights)
                     .enumerate()
-                    .map(|(index, part)| {
+                    .map(|(index, (part, weight))| {
+                        let mut inner = path.to_vec();
+                        inner.push(index);
+                        let drag = LineDrag {
+                            path: path.to_vec(),
+                            index,
+                        };
                         div()
+                            .relative()
                             .flex_1()
+                            .flex_grow(*weight)
                             .min_w_0()
                             .min_h_0()
                             .flex()
                             .border_color(line)
                             .when(index > 0 && row, |el| el.border_l_1())
                             .when(index > 0 && !row, |el| el.border_t_1())
-                            .child(self.render_layout(part, cx))
+                            .child(self.render_layout(part, &inner, cx))
+                            .when(index > 0, |el| el.child(line_handle(drag, row)))
                             .into_any_element()
                     })
                     .collect();
+                let path = path.to_vec();
+                let axis = *axis;
                 div()
                     .flex_1()
                     .min_w_0()
@@ -2948,6 +3047,25 @@ impl Workspace {
                     .when(row, |el| el.flex_row())
                     .when(!row, |el| el.flex_col())
                     .children(parts)
+                    // The line follows the mouse anywhere in the window
+                    // while it is dragged, as a share of this split.
+                    .on_drag_move::<LineDrag>(cx.listener(
+                        move |this, event: &DragMoveEvent<LineDrag>, _, cx| {
+                            let drag = event.drag(cx).clone();
+                            if drag.path != path {
+                                return;
+                            }
+                            let (bounds, at) = (event.bounds, event.event.position);
+                            let share = match axis {
+                                Axis::Row => (at.x - bounds.origin.x) / bounds.size.width,
+                                Axis::Column => (at.y - bounds.origin.y) / bounds.size.height,
+                            };
+                            if share.is_finite() {
+                                this.layout.move_line(&drag.path, drag.index, share);
+                                cx.notify();
+                            }
+                        },
+                    ))
                     .into_any_element()
             }
         }
@@ -3509,7 +3627,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let user_panels = self.shown_user_panels(cx);
-        let panes = self.render_layout(&self.layout, cx);
+        let panes = self.render_layout(&self.layout, &[], cx);
         let theme = cx.theme();
         let (popover, popover_foreground) = (theme.popover, theme.popover_foreground);
         let line = theme.border;
@@ -3960,6 +4078,69 @@ pub(crate) fn register(commands: &mut Commands) {
         W(|ws, _, window, cx| ws.only_pane(window, cx)),
     );
     commands.register(
+        "workspace.move_tab_left",
+        "Move the tab to the pane left, or to a new one split off there; a pane left with no tab closes",
+        W(|ws, _, window, cx| ws.move_tab(Direction::Left, window, cx)),
+    );
+    commands.register(
+        "workspace.move_tab_down",
+        "Move the tab to the pane below, or to a new one split off there; a pane left with no tab closes",
+        W(|ws, _, window, cx| ws.move_tab(Direction::Down, window, cx)),
+    );
+    commands.register(
+        "workspace.move_tab_up",
+        "Move the tab to the pane above, or to a new one split off there; a pane left with no tab closes",
+        W(|ws, _, window, cx| ws.move_tab(Direction::Up, window, cx)),
+    );
+    commands.register(
+        "workspace.move_tab_right",
+        "Move the tab to the pane right, or to a new one split off there; a pane left with no tab closes",
+        W(|ws, _, window, cx| ws.move_tab(Direction::Right, window, cx)),
+    );
+    commands.register(
+        "workspace.exchange_pane",
+        "Exchange this pane with the next one beside it, or the one before if it is the last",
+        W(|ws, _, _, cx| ws.exchange_pane(cx)),
+    );
+    commands.register(
+        "workspace.rotate_panes",
+        "Move the panes beside this one, and it, each one place right or down, the last to the first",
+        W(|ws, _, _, cx| ws.rotate_panes(true, cx)),
+    );
+    commands.register(
+        "workspace.rotate_panes_back",
+        "Move the panes beside this one, and it, each one place left or up, the first to the last",
+        W(|ws, _, _, cx| ws.rotate_panes(false, cx)),
+    );
+    commands.register(
+        "workspace.taller",
+        "Make the pane taller by a twentieth of its split, times the count, from the pane beside it",
+        W(|ws, args, _, cx| ws.resize_pane(Axis::Column, steps(args), cx)),
+    );
+    commands.register(
+        "workspace.shorter",
+        "Make the pane shorter by a twentieth of its split, times the count, from the pane beside it",
+        W(|ws, args, _, cx| ws.resize_pane(Axis::Column, -steps(args), cx)),
+    );
+    commands.register(
+        "workspace.wider",
+        "Make the pane wider by a twentieth of its split, times the count, from the pane beside it",
+        W(|ws, args, _, cx| ws.resize_pane(Axis::Row, steps(args), cx)),
+    );
+    commands.register(
+        "workspace.narrower",
+        "Make the pane narrower by a twentieth of its split, times the count, from the pane beside it",
+        W(|ws, args, _, cx| ws.resize_pane(Axis::Row, -steps(args), cx)),
+    );
+    commands.register(
+        "workspace.equal_panes",
+        "Make every pane as big as the others beside it",
+        W(|ws, _, _, cx| {
+            ws.layout.equalize();
+            cx.notify();
+        }),
+    );
+    commands.register(
         "workspace.jump_back",
         "Go back in the jump list",
         W(|ws, _, window, cx| ws.jump(true, window, cx)),
@@ -4087,6 +4268,56 @@ fn close_window(window: &mut Window, cx: &mut App) {
     } else {
         cx.quit();
     }
+}
+
+/// The count a resize was given: how many steps.
+fn steps(args: &Args) -> isize {
+    args.count.unwrap_or(1) as isize
+}
+
+/// How much of its split `<C-w>+` and the like resize a pane by.
+const RESIZE_STEP: f32 = 0.05;
+
+/// The line before part `index` of the split at `path`, being dragged.
+#[derive(Clone)]
+struct LineDrag {
+    path: Vec<usize>,
+    index: usize,
+}
+
+impl Render for LineDrag {
+    /// Nothing follows the mouse: the line itself moves.
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// Where a line between two parts of a split can be dragged: a strip
+/// along the start of the part after it, over the line, above the panes.
+fn line_handle(drag: LineDrag, row: bool) -> impl IntoElement {
+    let id = ElementId::Name(format!("pane-line-{:?}-{}", drag.path, drag.index).into());
+    div()
+        .id(id)
+        .absolute()
+        .occlude()
+        .when(row, |el| {
+            el.top_0()
+                .bottom_0()
+                .left(px(-3.))
+                .w(px(6.))
+                .cursor_col_resize()
+        })
+        .when(!row, |el| {
+            el.left_0()
+                .right_0()
+                .top(px(-3.))
+                .h(px(6.))
+                .cursor_row_resize()
+        })
+        .on_drag(drag, |drag, _, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| drag.clone())
+        })
 }
 
 /// The tab `:!` puts what its command printed in.

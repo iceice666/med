@@ -63,6 +63,21 @@
 (bind 'normal "<C-w>c" "workspace.close_pane")
 (bind 'normal "<C-w>o" "workspace.only_pane")
 (bind 'normal "<C-w>q" "workspace.quit")
+; The tab to the pane beside it (vim moves the whole window); the panes
+; round; and their sizes, a twentieth of the split a time, times a count:
+; 3<C-w>+. A drag of the line between two panes resizes them too.
+(bind 'normal "<C-w>H" "workspace.move_tab_left")
+(bind 'normal "<C-w>J" "workspace.move_tab_down")
+(bind 'normal "<C-w>K" "workspace.move_tab_up")
+(bind 'normal "<C-w>L" "workspace.move_tab_right")
+(bind 'normal "<C-w>x" "workspace.exchange_pane")
+(bind 'normal "<C-w>r" "workspace.rotate_panes")
+(bind 'normal "<C-w>R" "workspace.rotate_panes_back")
+(bind 'normal "<C-w>+" "workspace.taller")
+(bind 'normal "<C-w>-" "workspace.shorter")
+(bind 'normal "<C-w>>" "workspace.wider")
+(bind 'normal "<C-w><lt>" "workspace.narrower")
+(bind 'normal "<C-w>=" "workspace.equal_panes")
 ; The same from a panel's tab (`open-panel-tab`), which has no text to
 ; type in: a key its own table does not know goes on to `panel-tab`.
 (bind 'panel-tab "<C-w>v" "workspace.split_right")
@@ -77,6 +92,18 @@
 (bind 'panel-tab "<C-w>c" "workspace.close_pane")
 (bind 'panel-tab "<C-w>o" "workspace.only_pane")
 (bind 'panel-tab "<C-w>q" "workspace.quit")
+(bind 'panel-tab "<C-w>H" "workspace.move_tab_left")
+(bind 'panel-tab "<C-w>J" "workspace.move_tab_down")
+(bind 'panel-tab "<C-w>K" "workspace.move_tab_up")
+(bind 'panel-tab "<C-w>L" "workspace.move_tab_right")
+(bind 'panel-tab "<C-w>x" "workspace.exchange_pane")
+(bind 'panel-tab "<C-w>r" "workspace.rotate_panes")
+(bind 'panel-tab "<C-w>R" "workspace.rotate_panes_back")
+(bind 'panel-tab "<C-w>+" "workspace.taller")
+(bind 'panel-tab "<C-w>-" "workspace.shorter")
+(bind 'panel-tab "<C-w>>" "workspace.wider")
+(bind 'panel-tab "<C-w><lt>" "workspace.narrower")
+(bind 'panel-tab "<C-w>=" "workspace.equal_panes")
 ; The `:` command line from any panel that has the keyboard, a tab or one
 ; beside the editor (not a popup): the commands typed on it act on the
 ; pane being edited, so `:q` closes the panel's tab, `:e` opens a file

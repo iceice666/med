@@ -9431,6 +9431,117 @@ fn a_terminal_has_a_normal_mode_as_in_vim(cx: &mut TestAppContext) {
     assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
 }
 
+/// The weights of the window's top split, rounded to hundredths.
+fn top_weights(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<f32> {
+    ws.read_with(cx, |ws, _| match ws.layout() {
+        crate::pane::Layout::Split(_, _, weights) => {
+            weights.iter().map(|w| (w * 100.).round() / 100.).collect()
+        }
+        crate::pane::Layout::Pane(_) => Vec::new(),
+    })
+}
+
+#[gpui::test]
+fn tabs_and_panes_move_and_resize(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    let (ws, cx) = open(&project, &["a.txt", "b.txt"], cx);
+    let files = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let infos = ws.pane_infos(cx).into_iter();
+            infos
+                .map(|info| (info.path, info.focused))
+                .collect::<Vec<_>>()
+        })
+    };
+    let (a, b) = (project.path("a.txt"), project.path("b.txt"));
+    let run = |name: &str, cx: &mut VisualTestContext| {
+        ws.update_in(cx, |ws, window, cx| {
+            ws.run_command(name, &crate::commands::Args::default(), window, cx)
+        });
+        cx.run_until_parked();
+    };
+
+    // The tab shown to a new pane on the right, and the keys with it.
+    let shown = active_file(&ws, cx).unwrap();
+    let other = if shown == a { b.clone() } else { a.clone() };
+    cx.simulate_keystrokes("ctrl-w shift-l");
+    assert_eq!(
+        files(cx),
+        [(Some(other.clone()), false), (Some(shown.clone()), true)]
+    );
+    // Back to the left: the pane it leaves has no tab, and closes.
+    cx.simulate_keystrokes("ctrl-w shift-h");
+    assert_eq!(files(cx), [(Some(shown.clone()), true)]);
+    assert_eq!(tab_titles(&ws, cx).len(), 2);
+    // A pane's only tab, with no pane that way, stays.
+    run("workspace.move_tab_right", cx);
+    cx.simulate_keystrokes("ctrl-w shift-l");
+    assert_eq!(files(cx).len(), 2);
+    assert!(message(&ws, cx).starts_with("There is no pane that way"));
+
+    // Below, and up again to a pane of its own above.
+    cx.simulate_keystrokes("ctrl-w shift-h ctrl-w shift-j");
+    let panes = files(cx);
+    assert_eq!(panes.len(), 2);
+    assert!(panes[1].1, "the keys went down with the tab");
+    cx.simulate_keystrokes("ctrl-w shift-k");
+    assert_eq!(files(cx).len(), 1);
+
+    // A terminal moves as a file does.
+    eval_here(&ws, r#"(open-terminal "cat" nil :split nil)"#, cx);
+    run("workspace.move_tab_right", cx);
+    let terminals = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let infos = ws.pane_infos(cx).into_iter();
+            infos
+                .map(|info| info.terminal.is_some())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(terminals(cx), [false, true]);
+
+    // Exchanged, and rotated round: the keys stay with the terminal.
+    run("workspace.exchange_pane", cx);
+    assert_eq!(terminals(cx), [true, false]);
+    assert!(files(cx)[0].1);
+    run("workspace.rotate_panes", cx);
+    assert_eq!(terminals(cx), [false, true]);
+    assert!(files(cx)[1].1);
+
+    // Wider by three twentieths of the row, from the pane beside it; as
+    // even again; no pane above or below to take room from.
+    run("workspace.pane_left", cx);
+    assert_eq!(files(cx)[0], (Some(shown.clone()), true));
+    cx.simulate_keystrokes("3 ctrl-w >");
+    assert_eq!(top_weights(&ws, cx), [1.3, 0.7]);
+    cx.simulate_keystrokes("ctrl-w <");
+    assert_eq!(top_weights(&ws, cx), [1.2, 0.8]);
+    cx.simulate_keystrokes("ctrl-w =");
+    assert_eq!(top_weights(&ws, cx), [1.0, 1.0]);
+    cx.simulate_keystrokes("ctrl-w +");
+    assert!(message(&ws, cx).starts_with("There is no pane above or below"));
+
+    // The line between the two, dragged a quarter of the window right.
+    let size = cx.update(|window, _| window.viewport_size());
+    let y = size.height / 2.;
+    let line = point(size.width / 2., y);
+    let to = point(size.width * 0.75, y);
+    cx.simulate_mouse_down(line, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(
+        point(line.x + px(10.), y),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let weights = top_weights(&ws, cx);
+    assert!(
+        weights[0] > 1.4 && weights[0] < 1.6,
+        "the line went where it was dragged: {weights:?}"
+    );
+}
+
 #[gpui::test]
 fn bang_runs_a_command_into_a_tab(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "one\n"), ("sub/b.txt", "two\n")]);
