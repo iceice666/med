@@ -335,7 +335,7 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 
 | 函式 | 做什麼，或給出什麼 |
 | --- | --- |
-| `(open-terminal [command [dir]])` | 開一個新的 terminal 執行 `command`（透過 shell，即 `$SHELL -c`），或執行 shell 本身，工作目錄為 `dir` 或專案根目錄，並使用專案環境：回傳它的編號。兩者都沒給時，若有仍在執行的 terminal，就回到那一個 |
+| `(open-terminal [command [dir]] [:split 'down\|'right\|nil])` | 開一個新的 terminal 執行 `command`（透過 shell，即 `$SHELL -c`），或執行 shell 本身，工作目錄為 `dir` 或專案根目錄，並使用專案環境：回傳它的編號。它開在從目前窗格分割出的窗格中；`:split` 為 `nil` 時則開成目前窗格的一個分頁；沒給 `:split` 時依選項 `terminal-split`。command 與 dir 都沒給時，若有仍在執行的 terminal，就回到那一個 |
 | `(terminals)` | 每個 terminal，從左上角的窗格開始：`((:id :title :command :running :exit)...)`；shell 的 `:command` 為 `nil`，`:exit` 是程式結束後的結束碼，結束前或被強制終止時為 `nil` |
 | `(terminal-send id text)` | 把 `text` 送給程式，如同打字輸入（`"\r"` 是 enter）；程式已結束時為 `false` |
 | `(terminal-keys id keys)` | 把按鍵送給程式，寫法同 `bind`：`"<C-c>"`、`"q<CR>"`；程式已結束時為 `false` |
@@ -351,7 +351,7 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 (defcommand "user.make" "Build the project in a terminal of its own"
   (fn ()
     (when make-terminal (close-terminal make-terminal))
-    (set! make-terminal (open-terminal "cargo build"))
+    (set! make-terminal (open-terminal "cargo build" nil :split 'down))
     (run "workspace.prev_pane")))
 (add-hook 'terminal-exited
   (fn (id code)

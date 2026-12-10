@@ -44,7 +44,7 @@ med 本身不綁定任何按鍵：沒有初始化檔時，除了 `:` 之外沒�
 | `ctrl-w c` / `:close`、`ctrl-w o` / `:only` | 關閉此窗格 / 其他所有窗格：它們的分頁會移到保有鍵盤焦點的窗格 |
 | `space w` / `⌘S`、`space q` / `⌘W` | 存檔、關閉分頁 |
 | `space m`、`:preview` | 在右側分割出的窗格中渲染 Markdown 檔案，並隨輸入即時更新，鍵盤焦點留在原檔；再按一次則在預覽與原檔之間切換。圖片會顯示：路徑從檔案所在資料夾算起，`data:` URL 也可以，網路上的圖片則用 curl 下載 |
-| `space t`、`:terminal` | 在下方分割出的窗格中開啟 shell，工作目錄為專案根目錄並使用專案環境；再按一次則回到它（若仍在執行）。`:terminal cmd` 在新的 terminal 中執行 `cmd`，`:terminal!` 另開一個 shell。在 terminal 中除了 ⌘ 組合鍵，所有按鍵都交給程式；滑鼠滾輪與 `shift-pageup` / `shift-pagedown` 可往回捲動先前的輸出，用滑鼠拖曳可選取文字（雙擊選詞、三擊選行），`⌘C` 複製。`ctrl-\ ctrl-n` 進入 normal mode：把先前的輸出複製到一個編輯器中，可移動、搜尋、yank，也可從這裡切到其他窗格；這份副本不會即時更新，對它的修改也不會保留。`i`、`a` 或其他進入插入模式的鍵會回到程式。程式結束後，按任意鍵關閉該分頁，仍可用 normal mode 閱讀它的輸出 |
+| `space t`、`:terminal` | 在下方分割出的窗格中開啟 shell，工作目錄為專案根目錄並使用專案環境；選項 `terminal-split` 可改變位置：`(set-option 'terminal-split 'right)` 開在右側，`nil` 則開成目前窗格的一個分頁；再按一次則回到它（若仍在執行）。`:terminal cmd` 在新的 terminal 中執行 `cmd`，`:terminal!` 另開一個 shell。在 terminal 中除了 ⌘ 組合鍵，所有按鍵都交給程式；滑鼠滾輪與 `shift-pageup` / `shift-pagedown` 可往回捲動先前的輸出，用滑鼠拖曳可選取文字（雙擊選詞、三擊選行），`⌘C` 複製。`ctrl-\ ctrl-n` 進入 normal mode：把先前的輸出複製到一個編輯器中，可移動、搜尋、yank，也可從這裡切到其他窗格；這份副本不會即時更新，對它的修改也不會保留。`i`、`a` 或其他進入插入模式的鍵會回到程式。程式結束後，按任意鍵關閉該分頁，仍可用 normal mode 閱讀它的輸出 |
 | `:!cmd` | 用專案的 `$SHELL` 在專案根目錄與專案環境中執行 `cmd`，執行完後把輸出（stdout 與 stderr 依出現順序）和結束狀態放進目前窗格的 `shell output` 分頁。執行期間分頁會顯示正在執行，下一次 `:!` 會覆寫它。指令讀不到鍵盤輸入：需要輸入的程式，或想即時看輸出時，請用 `:terminal cmd` |
 
 環繞，如同 nvim-surround：`ys` 加上一個移動或文字物件，再加上分隔符號（`ysiw)`；整行用 `yss"`），`ds"` 移除一組，`cs"'` 替換它，選取範圍上則用 `S`。閉括號，或 `b` `r` `B` `a`，代表原樣的那一對；開括號則會在內側兩邊各加一個空白。
@@ -134,7 +134,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 (bind 'app "cmd-shift-t" "tree.toggle")       ; 視窗的快捷鍵
 (unbind 'normal "gt")
 (set-option 'font-size 16)                    ; 另有 font-family、下方的字型設定、
-                                              ; lsp、key-timeout、
+                                              ; terminal-split、lsp、key-timeout、
                                               ; auto-pairs、format-on-save、tab-width、
                                               ; relative-number、scroll-off、cursor-line、
                                               ; color-column、wrap、inlay-hints、

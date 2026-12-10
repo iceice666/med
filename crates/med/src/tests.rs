@@ -1002,7 +1002,7 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(set-option 'font-sise 12)", cx),
-        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
     );
     assert_eq!(
         eval("(set-option 'font-size 0)", cx),
@@ -9318,6 +9318,51 @@ fn a_terminal_runs_in_a_pane_of_its_own(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     assert_eq!(panes(cx), 1);
     assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+}
+
+#[gpui::test]
+fn a_terminal_can_open_as_a_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let panes = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.pane_infos(cx).len());
+    let terminal = |cx: &mut VisualTestContext| {
+        ws.update_in(cx, |ws, window, cx| {
+            let args = crate::commands::Args::default();
+            ws.run_command("workspace.terminal", &args, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    lisp("(set-option 'terminal-split nil)", cx);
+
+    // A command, in a tab of the pane being edited; done, a key closes
+    // the tab, and the pane and the file stay.
+    cx.simulate_keystrokes(": t e r m i n a l space p w d enter");
+    assert_eq!(panes(cx), 1);
+    assert!(active_terminal(&ws, cx).is_some());
+    wait_for_terminal(&ws, cx, |terminal| !terminal.is_running());
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "pwd [exited]"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(panes(cx), 1);
+    assert_eq!(tab_titles(&ws, cx), ["a.txt"]);
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+
+    // The shell: from it, back to the tab before; from there, to it again.
+    terminal(cx);
+    assert!(terminal_live(&ws, cx));
+    assert_eq!(tab_titles(&ws, cx).len(), 2);
+    terminal(cx);
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+    terminal(cx);
+    assert!(terminal_live(&ws, cx));
+    assert_eq!((panes(cx), tab_titles(&ws, cx).len()), (1, 2));
+
+    // A program says where, over the option; the option takes no other way.
+    eval_here(&ws, r#"(open-terminal "cat" nil :split 'right)"#, cx);
+    assert_eq!(panes(cx), 2);
+    let wrong = cx.update(|_, cx| crate::script::eval("(set-option 'terminal-split 'up)", cx));
+    assert!(wrong.is_err());
+    let wrong = cx.update(|_, cx| crate::script::eval(r#"(open-terminal "cat" :left)"#, cx));
+    assert!(wrong.is_err());
 }
 
 /// Whether the terminal shown takes the keys itself: not in normal mode.

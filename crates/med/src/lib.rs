@@ -75,6 +75,9 @@ pub struct Settings {
     pub terminal_font_size: Option<f32>,
     /// The height of a row in the terminal, as `line_height`.
     pub terminal_line_height: f32,
+    /// Where a terminal opens: in a pane split off this way from the one
+    /// being edited, or as a tab of that pane for `None`.
+    pub(crate) terminal_split: Option<pane::Axis>,
     /// Start language servers for opened files.
     pub lsp: bool,
     /// How long a key that is a binding by itself waits to become a longer
@@ -294,6 +297,7 @@ pub fn init(cx: &mut App) {
         terminal_font_family: None,
         terminal_font_size: None,
         terminal_line_height: Settings::TERMINAL_LINE_HEIGHT,
+        terminal_split: Some(pane::Axis::Column),
         lsp: std::env::var_os("MED_NO_LSP").is_none(),
         key_timeout: Some(Settings::KEY_TIMEOUT),
         format_on_save: false,

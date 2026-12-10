@@ -29,7 +29,8 @@
 //!                                      ; ligatures, font-fallbacks,
 //!                                      ; terminal-font-family,
 //!                                      ; terminal-font-size,
-//!                                      ; terminal-line-height, lsp, key-timeout,
+//!                                      ; terminal-line-height, terminal-split,
+//!                                      ; lsp, key-timeout,
 //!                                      ; auto-pairs, format-on-save,
 //!                                      ; tab-width, relative-number,
 //!                                      ; scroll-off, cursor-line,
@@ -1476,6 +1477,20 @@ fn font_family(value: &Value) -> Result<Option<SharedString>, Error> {
     })
 }
 
+/// Where a terminal opens, as the option terminal-split and
+/// open-terminal's :split say it: a pane split off 'down or 'right, or a
+/// tab of the pane being edited for nil.
+fn terminal_split(value: &Value) -> Result<Option<crate::pane::Axis>, Error> {
+    use crate::pane::Axis;
+    match value {
+        Value::Nil => Ok(None),
+        value => {
+            let ways = [("down", Axis::Column), ("right", Axis::Row)];
+            crate::panel::choice("terminal-split", value, &ways).map(Some)
+        }
+    }
+}
+
 /// A row's height as a multiple of the font size, from 1 to 4; nil for
 /// `default`.
 fn line_height(value: &Value, default: f32) -> Result<f32, Error> {
@@ -1904,6 +1919,9 @@ fn define_functions(interp: &mut Interp) {
                 settings.terminal_line_height =
                     line_height(value, Settings::TERMINAL_LINE_HEIGHT)?;
             }
+            // Where a terminal opens: in a pane split off 'down or 'right
+            // from the one being edited, or nil for a tab of that pane.
+            "terminal-split" => settings.terminal_split = terminal_split(value)?,
             // Read when a window opens: of use in the init file.
             "lsp" => settings.lsp = flag(value)?,
             // How long a key that is a binding by itself waits to become
@@ -1972,7 +1990,7 @@ fn define_functions(interp: &mut Interp) {
             other => {
                 return Err(failed(format!(
                     "{other} is not an option \
-                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
                 )));
             }
         }
@@ -2465,27 +2483,54 @@ fn define_functions(interp: &mut Interp) {
         }
     });
 
-    // (open-terminal [command [dir]]): a terminal in a pane split off
-    // below, with the keys, running `command` rather than the shell, in
+    // (open-terminal [command [dir]] [:split 'down|'right|nil]): a
+    // terminal, with the keys, running `command` rather than the shell, in
     // `dir` (the project's root for nil, or what a relative path is from)
-    // and the project's environment. With neither, the terminal still
+    // and the project's environment: in a pane split off from the one
+    // being edited, or a tab of it for a :split of nil, where the option
+    // terminal-split says without one. With neither, the terminal still
     // running, if there is one. Its number, for the other terminal
     // functions.
-    interp.define_native("open-terminal", Arity::between(0, 2), |call, args| {
-        let text = |index: usize| match args.get(index) {
+    interp.define_native("open-terminal", Arity::at_least(0), |call, args| {
+        let at = args
+            .iter()
+            .position(|arg| matches!(arg, Value::Keyword(_)))
+            .unwrap_or(args.len());
+        let (given, options) = args.split_at(at);
+        if given.len() > 2 {
+            return Err(failed(
+                "open-terminal: a command and a directory, then :split, at most",
+            ));
+        }
+        let mut split = None;
+        for option in options.chunks(2) {
+            match option {
+                [Value::Keyword(key), value] if &*key.name() == "split" => {
+                    split = Some(terminal_split(value)?);
+                }
+                _ => {
+                    return Err(failed(format!(
+                        "open-terminal: expected :split and where, got {}",
+                        option[0]
+                    )));
+                }
+            }
+        }
+        let text = |index: usize| match given.get(index) {
             None | Some(Value::Nil) => Ok(None),
             Some(text) => text.as_str().map(|text| Some(text.to_string())),
         };
         let command = text(0)?.filter(|command| !command.trim().is_empty());
         let dir = text(1)?;
         let cx = app(call)?;
+        let split = split.unwrap_or(cx.global::<Settings>().terminal_split);
         let opened = in_workspace(cx, |workspace, window, cx| {
             let cwd = match &dir {
                 Some(dir) => workspace.root().join(dir),
                 None => workspace.root().to_path_buf(),
             };
             let new = dir.is_some();
-            let view = workspace.open_terminal(command, cwd, new, window, cx)?;
+            let view = workspace.open_terminal(command, cwd, new, split, window, cx)?;
             Some(crate::workspace::terminal_id(&view))
         });
         match opened {

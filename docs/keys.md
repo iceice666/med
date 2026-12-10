@@ -67,7 +67,7 @@ any case.
 | `ctrl-w c` / `:close`, `ctrl-w o` / `:only` | close the pane / every other pane: their tabs go to the pane left with the keys |
 | `space w` / `⌘S`, `space q` / `⌘W` | save, close tab |
 | `space m`, `:preview` | a Markdown file rendered, in a pane split off to the right that follows it as it is typed, the keys staying with the file; again, to the preview and back. Its images are drawn: paths are from the file's folder, `data:` URLs work, and images on the web are fetched with curl |
-| `space t`, `:terminal` | a shell in the project's root and environment, in a pane split off below; again, to it, if it is still running. `:terminal cmd` runs `cmd` in a new one, `:terminal!` starts another shell. In it every key goes to the program but ⌘ ones; the wheel and `shift-pageup` / `shift-pagedown` scroll back through what went by, a drag of the mouse selects (twice, words; three times, lines) and `⌘C` copies it. `ctrl-\ ctrl-n` is normal mode: what went by, copied into an editor, to move about, search, yank, and to go to another pane from; it is not kept up to date, and changes to it go nowhere. `i`, `a` or anything else that inserts goes back to the program. Once the program is done, a key closes the tab, and normal mode still reads what it wrote |
+| `space t`, `:terminal` | a shell in the project's root and environment, in a pane split off below, or where the option `terminal-split` says: `(set-option 'terminal-split 'right)` beside, `nil` as a tab of the pane being edited; again, to it, if it is still running. `:terminal cmd` runs `cmd` in a new one, `:terminal!` starts another shell. In it every key goes to the program but ⌘ ones; the wheel and `shift-pageup` / `shift-pagedown` scroll back through what went by, a drag of the mouse selects (twice, words; three times, lines) and `⌘C` copies it. `ctrl-\ ctrl-n` is normal mode: what went by, copied into an editor, to move about, search, yank, and to go to another pane from; it is not kept up to date, and changes to it go nowhere. `i`, `a` or anything else that inserts goes back to the program. Once the program is done, a key closes the tab, and normal mode still reads what it wrote |
 | `:!cmd` | runs `cmd` with the project's `$SHELL` in the project's root and environment, and shows what it prints, stdout and stderr in the order they came, and how it ended in the tab `shell output` of the pane being edited, once it is done. The tab says it is running until then, and the next `:!` writes over it. Nothing is read from the keys: for a program that asks for input, or to watch output as it comes, use `:terminal cmd` |
 
 Surround, as in nvim-surround: `ys` and a motion or text object, then the
@@ -290,7 +290,7 @@ run at startup, or from the command line with `:eval`:
 (bind 'app "cmd-shift-t" "tree.toggle")       ; a shortcut of the window's
 (unbind 'normal "gt")
 (set-option 'font-size 16)                    ; also font-family, the font settings
-                                              ; below, lsp, key-timeout,
+                                              ; below, terminal-split, lsp, key-timeout,
                                               ; auto-pairs, format-on-save, tab-width,
                                               ; relative-number, scroll-off, cursor-line,
                                               ; color-column, wrap, inlay-hints,

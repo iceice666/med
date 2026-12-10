@@ -1427,7 +1427,8 @@ impl Workspace {
             return;
         }
         let cwd = self.root.clone();
-        self.open_terminal(command, cwd, new, window, cx);
+        let split = cx.global::<crate::Settings>().terminal_split;
+        self.open_terminal(command, cwd, new, split, window, cx);
     }
 
     /// `:!command`: `command` run by the project's `$SHELL`, in the
@@ -1502,15 +1503,17 @@ impl Workspace {
     }
 
     /// Without `command`, and unless `new`, to the terminal still running,
-    /// out of normal mode, if there is one. Otherwise, a new one in a pane
-    /// split off below, in `cwd` and the project's environment, running
-    /// `command` if given rather than the shell. The terminal that has the
-    /// keys, if one could be started.
+    /// out of normal mode, if there is one. Otherwise, a new one in `cwd`
+    /// and the project's environment, running `command` if given rather
+    /// than the shell: in a pane split off `split` way from the focused
+    /// one, or as a tab of it for `None`. The terminal that has the keys,
+    /// if one could be started.
     pub(crate) fn open_terminal(
         &mut self,
         command: Option<String>,
         cwd: PathBuf,
         new: bool,
+        split: Option<Axis>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TermView>> {
@@ -1568,7 +1571,14 @@ impl Workspace {
         let view = cx.new(|cx| TermView::new(terminal, events, command, cx));
         self._subscriptions
             .push(cx.subscribe_in(&view, window, Self::on_terminal_event));
-        self.split_with(Axis::Column, Item::terminal_of(view.clone()), window, cx);
+        let item = Item::terminal_of(view.clone());
+        match split {
+            Some(axis) => self.split_with(axis, item, window, cx),
+            None => {
+                let index = self.place_tab(item, cx);
+                self.activate(index, window, cx);
+            }
+        }
         Some(view)
     }
 
@@ -1788,13 +1798,22 @@ impl Workspace {
         self.activate(tab, window, cx);
     }
 
-    /// Out of a terminal, to the pane before, or with no other pane, the
-    /// tab before.
+    /// Out of a terminal: one that is a tab among others, as
+    /// terminal-split nil opens it, to the tab shown before it; one with a
+    /// pane of its own, to the pane before.
     fn leave_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panes.len() > 1 {
+        if self.tabs().len() > 1 {
+            let pane = self.pane();
+            let alternate = pane
+                .alternate
+                .as_ref()
+                .and_then(|alternate| pane.tabs.iter().position(|tab| tab == alternate));
+            match alternate {
+                Some(index) => self.activate(index, window, cx),
+                None => self.cycle_tab(-1, window, cx),
+            }
+        } else if self.panes.len() > 1 {
             self.cycle_pane(-1, window, cx);
-        } else if self.tabs().len() > 1 {
-            self.cycle_tab(-1, window, cx);
         } else {
             self.set_message("There is nowhere else to go: :vsplit, or :e a file", cx);
         }
@@ -2612,8 +2631,9 @@ impl Workspace {
             }
             EditorEvent::Run { command, cwd } => {
                 let cwd = cwd.clone().unwrap_or_else(|| self.root.clone());
+                let split = cx.global::<crate::Settings>().terminal_split;
                 if self
-                    .open_terminal(Some(command.clone()), cwd, true, window, cx)
+                    .open_terminal(Some(command.clone()), cwd, true, split, window, cx)
                     .is_none()
                 {
                     self.set_message(format!("Could not run {command}"), cx);

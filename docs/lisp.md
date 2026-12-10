@@ -584,7 +584,7 @@ number:
 
 | Function | Does, or gives |
 | --- | --- |
-| `(open-terminal [command [dir]])` | a new terminal running `command` (with the shell, `$SHELL -c`), or the shell, in `dir` or the project's root, in the project's environment: its number. With neither, the terminal still running, if there is one |
+| `(open-terminal [command [dir]] [:split 'down\|'right\|nil])` | a new terminal running `command` (with the shell, `$SHELL -c`), or the shell, in `dir` or the project's root, in the project's environment: its number. It opens in a pane split off from the one being edited, or as a tab of it for a `:split` of `nil`; without `:split`, where the option `terminal-split` says. With neither command nor dir, the terminal still running, if there is one |
 | `(terminals)` | every terminal, from the top left pane: `((:id :title :command :running :exit)...)`, `:command` `nil` for the shell, `:exit` its exit code once it is done, `nil` until then or if it was killed |
 | `(terminal-send id text)` | `text` to the program, as if typed (`"\r"` is enter); `false` if the program is done |
 | `(terminal-keys id keys)` | keys to the program, as `bind` writes them: `"<C-c>"`, `"q<CR>"`; `false` if the program is done |
@@ -603,7 +603,7 @@ closed, the keys going back to the file, and a word when it is done.
 (defcommand "user.make" "Build the project in a terminal of its own"
   (fn ()
     (when make-terminal (close-terminal make-terminal))
-    (set! make-terminal (open-terminal "cargo build"))
+    (set! make-terminal (open-terminal "cargo build" nil :split 'down))
     (run "workspace.prev_pane")))
 (add-hook 'terminal-exited
   (fn (id code)
