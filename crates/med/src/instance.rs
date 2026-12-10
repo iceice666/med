@@ -214,7 +214,10 @@ fn listen(path: &Path, request: Option<&Request>) -> Found {
             Ok(meta) => Found::Listen(Listener {
                 listener,
                 path: path.to_path_buf(),
-                inode: meta.ino(),
+                own: Own {
+                    inode: meta.ino(),
+                    _pin: pin(path),
+                },
             }),
             Err(error) => alone(error),
         },
@@ -253,7 +256,34 @@ fn link(
 pub struct Listener {
     listener: UnixListener,
     path: PathBuf,
+    own: Own,
+}
+
+/// Which socket file is this med's: its inode, and on Linux a handle on
+/// the file that keeps the number from going to another file while med
+/// runs. Linux gives a freed inode number out again at once, so the
+/// socket another med made in its place could have it.
+struct Own {
     inode: u64,
+    _pin: Option<std::fs::File>,
+}
+
+/// A handle on the file at `path` that opens nothing, `O_PATH`, held for
+/// its inode. Other systems do not hand an inode number out again so
+/// soon, and have no such handle.
+#[cfg(target_os = "linux")]
+fn pin(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pin(_: &Path) -> Option<std::fs::File> {
+    None
 }
 
 impl Listener {
@@ -261,8 +291,8 @@ impl Listener {
         &self.path
     }
 
-    fn remove(path: &Path, inode: u64) {
-        if std::fs::metadata(path).is_ok_and(|meta| meta.ino() == inode) {
+    fn remove(path: &Path, own: &Own) {
+        if std::fs::metadata(path).is_ok_and(|meta| meta.ino() == own.inode) {
             std::fs::remove_file(path).ok();
         }
     }
@@ -347,13 +377,13 @@ pub fn serve(listener: Listener, open: Open, cx: &mut App) {
     let Listener {
         listener,
         path,
-        inode,
+        own,
     } = listener;
     let owed = Arc::new(Owed::new());
     cx.on_app_quit({
         let owed = owed.clone();
         move |_| {
-            Listener::remove(&path, inode);
+            Listener::remove(&path, &own);
             // A `med -w` hears it is done before med is gone.
             owed.quit();
             async {}
@@ -586,16 +616,20 @@ mod tests {
     fn only_its_own_socket_is_taken_away() {
         let dir = short_dir("remove");
         let path = socket_in(&dir);
-        let listener = listening(connect(&path, Some(&request())));
-        let (old, inode) = (listener.path().to_path_buf(), listener.inode);
+        // Its socket closed, as when it quits, but not yet taken away.
+        let Listener {
+            listener,
+            path: old,
+            own,
+        } = listening(connect(&path, Some(&request())));
         drop(listener);
         closed(&path);
         // Another med put its own there since.
         std::fs::remove_file(&old).unwrap();
         let other = listening(connect(&path, Some(&request())));
-        Listener::remove(&path, inode);
+        Listener::remove(&path, &own);
         assert!(path.exists());
-        Listener::remove(&path, other.inode);
+        Listener::remove(&path, &other.own);
         assert!(!path.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
