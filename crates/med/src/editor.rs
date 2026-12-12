@@ -537,6 +537,7 @@ pub struct BufferOptions {
     pub indent_guides: Option<bool>,
     pub sticky_scroll: Option<bool>,
     pub git_gutter: Option<bool>,
+    pub ligatures: Option<bool>,
 }
 
 /// What the file was at HEAD, as far as it is known.
@@ -1528,6 +1529,12 @@ impl Editor {
         self.options
             .sticky_scroll
             .unwrap_or_else(|| cx.try_global::<Settings>().is_some_and(|s| s.sticky_scroll))
+    }
+
+    pub(crate) fn ligatures(&self, cx: &App) -> bool {
+        self.options
+            .ligatures
+            .unwrap_or_else(|| cx.try_global::<Settings>().is_none_or(|s| s.ligatures))
     }
 
     pub(crate) fn wrap(&self, cx: &App) -> bool {
@@ -4070,7 +4077,7 @@ impl Editor {
             med(MedColor::FlashLabelForeground),
         );
         let scrollbar_color = theme.scrollbar_thumb;
-        let base_font = settings.editor_font(&theme.mono_font_family);
+        let base_font = settings.editor_font_with(&theme.mono_font_family, self.ligatures(cx));
         let font_size = px(settings.font_size);
         let line_height = px((settings.font_size * settings.line_height).round());
         let text_system = window.text_system().clone();

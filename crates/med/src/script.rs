@@ -19,9 +19,11 @@
 //!                                      ; cursor-line, color-column, wrap,
 //!                                      ; inlay-hints, semantic-tokens,
 //!                                      ; indent-guides, sticky-scroll,
-//!                                      ; git-gutter
+//!                                      ; git-gutter, ligatures
 //! (reset-buffer-option 'tab-width)     ; back to set-option's
 //! (buffer-language)                    ; "rust", "markdown", "text"
+//! (on-filetype '("v" "sv") f)          ; f called with the path of each
+//!                                      ; file of the type entered
 //! (unbind 'normal "gt")
 //! (set-option 'font-size 16)           ; also ui-font-size, font-family,
 //!                                      ; line-height,
@@ -185,6 +187,9 @@ pub struct Script {
     /// The functions that open files of each extension (lowercase, no
     /// dot) in place of an editor: `open-with`'s.
     openers: HashMap<String, Value>,
+    /// The functions `on-filetype` gave, each with the file types it is
+    /// for: extensions (lowercase, no dot) and language names.
+    filetypes: Vec<(Vec<String>, Value)>,
     /// What `after` is waiting to call, by the number it gave `cancel`.
     timers: HashMap<i64, Task<()>>,
     /// The number the last timer got.
@@ -377,6 +382,7 @@ pub fn init(cx: &mut App) {
         drawing: false,
         hooks: HashMap::new(),
         openers: HashMap::new(),
+        filetypes: Vec::new(),
         timers: HashMap::new(),
         last_timer: 0,
         loading: Vec::new(),
@@ -411,6 +417,7 @@ fn reset_all(cx: &mut App) {
     script.generation += 1;
     script.hooks.clear();
     script.openers.clear();
+    script.filetypes.clear();
     script.timers.clear();
     script.app_keys.clear();
     script.owners.clear();
@@ -742,6 +749,40 @@ pub fn run_hook(
     start(window, cx, move |interp, cx| {
         for function in &functions {
             interp.call(function, &args, cx)?;
+        }
+        Ok(None)
+    });
+    true
+}
+
+/// Call what `on-filetype` gave for the type of the file just entered:
+/// its extension, or its language as `(buffer-language)` names it. Each
+/// function is called with the path, nil for a file with no name yet.
+/// False if none was for it.
+pub fn run_filetype(
+    path: Option<&Path>,
+    language: &str,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) -> bool {
+    let extension = path
+        .and_then(|path| path.extension()?.to_str())
+        .map(str::to_lowercase);
+    let functions: Vec<Value> = (cx.global::<Script>().filetypes.iter())
+        .filter(|(types, _)| {
+            types
+                .iter()
+                .any(|ty| Some(ty) == extension.as_ref() || ty == language)
+        })
+        .map(|(_, function)| function.clone())
+        .collect();
+    if functions.is_empty() {
+        return false;
+    }
+    let path = path.map_or(Value::Nil, |path| Value::from(path.display().to_string()));
+    start(window, cx, move |interp, cx| {
+        for function in &functions {
+            interp.call(function, std::slice::from_ref(&path), cx)?;
         }
         Ok(None)
     });
@@ -1437,7 +1478,7 @@ fn no_buffer_option(option: &str) -> Error {
         "{option} is not an option a tab has its own of \
          (tab-width relative-number format-on-save auto-pairs scroll-off \
          cursor-line color-column wrap inlay-hints semantic-tokens indent-guides \
-         sticky-scroll git-gutter)"
+         sticky-scroll git-gutter ligatures)"
     ))
 }
 
@@ -2052,6 +2093,10 @@ fn define_functions(interp: &mut Interp) {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.options.git_gutter = Some(on))
             }
+            "ligatures" => {
+                let on = flag(value)?;
+                Box::new(move |editor| editor.options.ligatures = Some(on))
+            }
             "auto-pairs" => {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.vim.auto_pairs = Some(on))
@@ -2077,6 +2122,7 @@ fn define_functions(interp: &mut Interp) {
             "indent-guides" => Box::new(|editor| editor.options.indent_guides = None),
             "sticky-scroll" => Box::new(|editor| editor.options.sticky_scroll = None),
             "git-gutter" => Box::new(|editor| editor.options.git_gutter = None),
+            "ligatures" => Box::new(|editor| editor.options.ligatures = None),
             "auto-pairs" => Box::new(|editor| editor.vim.auto_pairs = None),
             other => return Err(no_buffer_option(other)),
         };
@@ -2088,6 +2134,39 @@ fn define_functions(interp: &mut Interp) {
     interp.define_native("buffer-language", 0, |call, _| {
         let language = active_language(app(call)?);
         Ok(language.map_or(Value::Nil, Value::from))
+    });
+
+    // (on-filetype types function): call the function, with the path,
+    // each time a file of one of the types becomes the one being edited,
+    // after buffer-entered. A type is an extension (any case, with or
+    // without the dot) or a language as `buffer-language` names it; a
+    // string, a symbol or a list of them.
+    interp.define_native("on-filetype", 2, |call, args| {
+        let given = match &args[0] {
+            list @ Value::Pair(_) => list.to_vec()?,
+            one => vec![one.clone()],
+        };
+        let mut types = Vec::new();
+        for ty in &given {
+            let ty = name(ty)
+                .map_err(|_| failed(format!("on-filetype: expected a file type, got {ty}")))?;
+            match ty.trim().trim_start_matches('.').to_lowercase() {
+                empty if empty.is_empty() => {
+                    return Err(failed("on-filetype: a file type cannot be empty"));
+                }
+                ty => types.push(ty),
+            }
+        }
+        if !matches!(args[1], Value::Fn(_) | Value::Native(_)) {
+            return Err(Error::new(
+                ErrorKind::Type,
+                format!("expected a function, got {}", args[1]),
+            ));
+        }
+        note_owner(call, Thing::Hook("on-filetype".to_string()))?;
+        let filetypes = &mut app(call)?.global_mut::<Script>().filetypes;
+        filetypes.push((types, args[1].clone()));
+        Ok(Value::Nil)
     });
 
     // (defcommand name description function): the function takes no

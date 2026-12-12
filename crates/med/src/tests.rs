@@ -1206,6 +1206,66 @@ fn the_init_file_gives_options_by_language(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn on_filetype_runs_for_files_of_its_types(cx: &mut TestAppContext) {
+    // By extension, for files of no language med knows (Verilog), and by
+    // language; each called with the path of the file entered.
+    let project = Project::new(&[
+        ("top.v", "a <= b;\n"),
+        ("b.txt", "bee\n"),
+        ("c.mlisp", "(c)\n"),
+    ]);
+    let init = r#"
+        (def seen nil)
+        (on-filetype '(".V" sv)
+          (fn (path)
+            (set! seen (cons (path-name path) seen))
+            (set-buffer-option 'ligatures false)))
+        (on-filetype "mlisp" (fn (path) (set! seen (cons "lisp" seen))))"#;
+    let (ws, cx) = open_with(&[init], &project, &["top.v"], cx);
+    let ligatures = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            ws.active_editor().unwrap().read(cx).ligatures(cx)
+        })
+    };
+    assert_eq!(lisp("seen", cx), r#"("top.v")"#);
+    assert!(!ligatures(&ws, cx));
+
+    // Other files keep every tab's.
+    cx.simulate_keystrokes(": e space b . t x t enter");
+    assert!(ligatures(&ws, cx));
+    cx.simulate_keystrokes(": e space c . m l i s p enter");
+    assert_eq!(lisp("seen", cx), r#"("lisp" "top.v")"#);
+    assert!(ligatures(&ws, cx));
+
+    // The tab keeps its own, and its font says so.
+    cx.simulate_keystrokes(": e space t o p . v enter");
+    assert!(!ligatures(&ws, cx));
+    cx.update(|_, cx| {
+        let font = cx
+            .global::<crate::Settings>()
+            .editor_font_with(&"Mono".into(), false);
+        assert_eq!(
+            font.features.tag_value_list(),
+            [("calt".into(), 0), ("liga".into(), 0)]
+        );
+    });
+    assert_eq!(eval_in(&ws, "(reset-buffer-option 'ligatures)", cx), "nil");
+    assert!(ligatures(&ws, cx));
+
+    for (bad, said) in [
+        (
+            "(on-filetype \"\" (fn (p) p))",
+            "a file type cannot be empty",
+        ),
+        ("(on-filetype '(1) (fn (p) p))", "expected a file type"),
+        ("(on-filetype \"v\" 1)", "expected a function"),
+    ] {
+        let message = eval_in(&ws, bad, cx);
+        assert!(message.contains(said), "{bad}: {message}");
+    }
+}
+
+#[gpui::test]
 fn the_view_keeps_lines_about_the_cursor(cx: &mut TestAppContext) {
     let text: String = (0..200).map(|n| format!("{n}\n")).collect();
     let project = Project::new(&[("a.txt", text.as_str())]);

@@ -309,6 +309,8 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | `mode-changed` | 編輯器進入另一個模式：該模式 |
 | `diagnostics-changed` | 語言伺服器有某個檔案的新消息：該檔案的路徑 |
 
+`(on-filetype types function)` 是只針對某些類型檔案的 `buffer-entered`：類型為副檔名或語言，見 [keys.zh-TW.md](keys.zh-TW.md)。
+
 [`examples/todo.mlisp`](../examples/todo.mlisp) 就是由這些組成的簡短程式：文字改變後讀取它，在含有 TODO 的行上加上標示，並提供兩個移動游標的命令。
 
 程式也可以擁有一個不是檔案的文字分頁，使用它自己取的名稱：

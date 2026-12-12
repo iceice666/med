@@ -181,7 +181,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 分頁的表所綁定的鍵會立即執行，即使模式的表中有以它開頭的較長綁定。`:workspace.reload_init` 會重新執行該檔案；檔案中的錯誤會連同行號顯示在狀態列。重新執行之前，會先忘掉程式做過的一切：定義的名稱、指令、綁定的所有鍵、panel、hook、計時器、顏色和語言伺服器；選項也會回到程式設定之前的值。所以從檔案裡刪掉的一行，效果也會跟著消失。程式開出來的分頁會保留程式給它的東西（鍵表、`:w` 要做的事、自己的選項和標記），而且用到的是檔案重新定義之後的程式。
 
-分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`semantic-tokens`、`indent-guides`、`sticky-scroll` 與 `git-gutter`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
+分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`semantic-tokens`、`indent-guides`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
 
 ```lisp
 (set-buffer-option 'tab-width 8)            ; 目前顯示的分頁自己的值
@@ -192,6 +192,15 @@ flash.nvim 的其他功能也使用同樣的標記：
   (fn (path)
     (when (= (buffer-language) "sql")
       (set-buffer-option 'format-on-save false))))
+```
+
+`on-filetype` 能更簡潔地做到同樣的事：每當某個類型的檔案出現時（在 `buffer-entered` 之後），就以檔案路徑呼叫函式。類型可以是副檔名（大小寫不拘，有沒有點都可以），連 med 沒有對應語言的檔案也適用；也可以是 `buffer-language` 所給的語言名稱：
+
+```lisp
+(on-filetype '("v" "sv")                    ; Verilog：<= 不顯示成 ≤
+  (fn (path) (set-buffer-option 'ligatures false)))
+(on-filetype 'sql
+  (fn (path) (set-buffer-option 'format-on-save false)))
 ```
 
 命令也可以寫在那裡。命令是一個不帶引數的函式，從此就是一個和其他名稱無異的名稱：可用於按鍵、命令列，以及 `run`，後者以命令列認得的任何名稱執行命令。

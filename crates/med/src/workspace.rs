@@ -1135,10 +1135,11 @@ impl Workspace {
         };
         let mode_now = med_lisp::Value::symbol(crate::buffer_api::mode_name(now.mode));
         if same.is_none() {
-            let path = path.map_or(med_lisp::Value::Nil, |path| {
+            let value = path.as_ref().map_or(med_lisp::Value::Nil, |path| {
                 med_lisp::Value::from(path.display().to_string())
             });
-            script::run_hook("buffer-entered", vec![path], window, cx);
+            script::run_hook("buffer-entered", vec![value], window, cx);
+            script::run_filetype(path.as_deref(), &language, window, cx);
         }
         if text {
             script::run_hook("buffer-changed", Vec::new(), window, cx);

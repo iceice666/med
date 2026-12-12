@@ -155,7 +155,13 @@ impl Settings {
     /// The font the editor's text is drawn in; `mono`, the theme's
     /// monospace family, where no family is set.
     pub fn editor_font(&self, mono: &SharedString) -> Font {
-        self.font(self.font_family.as_ref().unwrap_or(mono))
+        self.editor_font_with(mono, self.ligatures)
+    }
+
+    /// The editor's font with ligatures on or off whatever `ligatures`
+    /// says: a tab's own, from `set-buffer-option`.
+    pub fn editor_font_with(&self, mono: &SharedString, ligatures: bool) -> Font {
+        self.font(self.font_family.as_ref().unwrap_or(mono), ligatures)
     }
 
     /// The font of the terminal: its own family, else the editor's.
@@ -164,16 +170,16 @@ impl Settings {
             .terminal_font_family
             .as_ref()
             .or(self.font_family.as_ref());
-        self.font(family.unwrap_or(mono))
+        self.font(family.unwrap_or(mono), self.ligatures)
     }
 
     pub fn terminal_font_size(&self) -> f32 {
         self.terminal_font_size.unwrap_or(self.font_size)
     }
 
-    fn font(&self, family: &SharedString) -> Font {
+    fn font(&self, family: &SharedString, ligatures: bool) -> Font {
         let mut features = self.font_features.clone();
-        if !self.ligatures {
+        if !ligatures {
             features.retain(|(tag, _)| tag != "calt" && tag != "liga");
             features.extend([("calt".into(), 0), ("liga".into(), 0)]);
         }

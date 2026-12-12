@@ -362,7 +362,7 @@ file defines it again.
 A tab can have options of its own as well: `tab-width`,
 `relative-number`, `format-on-save`, `auto-pairs`, `scroll-off`,
 `cursor-line`, `color-column`, `wrap`, `inlay-hints`, `semantic-tokens`,
-`indent-guides`, `sticky-scroll` and `git-gutter` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
+`indent-guides`, `sticky-scroll`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
 every tab, until it is reset. With
 `buffer-entered`, which is told of every file that comes up, and
 `buffer-language`, an option can go by the language:
@@ -376,6 +376,19 @@ every tab, until it is reset. With
   (fn (path)
     (when (= (buffer-language) "sql")
       (set-buffer-option 'format-on-save false))))
+```
+
+`on-filetype` does the same in fewer words. Its function is called with
+the path each time a file of one of the types comes up, after
+`buffer-entered`. A type is an extension (any case, with or without the
+dot), which works for files med has no language for, or a language as
+`buffer-language` names it:
+
+```lisp
+(on-filetype '("v" "sv")                    ; Verilog: <= is not ≤
+  (fn (path) (set-buffer-option 'ligatures false)))
+(on-filetype 'sql
+  (fn (path) (set-buffer-option 'format-on-save false)))
 ```
 
 A command can be written there too. It is a function of no arguments, and

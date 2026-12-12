@@ -542,6 +542,9 @@ And it is told what happens, with `add-hook`:
 | `mode-changed` | the editor went into another mode: the mode |
 | `diagnostics-changed` | a language server has news of a file: its path |
 
+`(on-filetype types function)` is `buffer-entered` for files of some
+types only: an extension or a language, as in [keys.md](keys.md).
+
 [`examples/todo.mlisp`](../examples/todo.mlisp) is a short program made of
 these: it reads the text once it has changed, puts a sign on the lines
 that say TODO, and has two commands that move the cursor.
