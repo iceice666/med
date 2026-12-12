@@ -46,6 +46,8 @@ fn wrappers(lang: &str) -> &'static [&'static str] {
             "fn __med() {\n{};\n}",
             "type __Med = {};",
             "impl __Med {\n{}\n}",
+            // Arms of a `match`, one or more.
+            "fn __med() {\nmatch () {\n{}\n}\n}",
         ],
         "go" => &[
             "package __med\n{}",
@@ -818,6 +820,41 @@ fn main() {
         assert_eq!(
             found("rust", "let $a$ = $x$; let $b$ = $y$;", RUST),
             ["let a = first().unwrap();\n    let b = second(1, 2).unwrap();",]
+        );
+    }
+
+    #[test]
+    fn arms_of_a_match() {
+        let rust = "\
+fn f(op: Opcode) -> u8 {
+    match op {
+        Opcode::Add => todo!(),
+        Opcode::Sub => { 1 }
+        Opcode::Mul => todo!(),
+        Opcode::Div => todo!()
+    }
+}
+";
+        // The last arm, with no comma, is found as the others are.
+        assert_eq!(
+            found("rust", "Opcode::$var$ => todo!(),", rust),
+            [
+                "Opcode::Add => todo!(),",
+                "Opcode::Mul => todo!(),",
+                "Opcode::Div => todo!()",
+            ]
+        );
+        assert_eq!(
+            found("rust", "Opcode::$var$ => { $body*$ }", rust),
+            ["Opcode::Sub => { 1 }"]
+        );
+        assert_eq!(
+            found("rust", "Opcode::Add => $a$, Opcode::Sub => $b$", rust),
+            ["Opcode::Add => todo!(),\n        Opcode::Sub => { 1 }"]
+        );
+        assert_eq!(
+            replaced("rust", "Opcode::Mul => todo!(),", "Opcode::Mul => 3,", rust),
+            rust.replace("Opcode::Mul => todo!(),", "Opcode::Mul => 3,")
         );
     }
 
