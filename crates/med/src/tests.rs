@@ -1207,7 +1207,7 @@ fn the_init_file_gives_options_by_language(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn on_filetype_runs_for_files_of_its_types(cx: &mut TestAppContext) {
-    // By extension, for files of no language med knows (Verilog), and by
+    // By extension, whatever language med reads the file as, and by
     // language; each called with the path of the file entered.
     let project = Project::new(&[
         ("top.v", "a <= b;\n"),
@@ -10118,8 +10118,8 @@ fn keeps_the_session_of_a_project(cx: &mut TestAppContext) {
     assert!(message.starts_with("Session not restored"), "{message}");
 }
 
-/// A language med knows only by name, from the init file: its files are
-/// of it, and comment and indent as it says.
+/// A language from the init file, over med's own of that name: its files
+/// are of it, and comment and indent as it says.
 #[gpui::test]
 fn a_program_names_a_language_and_its_servers(cx: &mut TestAppContext) {
     let project = Project::new(&[("main.dart", "void main() {}\n"), ("a.rs", "fn a() {}\n")]);
@@ -10155,6 +10155,32 @@ fn a_program_names_a_language_and_its_servers(cx: &mut TestAppContext) {
     assert_eq!(
         dart[0].settings,
         serde_json::json!({ "dart": { "lineLength": 100 } })
+    );
+
+    // A language can be highlighted with the grammar of one of med's,
+    // named by the grammar or by a language read with it.
+    lisp(
+        r#"(deflanguage "jsonl" :extensions '("jsonl") :grammar "json")"#,
+        cx,
+    );
+    lisp(
+        r#"(deflanguage "vams" :extensions '("vams") :grammar "verilog")"#,
+        cx,
+    );
+    cx.update(|_, cx| {
+        let jsonl =
+            crate::lsp_config::lang_for_path(std::path::Path::new("/p/a.jsonl"), cx).unwrap();
+        assert_eq!((jsonl.name, jsonl.grammar), ("jsonl", "json"));
+        let vams = crate::lsp_config::lang_for_path(std::path::Path::new("/p/a.vams"), cx).unwrap();
+        assert_eq!(vams.grammar, "systemverilog");
+        assert!(
+            crate::syntax::Syntax::new(vams, &med_core::Buffer::new("module m; endmodule"))
+                .is_some()
+        );
+    });
+    assert!(
+        eval_in(&ws, r#"(deflanguage "x" :grammar "nope")"#, cx)
+            .contains("there is no grammar nope")
     );
 
     // A new server needs a command and languages; options are checked.

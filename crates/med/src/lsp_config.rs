@@ -11,9 +11,10 @@
 //!   :languages '("javascript" "typescript" "tsx")
 //!   :settings "{\"validate\": \"on\"}")      ; JSON, as a server's docs write it
 //!
-//! (deflanguage "dart" :extensions '("dart") :comment "//" :tab-width 2)
-//! (lsp-server "dartls" :command "dart" :args '("language-server" "--protocol=lsp")
-//!   :languages '("dart"))
+//! (deflanguage "gdscript" :extensions '("gd") :comment "#" :tab-width 4)
+//! (lsp-server "godot" :command "nc" :args '("localhost" "6005")
+//!   :languages '("gdscript"))
+//! (deflanguage "jsonl" :extensions '("jsonl") :grammar "json")
 //!
 //! (lsp-servers)                               ; ((:name :command :args :languages :enabled)...)
 //! ```
@@ -109,6 +110,14 @@ fn builtin_servers() -> Vec<ServerConfig> {
         server("vscode-css-language-server", &["--stdio"], &["css"]),
         server("yaml-language-server", &["--stdio"], &["yaml"]),
         server("bash-language-server", &["start"], &["bash"]),
+        server("verible-verilog-ls", &[], &["verilog", "systemverilog"]),
+        server("vhdl_ls", &[], &["vhdl"]),
+        server("haskell-language-server-wrapper", &["--lsp"], &["haskell"]),
+        server("ocamllsp", &[], &["ocaml", "ocaml-interface"]),
+        server("docker-langserver", &["--stdio"], &["dockerfile"]),
+        server("lemminx", &[], &["xml"]),
+        server("elm-language-server", &[], &["elm"]),
+        server("glsl_analyzer", &[], &["glsl"]),
     ]
 }
 
@@ -425,8 +434,9 @@ pub fn define_functions(interp: &mut Interp) {
     });
 
     // (deflanguage name :extensions (...) :filenames (...) :lsp-id id
-    //   :comment c :tab-width n :expand-tab b): a language for files med
-    // does not know, or more files for one it does.
+    //   :comment c :tab-width n :expand-tab b :grammar g): a language for
+    // files med does not know, or more files for one it does; highlighted
+    // with the grammar of one of med's languages, if it is given one.
     interp.define_native("deflanguage", Arity::at_least(1), |call, args| {
         let name = word(&args[0])
             .filter(|n| !n.is_empty())
@@ -442,6 +452,7 @@ pub fn define_functions(interp: &mut Interp) {
         let mut comment = known.and_then(|l| l.line_comment).map(str::to_string);
         let mut tab_width = known.map_or(4, |l| l.tab_width);
         let mut expand_tab = known.is_none_or(|l| l.expand_tab);
+        let mut grammar = known.map(|l| l.grammar);
         for (option, value) in options("deflanguage", &args[1..])? {
             match option.as_str() {
                 "extensions" => {
@@ -467,16 +478,34 @@ pub fn define_functions(interp: &mut Interp) {
                         .ok_or_else(|| wrong("deflanguage", "a tab width from 1 to 16", value))?
                 }
                 "expand-tab" => expand_tab = value.is_truthy(),
+                "grammar" => {
+                    grammar = match value {
+                        Value::Nil => None,
+                        v => {
+                            let name =
+                                word(v).ok_or_else(|| wrong("deflanguage", "a grammar", v))?;
+                            let Some(grammar) = syntax::grammar_for(&name) else {
+                                return Err(failed(format!(
+                                    "deflanguage: there is no grammar {name}"
+                                )));
+                            };
+                            Some(grammar)
+                        }
+                    }
+                }
                 other => {
                     return Err(failed(format!(
                         "deflanguage: {other} is not an option \
-                         (extensions filenames lsp-id comment tab-width expand-tab)"
+                         (extensions filenames lsp-id comment tab-width expand-tab grammar)"
                     )));
                 }
             }
         }
+        let name = leak(name);
         let lang = LangInfo {
-            name: leak(name),
+            name,
+            // None, the name: a grammar of that name, if there is one.
+            grammar: grammar.unwrap_or(name),
             lsp_id: leak(lsp_id),
             extensions: leak_all(extensions),
             filenames: leak_all(filenames),
@@ -605,11 +634,12 @@ mod tests {
     #[test]
     fn languages_a_program_names_come_first() {
         let mut config = LspConfig::default();
-        assert!(config.lang_for_path(Path::new("/p/main.dart")).is_none());
+        assert!(config.lang_for_path(Path::new("/p/main.gd")).is_none());
         config.set_language(LangInfo {
-            name: "dart",
-            lsp_id: "dart",
-            extensions: &["dart"],
+            name: "gdscript",
+            grammar: "gdscript",
+            lsp_id: "gdscript",
+            extensions: &["gd"],
             filenames: &[],
             line_comment: Some("//"),
             tab_width: 2,
@@ -617,9 +647,9 @@ mod tests {
         });
         assert_eq!(
             config
-                .lang_for_path(Path::new("/p/main.dart"))
+                .lang_for_path(Path::new("/p/main.gd"))
                 .map(|l| l.name),
-            Some("dart")
+            Some("gdscript")
         );
         // med's own are still there.
         assert_eq!(

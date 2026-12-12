@@ -14,8 +14,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 pub struct LangInfo {
-    /// Name in the grammar registry, also shown in the status bar.
+    /// Shown in the status bar, and given by `buffer-language`.
     pub name: &'static str,
+    /// The grammar it is parsed and highlighted with, by its name in
+    /// [`load_grammar`]: the language's own name, or another's that reads
+    /// it as well (Verilog as SystemVerilog).
+    pub grammar: &'static str,
     /// LSP `languageId`.
     pub lsp_id: &'static str,
     pub extensions: &'static [&'static str],
@@ -34,6 +38,7 @@ const fn lang(
 ) -> LangInfo {
     LangInfo {
         name,
+        grammar: name,
         lsp_id,
         extensions,
         filenames: &[],
@@ -116,7 +121,151 @@ static LANGS: &[LangInfo] = &[
         expand_tab: false,
         ..lang("make", "makefile", &["mk"], Some("#"), 4)
     },
+    // SystemVerilog is a superset of Verilog: one grammar reads both.
+    LangInfo {
+        grammar: "systemverilog",
+        ..lang("verilog", "verilog", &["v", "vh"], Some("//"), 2)
+    },
+    lang(
+        "systemverilog",
+        "systemverilog",
+        &["sv", "svh"],
+        Some("//"),
+        2,
+    ),
+    lang("vhdl", "vhdl", &["vhd", "vhdl"], Some("--"), 2),
+    lang("haskell", "haskell", &["hs"], Some("--"), 2),
+    lang("ocaml", "ocaml", &["ml"], None, 2),
+    lang("ocaml-interface", "ocaml.interface", &["mli"], None, 2),
+    LangInfo {
+        filenames: &["Dockerfile", "Containerfile"],
+        ..lang(
+            "dockerfile",
+            "dockerfile",
+            &["dockerfile", "containerfile"],
+            Some("#"),
+            4,
+        )
+    },
+    lang(
+        "xml",
+        "xml",
+        &["xml", "svg", "xsd", "xsl", "xslt", "plist"],
+        None,
+        2,
+    ),
+    lang("dart", "dart", &["dart"], Some("//"), 2),
+    lang("erlang", "erlang", &["erl", "hrl"], Some("%"), 4),
+    lang("r", "r", &["r"], Some("#"), 2),
+    lang("elm", "elm", &["elm"], Some("--"), 4),
+    lang("gleam", "gleam", &["gleam"], Some("//"), 2),
+    LangInfo {
+        filenames: &[".editorconfig", ".gitconfig"],
+        ..lang("ini", "ini", &["ini", "cfg"], Some(";"), 4)
+    },
+    lang(
+        "glsl",
+        "glsl",
+        &["glsl", "vert", "frag", "geom", "comp", "tesc", "tese"],
+        Some("//"),
+        4,
+    ),
+    lang(
+        "powershell",
+        "powershell",
+        &["ps1", "psm1", "psd1"],
+        Some("#"),
+        4,
+    ),
 ];
+
+/// Grammars of med's own, not gpui-component's: each with its highlight
+/// query, by the name a [`LangInfo::grammar`] gives.
+fn own_grammar(name: &str) -> Option<(tree_sitter::Language, &'static str)> {
+    use tree_sitter::Language;
+    Some(match name {
+        "nix" => (
+            Language::from(tree_sitter_nix::LANGUAGE),
+            tree_sitter_nix::HIGHLIGHTS_QUERY,
+        ),
+        // med-lisp reads as Scheme; the query is ours, for its own forms.
+        "mlisp" => (
+            Language::from(tree_sitter_scheme::LANGUAGE),
+            include_str!("mlisp-highlights.scm"),
+        ),
+        "systemverilog" => (
+            Language::from(tree_sitter_systemverilog::LANGUAGE),
+            // Shipped with the crate, but not exported.
+            include_str!("systemverilog-highlights.scm"),
+        ),
+        "vhdl" => (
+            Language::from(tree_sitter_vhdl::LANGUAGE),
+            tree_sitter_vhdl::HIGHLIGHTS_QUERY,
+        ),
+        "haskell" => (
+            Language::from(tree_sitter_haskell::LANGUAGE),
+            tree_sitter_haskell::HIGHLIGHTS_QUERY,
+        ),
+        "ocaml" => (
+            Language::from(tree_sitter_ocaml::LANGUAGE_OCAML),
+            tree_sitter_ocaml::HIGHLIGHTS_QUERY,
+        ),
+        "ocaml-interface" => (
+            Language::from(tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE),
+            tree_sitter_ocaml::HIGHLIGHTS_QUERY,
+        ),
+        "dockerfile" => (
+            Language::from(tree_sitter_containerfile::LANGUAGE),
+            tree_sitter_containerfile::HIGHLIGHTS_QUERY,
+        ),
+        "xml" => (
+            Language::from(tree_sitter_xml::LANGUAGE_XML),
+            tree_sitter_xml::XML_HIGHLIGHT_QUERY,
+        ),
+        "dart" => (
+            Language::from(tree_sitter_dart::LANGUAGE),
+            tree_sitter_dart::HIGHLIGHTS_QUERY,
+        ),
+        "erlang" => (
+            Language::from(tree_sitter_erlang::LANGUAGE),
+            tree_sitter_erlang::HIGHLIGHTS_QUERY,
+        ),
+        "r" => (
+            Language::from(tree_sitter_r::LANGUAGE),
+            tree_sitter_r::HIGHLIGHTS_QUERY,
+        ),
+        "elm" => (
+            Language::from(tree_sitter_elm::LANGUAGE),
+            tree_sitter_elm::HIGHLIGHTS_QUERY,
+        ),
+        "gleam" => (
+            Language::from(tree_sitter_gleam::LANGUAGE),
+            tree_sitter_gleam::HIGHLIGHT_QUERY,
+        ),
+        "ini" => (
+            Language::from(tree_sitter_ini::LANGUAGE),
+            tree_sitter_ini::HIGHLIGHTS_QUERY,
+        ),
+        "glsl" => (
+            Language::from(tree_sitter_glsl::LANGUAGE_GLSL),
+            tree_sitter_glsl::HIGHLIGHTS_QUERY,
+        ),
+        "powershell" => (
+            Language::from(tree_sitter_powershell::LANGUAGE),
+            tree_sitter_powershell::HIGHLIGHTS_QUERY,
+        ),
+        _ => return None,
+    })
+}
+
+/// The grammar `deflanguage :grammar` means by `name`: that of one of
+/// med's languages, by the language's name or the grammar's. `None` if
+/// there is none, or it does not load.
+pub fn grammar_for(name: &str) -> Option<&'static str> {
+    let lang = (LANGS.iter().find(|lang| lang.name == name))
+        .or_else(|| LANGS.iter().find(|lang| lang.grammar == name))?;
+    grammar(lang.grammar).map(|_| lang.grammar)
+}
 
 /// One of med's own languages, by name.
 pub fn lang_named(name: &str) -> Option<&'static LangInfo> {
@@ -138,20 +287,12 @@ struct Grammar {
 }
 
 fn load_grammar(name: &str) -> Option<Grammar> {
-    let (language, highlights) = if name == "nix" {
-        (
-            tree_sitter::Language::from(tree_sitter_nix::LANGUAGE),
-            tree_sitter_nix::HIGHLIGHTS_QUERY.to_string(),
-        )
-    } else if name == "mlisp" {
-        // med-lisp reads as Scheme; the query is ours, for its own forms.
-        (
-            tree_sitter::Language::from(tree_sitter_scheme::LANGUAGE),
-            include_str!("mlisp-highlights.scm").to_string(),
-        )
-    } else {
-        let config = LanguageRegistry::singleton().language(name)?;
-        (config.language?, config.highlights.to_string())
+    let (language, highlights) = match own_grammar(name) {
+        Some((language, highlights)) => (language, highlights.to_string()),
+        None => {
+            let config = LanguageRegistry::singleton().language(name)?;
+            (config.language?, config.highlights.to_string())
+        }
     };
     let query = Query::new(&language, &highlights).ok()?;
     Some(Grammar { language, query })
@@ -170,7 +311,7 @@ fn grammar(name: &'static str) -> Option<Arc<Grammar>> {
 
 /// The grammar of one of med's languages, to parse with.
 pub(crate) fn language(lang: &'static LangInfo) -> Option<tree_sitter::Language> {
-    grammar(lang.name).map(|grammar| grammar.language.clone())
+    grammar(lang.grammar).map(|grammar| grammar.language.clone())
 }
 
 struct RopeProvider<'a>(&'a Rope);
@@ -355,7 +496,7 @@ fn body_of(node: Node) -> Option<Node> {
 
 impl Syntax {
     pub fn new(lang: &'static LangInfo, buf: &Buffer) -> Option<Self> {
-        let grammar = grammar(lang.name)?;
+        let grammar = grammar(lang.grammar)?;
         let mut parser = Parser::new();
         parser.set_language(&grammar.language).ok()?;
         let tree = parse(&mut parser, buf.rope(), None);
@@ -807,6 +948,59 @@ mod tests {
                 lang.name
             );
         }
+    }
+
+    /// med's own grammars find their files and highlight a word of each.
+    #[test]
+    fn highlights_the_languages_of_its_own_grammars() {
+        for (file, text, needle, name) in [
+            ("top.v", "module top; endmodule\n", "module", "keyword"),
+            (
+                "a.sv",
+                "module a; logic x; endmodule\n",
+                "module",
+                "keyword",
+            ),
+            (
+                "a.vhd",
+                "-- c\nentity e is end entity;\n",
+                "-- c",
+                "comment",
+            ),
+            ("a.hs", "-- c\nmain = pure ()\n", "-- c", "comment"),
+            ("a.ml", "let x = 1\n", "let", "keyword"),
+            ("a.mli", "val x : int\n", "val", "keyword"),
+            ("Dockerfile", "FROM alpine\n", "FROM", "keyword"),
+            ("a.xml", "<a>x</a>\n", "a", "tag"),
+            ("a.dart", "// c\nvoid main() {}\n", "// c", "comment"),
+            ("a.erl", "% c\n-module(a).\n", "% c", "comment"),
+            ("a.R", "# c\nx <- 1\n", "# c", "comment"),
+            ("a.elm", "-- c\nmodule A exposing (..)\n", "-- c", "comment"),
+            ("a.gleam", "// c\npub fn a() { 1 }\n", "// c", "comment"),
+            (".editorconfig", "; c\n[*]\n", "; c", "comment"),
+            ("a.frag", "// c\nvoid main() {}\n", "// c", "comment"),
+            ("a.ps1", "# c\n$x = 1\n", "# c", "comment"),
+        ] {
+            let lang = lang_for_path(Path::new(file)).unwrap_or_else(|| panic!("{file}"));
+            let buf = Buffer::new(text);
+            let syntax = Syntax::new(lang, &buf).unwrap_or_else(|| panic!("{file}"));
+            // What starts there: some grammars take a comment's line end too.
+            let start = text.find(needle).unwrap();
+            let names: Vec<String> = (syntax.captures(&buf, 0..buf.len_bytes()).into_iter())
+                .filter(|c| c.range.start == start)
+                .map(|c| syntax.capture_names()[c.index as usize].to_string())
+                .collect();
+            assert!(
+                names
+                    .iter()
+                    .any(|n| n == name || n.starts_with(&format!("{name}."))),
+                "{file}: {needle} is {names:?}"
+            );
+        }
+        assert_eq!(lang_for_path(Path::new("top.v")).unwrap().name, "verilog");
+        assert_eq!(grammar_for("verilog"), Some("systemverilog"));
+        assert_eq!(grammar_for("json"), Some("json"));
+        assert_eq!(grammar_for("nope"), None);
     }
 
     #[test]

@@ -460,19 +460,21 @@ true}}` and any other list an array, or as a JSON string, as a server's
 documentation has them. `:enabled false` keeps a server from starting.
 
 A language med does not know is named with `deflanguage`, which gives its
-files a language for `buffer-language` and its servers, though no
-highlighting:
+files a language for `buffer-language` and its servers. It has no
+highlighting unless `:grammar` names one of med's languages (or its
+grammar) to read it with:
 
 ```lisp
-(deflanguage "dart" :extensions '("dart") :comment "//" :tab-width 2)
-(lsp-server "dartls" :command "dart" :args '("language-server" "--protocol=lsp")
-  :languages '("dart"))
+(deflanguage "gdscript" :extensions '("gd") :comment "#" :tab-width 4)
+(lsp-server "godot" :command "nc" :args '("localhost" "6005")
+  :languages '("gdscript"))
+(deflanguage "jsonl" :extensions '("jsonl") :grammar "json")
 ```
 
 Its options are `:extensions`, `:filenames` (`"Justfile"`), `:lsp-id` (the
 `languageId` servers are told, the name by default), `:comment`,
-`:tab-width` and `:expand-tab`. Named after one of med's languages, it
-adds to that one's files and keeps its highlighting.
+`:tab-width`, `:expand-tab` and `:grammar`. Named after one of med's
+languages, it adds to that one's files and keeps its highlighting.
 
 Every server of a file's language serves it, in the order they were set
 up, but of med's own that are alternatives, as the three for Python, the
