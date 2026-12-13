@@ -163,7 +163,7 @@
       (image "https://example.com/logo.svg" :height 32))))
 ```
 
-`(image-size src)` 回傳檔案或 `data:` URL 中圖片的 `(寬 高)`，只讀檔案開頭；網路上的圖片、SVG，或不是圖片的檔案回傳 `nil`。版面可以用它縮放圖片，例如 `(image src :width (* 2 (first size)) :height (* 2 (nth 1 size)))`。
+`(image-size src)` 回傳檔案或 `data:` URL 中圖片的 `(寬 高)`，只讀檔案開頭；網路上的圖片，或不是圖片的檔案回傳 `nil`。SVG 的大小就是它畫出來的大小，取自 `width` 和 `height`，沒有的話取自 `viewBox`。版面可以用它縮放圖片，例如 `(image src :width (* 2 (first size)) :height (* 2 (nth 1 size)))`。
 
 面板會保留它載入過的圖片，直到面板關閉；分頁的則保留到分頁關閉。med 重新讀取硬碟時（視窗回到前景、`workspace.sync`、med 寫入檔案），檔案有變動的圖片會重新載入。會動的圖片（gif、webp）在視窗位於前景時會播放，而且每播一格就會呼叫一次面板的版面，大約每秒一百次：這種面板的版面要寫得快。面板中 `markdown` 的圖片也從專案資料夾找起。
 

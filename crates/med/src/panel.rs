@@ -687,8 +687,8 @@ pub(crate) fn define_functions(interp: &mut Interp) {
     });
 
     // (image-size src): (width height) of the picture `image` would draw
-    // for `src`, read from the start of its file; nil for one on the web,
-    // or that cannot be read.
+    // for `src`, read from the start of its file (all of it for an SVG);
+    // nil for one on the web, or that cannot be read.
     interp.define_native("image-size", 1, |call, args| {
         let root = script::project_root(script::app(call)?).unwrap_or_default();
         let size = PreviewImages::from_dir(root).size(&args[0].display());

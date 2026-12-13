@@ -93,19 +93,43 @@ impl PreviewImages {
         changed
     }
 
-    /// How wide and high the picture at `url` is, read from the start of
-    /// its file. `None` for one on the web, or that is none.
+    /// How wide and high the picture at `url` is: read from the start of
+    /// its file, or for an SVG from all of it. `None` for one on the web,
+    /// or that is none.
     pub fn size(&self, url: &str) -> Option<(usize, usize)> {
-        let size = match place(&self.dir, url) {
-            Place::File(path) => imagesize::size(path).ok()?,
+        match place(&self.dir, url) {
+            Place::File(path) => match imagesize::size(&path) {
+                Ok(size) => Some((size.width, size.height)),
+                Err(_) if is_svg_path(&path) => svg_size(&std::fs::read(&path).ok()?),
+                Err(_) => None,
+            },
             Place::Data => {
                 let (bytes, _) = data_url::DataUrl::process(url).ok()?.decode_to_vec().ok()?;
-                imagesize::blob_size(&bytes).ok()?
+                match imagesize::blob_size(&bytes) {
+                    Ok(size) => Some((size.width, size.height)),
+                    Err(_) => svg_size(&bytes),
+                }
             }
-            Place::Uri => return None,
-        };
-        Some((size.width, size.height))
+            Place::Uri => None,
+        }
     }
+}
+
+/// Whether the file at `path` is named as an SVG, compressed or not.
+fn is_svg_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz"))
+}
+
+/// The size an SVG is drawn at, as GPUI draws it: from its `width` and
+/// `height`, or its `viewBox` without them, in pixels and rounded up.
+/// `None` for what is no SVG.
+fn svg_size(bytes: &[u8]) -> Option<(usize, usize)> {
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    let size = tree.size();
+    let (width, height) = (size.width().ceil(), size.height().ceil());
+    (width >= 1.0 && height >= 1.0).then_some((width as usize, height as usize))
 }
 
 /// When the file at `path` was last changed, if it is there.
@@ -253,6 +277,56 @@ mod tests {
         assert_eq!(images.size("a.png"), None);
         assert_eq!(images.size("https://e.com/a.png"), None);
         assert_eq!(images.size("data:text/plain,hello"), None);
+    }
+
+    #[test]
+    fn the_size_of_an_svg_is_the_size_it_is_drawn_at() {
+        let images = PreviewImages::from_dir(PathBuf::from("/nowhere"));
+        let svg = |body: &str| {
+            let encoded =
+                percent_encoding::utf8_percent_encode(body, percent_encoding::NON_ALPHANUMERIC);
+            images.size(&format!("data:image/svg+xml,{encoded}"))
+        };
+        let xmlns = r#"xmlns="http://www.w3.org/2000/svg""#;
+        assert_eq!(
+            svg(&format!(r#"<svg {xmlns} width="300" height="120"/>"#)),
+            Some((300, 120))
+        );
+        // Only a viewBox: as large as it.
+        assert_eq!(
+            svg(&format!(r#"<svg {xmlns} viewBox="0 0 640 480"/>"#)),
+            Some((640, 480))
+        );
+        // Points, as Graphviz writes them, are pixels at 96 to the inch.
+        assert_eq!(
+            svg(&format!(r#"<svg {xmlns} width="75pt" height="30pt"/>"#)),
+            Some((100, 40))
+        );
+        assert_eq!(
+            svg(&format!(r#"<svg {xmlns} width="10.2" height="3"/>"#)),
+            Some((11, 3))
+        );
+        assert_eq!(svg("<html></html>"), None);
+    }
+
+    #[test]
+    fn an_svg_files_size_is_read_whole() {
+        let dir = std::env::temp_dir().join(format!("med-svg-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A comment first, as netlistsvg and Graphviz write: longer than
+        // any start a picture's size is read from.
+        let svg = format!(
+            "<?xml version=\"1.0\"?>\n<!-- {} -->\n\
+             <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"812\" height=\"304\"/>\n",
+            "x".repeat(4096)
+        );
+        std::fs::write(dir.join("top.svg"), &svg).unwrap();
+        std::fs::write(dir.join("top.txt"), &svg).unwrap();
+        let images = PreviewImages::from_dir(dir.clone());
+        assert_eq!(images.size("top.svg"), Some((812, 304)));
+        // Only a file named as an SVG is read as one.
+        assert_eq!(images.size("top.txt"), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

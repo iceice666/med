@@ -2620,6 +2620,11 @@ fn a_panels_images_are_its_own(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "a\n")]);
     fs::write(project.path("shot.png"), decoded(PNG)).unwrap();
     fs::write(project.path("other.png"), decoded(PNG)).unwrap();
+    fs::write(
+        project.path("chart.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="90pt" height="30pt"/>"#,
+    )
+    .unwrap();
     let (ws, cx) = open(&project, &["a.txt"], cx);
     let eval = |source: &str, cx: &mut VisualTestContext| {
         let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2639,6 +2644,7 @@ fn a_panels_images_are_its_own(cx: &mut TestAppContext) {
     // How large a picture is, without drawing it.
     assert_eq!(eval(r#"(image-size "shot.png")"#, cx), "(1 1)");
     assert_eq!(eval(&format!("(image-size {WIDE_PNG:?})"), cx), "(2 1)");
+    assert_eq!(eval(r#"(image-size "chart.svg")"#, cx), "(120 40)");
     assert_eq!(eval(r#"(image-size "gone.png")"#, cx), "nil");
     assert_eq!(eval(r#"(image-size "https://e.com/a.png")"#, cx), "nil");
 

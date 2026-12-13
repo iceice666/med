@@ -311,7 +311,8 @@ loaded says so. `:hover` and `:on-click` are as for anything else.
 
 `(image-size src)` is `(width height)` of the picture in a file or a
 `data:` URL, read from the start of the file, or `nil`: for one on the
-web, an SVG, or what is no picture. A layout scales a picture by it, as
+web, or what is no picture. An SVG's is the size it is drawn at, from
+its `width` and `height` or else its `viewBox`. A layout scales a picture by it, as
 `(image src :width (* 2 (first size)) :height (* 2 (nth 1 size)))`.
 
 A panel keeps the pictures it has loaded until it is closed, or for a

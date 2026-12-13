@@ -4096,6 +4096,7 @@ dependencies = [
  "tree-sitter-systemverilog",
  "tree-sitter-vhdl",
  "tree-sitter-xml",
+ "usvg 0.46.0",
 ]
 
 [[package]]
