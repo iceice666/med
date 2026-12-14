@@ -880,6 +880,22 @@ impl Vim {
         }
     }
 
+    /// What was last selected, as `start..end` chars, if anything was:
+    /// what `gv` selects again. Of a block, from its first char to its
+    /// last.
+    pub fn last_selection(&self, buf: &Buffer) -> Option<(usize, usize)> {
+        let (anchor, cursor, mode) = self.last_visual?;
+        let (s, e) = minmax(anchor, cursor);
+        let (s, e) = match mode {
+            Mode::VisualLine => (
+                buf.line_start(buf.line_of(s)),
+                buf.line_end(buf.line_of(e)) + 1,
+            ),
+            _ => (s, e + 1),
+        };
+        Some((s.min(buf.len_chars()), e.min(buf.len_chars())))
+    }
+
     /// Everything selected, as `start..end` chars: one range, or in
     /// blockwise visual mode one for each line of the block.
     pub fn selections(&self, buf: &Buffer) -> Vec<(usize, usize)> {

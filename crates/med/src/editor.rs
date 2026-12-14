@@ -562,6 +562,10 @@ pub(crate) fn apply_edits(
         .collect();
     // From the end, so that no edit moves one still to be made.
     resolved.sort_by_key(|edit| std::cmp::Reverse((edit.0, edit.1)));
+    // The same text put for the same text twice is put once: rust-analyzer
+    // says a place twice when a macro uses what is there twice. Text put
+    // in twice at one place, for none, may be meant twice.
+    resolved.dedup_by(|a, b| a == b && a.0 != a.1);
 
     let point = buf.offset_to_point(cursor);
     let (mut applied, mut shifted, mut inside) = (0, cursor as isize, false);
@@ -4040,6 +4044,70 @@ impl Editor {
                     cx.notify();
                 }
                 Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
+            })
+            .ok();
+        }));
+    }
+
+    /// Make code of one shape into code of another, by rust-analyzer,
+    /// as `rule` says: `foo($a, $b) ==>> ($a).foo($b)`. Wherever it is in
+    /// the project, or (`selected`) only in what was last selected. With
+    /// no rule, it is asked for: the `:` line is opened for it, for the
+    /// selection when there is one.
+    fn ssr(&mut self, rule: &str, selected: bool, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let rule = rule.trim();
+        if rule.is_empty() {
+            let start = match self.vim.mode.is_visual() {
+                true => "ssr! ",
+                false => "ssr ",
+            };
+            self.vim.open_prompt(':');
+            self.vim.set_cmdline_text(start);
+            self.after_change(cx);
+            return;
+        }
+        let within = match (selected, self.vim.last_selection(&self.buf)) {
+            (false, _) => Vec::new(),
+            (true, Some((start, end))) => {
+                vec![lsp::Range::new(
+                    self.lsp_position(start),
+                    self.lsp_position(end),
+                )]
+            }
+            (true, None) => {
+                cx.emit(EditorEvent::Message("Nothing was selected".into()));
+                return;
+            }
+        };
+        let position = self.lsp_position(self.vim.cursor);
+        let Some(request) = lsp.read(cx).ssr(path, position, rule, &within) else {
+            cx.emit(EditorEvent::Message(NO_RUST_ANALYZER.into()));
+            return;
+        };
+        let version = self.buf.version();
+        let rule = rule.to_string();
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let found = request.await;
+            this.update(cx, |this, cx| {
+                let edit = match found {
+                    Ok(edit) => edit.unwrap_or_default(),
+                    Err(error) => {
+                        cx.emit(EditorEvent::Message(format!("{error:#}")));
+                        return;
+                    }
+                };
+                // The places are of the text as it was when asked.
+                if this.buf.version() != version {
+                    let changed = "The text changed meanwhile: nothing was replaced";
+                    cx.emit(EditorEvent::Message(changed.into()));
+                } else if crate::lsp::edit_steps(edit.clone()).is_empty() {
+                    cx.emit(EditorEvent::Message(format!("Nothing matches {rule}")));
+                } else {
+                    cx.emit(EditorEvent::WorkspaceEdit(edit));
+                }
             })
             .ok();
         }));
@@ -7687,6 +7755,11 @@ pub(crate) fn register(commands: &mut Commands) {
         E(|editor, _, cx| editor.runnables(cx)),
     );
     commands.register(
+        "editor.ssr",
+        "Make code of one shape into code of another: search ==>> replace, with ! only in what was last selected (rust-analyzer)",
+        E(|editor, args, cx| editor.ssr(&args.arg, args.bang, cx)),
+    );
+    commands.register(
         "editor.reload_project",
         "Have rust-analyzer read the project again",
         E(|editor, _, cx| editor.reload_rust(false, cx)),
@@ -7816,15 +7889,32 @@ pub(crate) fn register(commands: &mut Commands) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Diag, Fold, Related, completion_deprecated, completion_doc, expand_tabs, hovers_markdown,
-        insert_labels, insert_texts,
+        Buffer, Diag, Fold, Related, apply_edits, completion_deprecated, completion_doc,
+        expand_tabs, hovers_markdown, insert_labels, insert_texts,
     };
     use gpui::{point, px};
     use lsp_types as lsp;
     use std::path::Path;
 
-    /// A diagnostic says where it is from after its first line, and with
-    /// all of it where to read of it and the other places it is about.
+    #[test]
+    fn the_same_edit_twice_is_made_once() {
+        let edit = |start: u32, end: u32, text: &str| lsp::TextEdit {
+            range: lsp::Range::new(lsp::Position::new(0, start), lsp::Position::new(0, end)),
+            new_text: text.to_string(),
+        };
+        // One place said twice, as of what a macro uses twice.
+        let mut buf = Buffer::new("twice!(one());\n");
+        let twice = [edit(7, 12, "another()"), edit(7, 12, "another()")];
+        assert_eq!(apply_edits(&mut buf, &twice, 0).0, 1);
+        assert_eq!(buf.text(), "twice!(another());\n");
+
+        // Text put in twice at one place is put in twice.
+        let mut buf = Buffer::new("ab\n");
+        let both = [edit(1, 1, "-"), edit(1, 1, "-")];
+        assert_eq!(apply_edits(&mut buf, &both, 0).0, 2);
+        assert_eq!(buf.text(), "a--b\n");
+    }
+
     #[test]
     fn where_in_a_file_a_link_leads() {
         let at = |fragment| {
@@ -7863,6 +7953,8 @@ mod tests {
         assert_eq!(completion_doc(&text).as_deref(), Some("plain"));
     }
 
+    /// A diagnostic says where it is from after its first line, and with
+    /// all of it where to read of it and the other places it is about.
     #[test]
     fn all_a_diagnostic_says() {
         let location = |uri: &str| lsp::Location {

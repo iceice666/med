@@ -1,6 +1,7 @@
 //! What rust-analyzer alone is asked, against a real rust-analyzer: what
 //! a macro comes to, the page that tells of a name, where a module is
-//! declared, the `Cargo.toml` of a file, and what can be run at a place.
+//! declared, the `Cargo.toml` of a file, what can be run at a place, and
+//! code of one shape made into code of another.
 //!
 //! Its own binary with `harness = false`, as `lsp.rs` is and for the same
 //! reason. It is skipped where no rust-analyzer runs, even with
@@ -41,6 +42,10 @@ fn main() {
 
 const PART: &str = "\
 pub fn one() -> i32 {
+    1
+}
+
+pub fn uno() -> i32 {
     1
 }
 
@@ -203,6 +208,65 @@ async fn scenario(
     let path = part.read_with(cx, |e, _| e.path.clone()).unwrap();
     let status = store.read_with(cx, |store, _| store.status(&path));
     println!("ok  project read again ({found}); status {status:?}");
+
+    // 7. Code of one shape made into another: every call of `one` into
+    //    a call of `uno`, in both files, each named as it can be where it
+    //    is. The call a macro uses twice is said twice.
+    let ssr = |rule: &str, selected: bool, cx: &mut AsyncApp| {
+        done.borrow_mut().clear();
+        part.update(cx, |editor, cx| {
+            let Some(Handler::Editor(run)) = cx.global::<Commands>().handler("editor.ssr") else {
+                panic!("editor.ssr is not a command of the editor's");
+            };
+            let args = med::commands::Args {
+                arg: rule.to_string(),
+                bang: selected,
+                ..Default::default()
+            };
+            run(editor, &args, cx);
+        })
+    };
+    let answered = async |cx: &mut AsyncApp| {
+        for _ in 0..400 {
+            if let Some(answer) = done.borrow().first().cloned() {
+                return Ok(answer);
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        Err("rust-analyzer did not answer the rule".to_string())
+    };
+    ssr("one() ==>> uno()", false, cx);
+    let everywhere = answered(cx).await?;
+    let in_main = "main.rs [\"9:19-30 part::uno()\", \"9:19-30 part::uno()\"]";
+    let in_part = "part.rs [\"12:19-31 crate::part::uno()\"]";
+    if everywhere != format!("edit: {in_main}, {in_part}") {
+        return Err(format!("the rule came to: {everywhere}"));
+    }
+    println!("ok  ssr: {everywhere}");
+
+    // 8. And only in what was last selected: the line of the test, where
+    //    the names of the rule are those of the module of tests.
+    go_to(&part, cx, "assert_eq", 0);
+    part.update(cx, |editor, cx| {
+        editor.press(Key::Char('V'), cx);
+        editor.press(Key::Esc, cx);
+    });
+    ssr("super::one() ==>> super::uno()", true, cx);
+    let selected = answered(cx).await?;
+    if selected != format!("edit: {in_part}") {
+        return Err(format!("the rule in the selection came to: {selected}"));
+    }
+    println!("ok  ssr in the selection: {selected}");
+
+    // 9. What is no rule is said to be none, as rust-analyzer words it.
+    ssr("one()", false, cx);
+    let refused = answered(cx).await?;
+    if !refused.starts_with("said: ") || refused.contains("Nothing matches") {
+        return Err(format!("what is no rule came to: {refused}"));
+    }
+    println!("ok  ssr refused: {refused}");
     Ok(())
 }
 
@@ -231,6 +295,26 @@ fn follow(editor: &Entity<Editor>, done: &Done, cx: &mut gpui::App) {
             } => format!("{name} as {language:?}: {text}"),
             EditorEvent::Run { command, cwd } => format!("ran {command} in {cwd:?}"),
             EditorEvent::Message(message) => format!("said: {message}"),
+            // The edit is the window's to make: here, what it would write
+            // in each file.
+            EditorEvent::WorkspaceEdit(edit) => {
+                let mut files: Vec<String> = med::lsp::edits_by_file(edit.clone())
+                    .into_iter()
+                    .map(|(path, edits)| {
+                        let written: Vec<String> = edits
+                            .iter()
+                            .map(|e| {
+                                let (from, to) = (e.range.start, e.range.end);
+                                let (line, start, end) = (from.line, from.character, to.character);
+                                format!("{line}:{start}-{end} {}", e.new_text)
+                            })
+                            .collect();
+                        format!("{} {written:?}", name(&path))
+                    })
+                    .collect();
+                files.sort();
+                format!("edit: {}", files.join(", "))
+            }
             _ => return,
         };
         done.borrow_mut().push(said);
@@ -254,6 +338,13 @@ fn main() {
     let cleanup = dir.clone();
     gpui::platform::headless().run(move |cx| {
         med::init_globals(cx);
+        // med binds no key: the scenario types the example ones.
+        for program in [
+            include_str!("../../../examples/vim.mlisp"),
+            include_str!("../../../examples/keys.mlisp"),
+        ] {
+            med::script::eval(program, cx).unwrap();
+        }
         let store = cx.new(|_| LspStore::new(dir.clone(), true));
         let done = Done::default();
         let open = |name: &str, text: &str, cx: &mut gpui::App| {

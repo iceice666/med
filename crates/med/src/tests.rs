@@ -3906,6 +3906,7 @@ fn programs_follow_the_keys_being_typed(cx: &mut TestAppContext) {
                (unbind 'normal "<Space>cr")
                (unbind 'normal "<Space>ck")
                (unbind 'normal "<Space>ch")
+               (unbind '(normal visual) "<Space>cs")
                (unbind 'normal "<Space>l")
                (unbind '(normal visual) "<Space>=")
                (unbind 'normal "<Space>r")
@@ -11420,4 +11421,33 @@ fn shows_what_a_macro_comes_to_in_a_tab_of_rust(cx: &mut TestAppContext) {
     show("fn other() {}\n", cx);
     assert_eq!(text(&ws, cx), "fn other() {}\n");
     assert_eq!(shown(cx), (2, Some("macro expansion".into()), "rust"));
+}
+
+#[gpui::test]
+fn a_rule_for_rust_analyzer_is_typed_after_ssr(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\ntwo\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let line = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let editor = ws.active_editor().unwrap().read(cx);
+            editor.vim.cmdline().map(|(_, text)| text.to_string())
+        })
+    };
+
+    // The key opens the `:` line for a rule: for the selection, when
+    // there is one.
+    cx.simulate_keystrokes("space c s");
+    assert_eq!(line(cx).as_deref(), Some("ssr "));
+    cx.simulate_keystrokes("escape shift-v space c s");
+    assert_eq!(line(cx).as_deref(), Some("ssr! "));
+    cx.simulate_keystrokes("escape");
+
+    // The rule goes to the command whole, which here has no server.
+    for rule in ["ssr foo($a) ==>> bar($a)", "ssr! foo($a) ==>> bar($a)"] {
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(rule);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(message(&ws, cx), "No rust-analyzer serves this file");
+    }
 }

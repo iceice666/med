@@ -30,6 +30,7 @@ med 本身不綁定任何按鍵：沒有初始化檔時，除了 `:` 之外沒�
 | `space c p` | rust-analyzer：前往宣告游標所在模組的地方 |
 | `space c r` | rust-analyzer：列出游標處可以執行的東西（測試、模組的測試、程式），選一個在終端機執行 |
 | `space c k` | rust-analyzer：開啟說明游標下名稱的網頁（例如 docs.rs） |
+| `space c s` | rust-analyzer：依 `:ssr` 後面輸入的規則，把某種形狀的程式碼改成另一種；有選取時只改選取範圍 |
 | `space c h` | clangd：原始檔的標頭檔，或標頭檔的原始檔 |
 | `]d` / `[d` | 下一個 / 上一個診斷 |
 | `:editor.diagnostic_related` | 列出游標下的診斷提到的其他位置，選一個前往 |
@@ -302,7 +303,7 @@ med 不認得的語言用 `deflanguage` 命名，讓這些檔案在 `buffer-lang
 
 伺服器也可以問問題並提供幾個答案讓人選（`window/showMessageRequest`），例如 rust-analyzer 想重新載入專案的時候。這時狀態列會顯示是哪個伺服器在問，以及問題的第一行。`:workspace.lsp_answer` 會在正在編輯的檔案上列出完整的問題和它的答案，最後多一項「以上皆非」（`None of these`）：`j`/`k` 移動，`Enter` 或該列的數字選擇，其他按鍵關閉清單。答案不會自己彈出來，這樣打字時按的鍵才不會誤選。問題在回答之前會一直等著，清單可以再打開。有多個伺服器在問時，先回答最早的問題，回答後才顯示下一個。
 
-有些功能只問特定的伺服器，因為它們不屬於所有伺服器共通的協定。med 依伺服器自稱的名稱，或它的程式名稱、它在 `lsp-server` 裡的名稱來認它；檔案沒有這樣的伺服器時，狀態列會說明。rust-analyzer：`space c m` 在 `macro expansion` 分頁顯示游標下巨集展開的結果，下一次問的巨集會取代它；`space c p` 前往宣告游標所在模組的 `mod`；`space c r` 列出游標處可以執行的東西（像 `space l` 列出 lens 那樣），選定的會在終端機裡從它的 crate 目錄執行；`space c k` 在瀏覽器開啟游標下名稱的說明頁。`:editor.open_cargo_toml` 前往檔案所屬 crate 的 `Cargo.toml`。`:editor.reload_project` 讓 rust-analyzer 重新讀取專案（例如它沒注意到 `Cargo.toml` 的變動時），`:editor.rebuild_macros` 讓它重新建置程序巨集。rust-analyzer 回報自己有問題時（`experimental/serverStatus`，例如專案讀不進來），問題的第一行會留在狀態列它的名稱後面，直到恢復正常為止，完整內容在 `:workspace.lsp_log`。clangd：`space c h` 前往原始檔的標頭檔，或標頭檔的原始檔，游標停在上次在那個檔案裡的位置。
+有些功能只問特定的伺服器，因為它們不屬於所有伺服器共通的協定。med 依伺服器自稱的名稱，或它的程式名稱、它在 `lsp-server` 裡的名稱來認它；檔案沒有這樣的伺服器時，狀態列會說明。rust-analyzer：`space c m` 在 `macro expansion` 分頁顯示游標下巨集展開的結果，下一次問的巨集會取代它；`space c p` 前往宣告游標所在模組的 `mod`；`space c r` 列出游標處可以執行的東西（像 `space l` 列出 lens 那樣），選定的會在終端機裡從它的 crate 目錄執行；`space c k` 在瀏覽器開啟游標下名稱的說明頁。`:ssr search ==>> replace` 會把整個專案裡某種形狀的程式碼改成另一種（開著的檔案改在分頁裡，其餘的直接寫入磁碟）：`:ssr foo($a, $b) ==>> ($a).foo($b)` 會把 `foo(y + 5, z)` 改成 `(y + 5).foo(z)`。`$name` 代表任何運算式、型別、pattern 或 item，`${name:kind(literal)}` 只代表字面值。規則裡的名稱必須是游標所在位置可以用的名稱：比對時看的是名稱的意義而不是寫法，寫入時會依所在位置改寫成可用的路徑。`:ssr!` 只改上一次選取的範圍，`space c s` 會依有沒有選取，開啟填好其中一種的 `:` 列。狀態列會顯示在幾個檔案裡改了幾處、沒有符合的地方，或 rust-analyzer 對規則的錯誤說明。開著的檔案裡的修改可以在該檔案用 `u` 復原；寫入未開啟檔案的修改無法在這裡復原。`:editor.open_cargo_toml` 前往檔案所屬 crate 的 `Cargo.toml`。`:editor.reload_project` 讓 rust-analyzer 重新讀取專案（例如它沒注意到 `Cargo.toml` 的變動時），`:editor.rebuild_macros` 讓它重新建置程序巨集。rust-analyzer 回報自己有問題時（`experimental/serverStatus`，例如專案讀不進來），問題的第一行會留在狀態列它的名稱後面，直到恢復正常為止，完整內容在 `:workspace.lsp_log`。clangd：`space c h` 前往原始檔的標頭檔，或標頭檔的原始檔，游標停在上次在那個檔案裡的位置。
 
 伺服器可以要求在磁碟上的檔案變動時收到通知（`workspace/didChangeWatchedFiles`），例如 gopls 對 module 裡的檔案。這時 med 會監看專案目錄（`.git` 除外），不論是什麼改了檔案（`git checkout`、產生程式碼的工具），都會把伺服器問過的檔案告訴它。第一個伺服器提出要求時才開始監看。
 

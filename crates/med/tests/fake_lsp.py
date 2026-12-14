@@ -71,7 +71,11 @@ place is declared on the second line of the file; the Cargo.toml of a file
 is beside it; and one thing can be run at a place, "test by NAME", a cargo
 test with a name of two words. Told to read the project again, it says so
 as a command it ran, "reloaded", and then that it is not well; told to
-build the macros again, "rebuilt", and that it is well again. As clangd:
+build the macros again, "rebuilt", and that it is well again. Given a rule
+to make code of one shape into another, it writes "ssr(RULE|N)" where the
+first of the N selections it was given starts, or at the start of the file
+with none; a rule that starts with "nothing" changes nothing, and one with
+no "==>>" in it is an error. As clangd:
 the file that goes with one has its name with ".header" for what follows
 the last dot.
 """
@@ -452,6 +456,19 @@ while True:
                       "message": "%s is not well\nand more" % NAME}
         send({"jsonrpc": "2.0", "method": "experimental/serverStatus", "params": status})
         publish()
+    elif method == "experimental/ssr":
+        rule, within = params["query"], params["selections"]
+        if "==>>" not in rule:
+            send({"jsonrpc": "2.0", "id": message["id"], "error": {
+                "code": -32602, "message": "Parse error: Cannot find delimiter `==>>`"}})
+        elif rule.startswith("nothing"):
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {}})
+        else:
+            at = within[0]["start"] if within else {"line": 0, "character": 0}
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"changes": {
+                params["textDocument"]["uri"]: [{
+                    "range": {"start": at, "end": at},
+                    "newText": "ssr(%s|%d)" % (rule, len(within))}]}}})
     elif method == "textDocument/switchSourceHeader":
         send({"jsonrpc": "2.0", "id": message["id"],
               "result": params["uri"].rsplit(".", 1)[0] + ".header"})

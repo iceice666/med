@@ -39,6 +39,7 @@ pub const EX: &[(&[&str], &str)] = &[
     ),
     (&["install_cli"], "workspace.install_cli"),
     (&["rename"], "editor.rename"),
+    (&["ssr"], "editor.ssr"),
     (&["format", "fmt"], "editor.format"),
     (&["preview"], "workspace.markdown_preview"),
     (&["term", "terminal"], "workspace.terminal"),

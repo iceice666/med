@@ -53,6 +53,7 @@ any case.
 | `space c p` | rust-analyzer: where the module of the cursor is declared |
 | `space c r` | rust-analyzer: what can be run where the cursor is (a test, the tests of a module, the program), to run one in a terminal |
 | `space c k` | rust-analyzer: open the page that tells of the name under the cursor, as on docs.rs |
+| `space c s` | rust-analyzer: make code of one shape into code of another, by a rule typed after `:ssr`; on a selection, only in it |
 | `space c h` | clangd: the header of a source file, or the source file of a header |
 | `]d` / `[d` | next / previous diagnostic |
 | `:editor.diagnostic_related` | the other places the diagnostic under the cursor is about, to go to one |
@@ -621,6 +622,19 @@ which the next macro asked about takes over; `space c p` goes to the
 can be run where the cursor is, as `space l` does the lenses, and runs
 the one chosen in a terminal, from the directory of its crate; `space c
 k` opens the page of the name under the cursor in the browser.
+`:ssr search ==>> replace` makes code of one shape into code of another
+wherever it is in the project, in the files that are open and on disk
+for the rest: `:ssr foo($a, $b) ==>> ($a).foo($b)` makes `foo(y + 5, z)`
+into `(y + 5).foo(z)`. A `$name` stands for any expression, type,
+pattern or item, and `${name:kind(literal)}` for a literal only. The
+names of a rule are those that can be used where the cursor is: code is
+found by what a name means, however it is written there, and what is
+put in is written as it can be in its place. `:ssr!` changes only what
+was last selected, and `space c s` opens the `:` line with the one or
+the other. The status line says how many changes were made in how many
+files, that nothing matches, or what rust-analyzer says is wrong with
+the rule. The changes to an open file are undone with `u`, in that
+file; those written to a file that is not open are not undone here.
 `:editor.open_cargo_toml` goes to the `Cargo.toml` of the file's crate.
 `:editor.reload_project` has rust-analyzer read the project again, as
 after a change to a `Cargo.toml` it did not see, and

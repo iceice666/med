@@ -2798,6 +2798,7 @@ question!(
     Option<Vec<Value>>
 );
 question!(ReloadWorkspace, "rust-analyzer/reloadWorkspace", (), Value);
+question!(Ssr, "experimental/ssr", Value, Option<lsp::WorkspaceEdit>);
 question!(
     RebuildProcMacros,
     "rust-analyzer/rebuildProcMacros",
@@ -2920,6 +2921,29 @@ impl LspStore {
                 })
                 .collect())
         })
+    }
+
+    /// What is to change for `rule` to be done, by rust-analyzer: code
+    /// of one shape made into code of another wherever it is in the
+    /// project, or only in `within` when that is not empty. The rule is
+    /// rust-analyzer's own, `search ==>> replace`, and its names are
+    /// those that can be used at `position`.
+    pub fn ssr(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+        rule: &str,
+        within: &[lsp::Range],
+    ) -> Option<impl Future<Output = anyhow::Result<Option<lsp::WorkspaceEdit>>> + use<>> {
+        let server = self.server_called(path, RUST_ANALYZER)?;
+        let params = json!({
+            "query": rule,
+            "parseOnly": false,
+            "textDocument": { "uri": path_to_uri(path)? },
+            "position": position,
+            "selections": within,
+        });
+        Some(server.client.request::<Ssr>(params))
     }
 
     /// Have rust-analyzer read the project again, as after a change to

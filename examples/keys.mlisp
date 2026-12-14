@@ -150,6 +150,9 @@
 (bind 'normal "<Space>cr" "editor.runnables")
 (bind 'normal "<Space>ck" "editor.open_docs")
 (bind 'normal "<Space>ch" "editor.switch_source_header")
+; rust-analyzer: code of one shape made into code of another, by a rule
+; typed after `:ssr`; on a selection, only in it, after `:ssr!`.
+(bind '(normal visual) "<Space>cs" "editor.ssr")
 ; The file, or the lines selected.
 (bind '(normal visual) "<Space>=" "editor.format")
 ; The selection grown to the next part around it, as the server sees the

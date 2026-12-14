@@ -964,6 +964,72 @@ async fn scenario(
         return Err(format!("what was wrong is not in the log: {log:?}"));
     }
     println!("ok  rust-analyzer told to read the project again, and how it is");
+
+    // 27. Code of one shape made into code of another, by a rule of
+    //     rust-analyzer's. With no rule, the `:` line is opened for one:
+    //     for what is selected, when something is.
+    let ssr = |rule: &str, selected: bool, cx: &mut AsyncApp| {
+        editor.update(cx, |editor, cx| {
+            let Some(Handler::Editor(run)) = cx.global::<Commands>().handler("editor.ssr") else {
+                panic!("editor.ssr is not a command of the editor's");
+            };
+            let args = med::commands::Args {
+                arg: rule.to_string(),
+                bang: selected,
+                ..Default::default()
+            };
+            run(editor, &args, cx);
+        })
+    };
+    let asked_with = |cx: &mut AsyncApp| {
+        editor.update(cx, |editor, cx| {
+            let line = editor.vim.cmdline().map(|(_, text)| text.to_string());
+            editor.press(Key::Esc, cx);
+            line
+        })
+    };
+    ssr("", false, cx);
+    let everywhere = asked_with(cx);
+    editor.update(cx, |editor, cx| {
+        for key in "ggjV".chars() {
+            editor.press(Key::Char(key), cx);
+        }
+    });
+    ssr("", false, cx);
+    let in_selection = asked_with(cx);
+    if (everywhere.as_deref(), in_selection.as_deref()) != (Some("ssr "), Some("ssr! ")) {
+        return Err(format!(
+            "the rule was asked for with {everywhere:?} and {in_selection:?}"
+        ));
+    }
+    // Everywhere, and then in the line last selected, the second.
+    for (selected, line, written) in [(false, 0, "ssr(a ==>> b|0)"), (true, 1, "ssr(a ==>> b|1)")] {
+        ssr("a ==>> b", selected, cx);
+        wait_for("the rule to be done", &editor, cx, |e| {
+            e.buf.line_string(line).starts_with(written)
+        })
+        .await?;
+    }
+    // A rule that is none, and one that nothing matches, are said.
+    for (rule, said) in [
+        ("no rule", "Cannot find delimiter"),
+        ("nothing ==>> x", "said: Nothing matches nothing ==>> x"),
+    ] {
+        shown.borrow_mut().clear();
+        ssr(rule, false, cx);
+        for _ in 0..200 {
+            if shown.borrow().iter().any(|line| line.contains(said)) {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        if !shown.borrow().iter().any(|line| line.contains(said)) {
+            return Err(format!("the rule {rule:?} came to {:?}", shown.borrow()));
+        }
+    }
+    println!("ok  code of one shape made into another, by a rule");
     Ok(())
 }
 
