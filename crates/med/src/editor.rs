@@ -178,6 +178,8 @@ struct StickyHeader {
 
 struct CompletionMenu {
     items: Vec<lsp::CompletionItem>,
+    /// The servers asked, the one asked first first.
+    servers: Vec<ServerName>,
     /// For each item, the place of the server it came from among those
     /// asked: what is asked of the first comes first among equals.
     ranks: Vec<usize>,
@@ -186,6 +188,15 @@ struct CompletionMenu {
     selected: usize,
     /// Start of the word being completed.
     start: usize,
+}
+
+/// The completion last put in, while its server may still say what else
+/// goes with it.
+struct Completed {
+    /// Where it went in. Nothing before it has changed since.
+    start: usize,
+    /// What went in there, as far as its first place to fill in.
+    text: String,
 }
 
 /// A snippet put in, while its places are being filled in.
@@ -418,6 +429,10 @@ pub struct Editor {
     decorations: Vec<(SharedString, Vec<Decoration>)>,
     completion: Option<CompletionMenu>,
     completion_task: Option<Task<()>>,
+    /// The completion last put in, and the asking of its server for what
+    /// else goes with it.
+    completed: Option<Completed>,
+    resolve_task: Option<Task<()>>,
     /// The snippet whose places are being filled in.
     snippet: Option<SnippetSession>,
     /// `Tab` going through what the `:` line could be.
@@ -1001,6 +1016,8 @@ impl Editor {
             decorations: Vec::new(),
             completion: None,
             completion_task: None,
+            completed: None,
+            resolve_task: None,
             snippet: None,
             cmdline_completion: None,
             cmdline_drawn: None,
@@ -2678,6 +2695,11 @@ impl Editor {
                 for fold in &mut self.folds {
                     shift_fold(fold, edit);
                 }
+                // What a server says goes before the completion put in
+                // is for the text that was before it then.
+                if (self.completed.as_ref()).is_some_and(|done| edit.start_char < done.start) {
+                    self.completed = None;
+                }
                 // A token the edit touches is no longer known; those
                 // after it move with the text.
                 let delta = edit.new_end_char as isize - edit.old_end_char as isize;
@@ -3450,8 +3472,10 @@ impl Editor {
         };
         let version = self.buf.version();
         self.completion_task = Some(cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            let servers = answer.servers;
             let (ranks, items): (Vec<usize>, Vec<lsp::CompletionItem>) =
-                request.await.into_iter().unzip();
+                answer.items.into_iter().unzip();
             if items.is_empty() {
                 return;
             }
@@ -3462,6 +3486,7 @@ impl Editor {
                 let start = this.word_start(this.vim.cursor);
                 this.completion = Some(CompletionMenu {
                     items,
+                    servers,
                     ranks,
                     filtered: Vec::new(),
                     selected: 0,
@@ -3587,6 +3612,7 @@ impl Editor {
     pub(crate) fn show_completions(&mut self, items: Vec<lsp::CompletionItem>) {
         let start = self.word_start(self.vim.cursor);
         self.completion = Some(CompletionMenu {
+            servers: Vec::new(),
             ranks: vec![0; items.len()],
             items,
             filtered: Vec::new(),
@@ -3672,8 +3698,18 @@ impl Editor {
         let Some(menu) = self.completion.take() else {
             return;
         };
-        let Some(item) = menu.filtered.get(menu.selected).map(|&i| &menu.items[i]) else {
+        let Some(&index) = menu.filtered.get(menu.selected) else {
             return;
+        };
+        let item = &menu.items[index];
+        // What else goes with it, if it does not say: asked of its server
+        // before the text changes under what the item was made for.
+        (self.completed, self.resolve_task) = (None, None);
+        let resolve = match (&self.lsp, menu.servers.get(menu.ranks[index])) {
+            (Some(lsp), Some(server)) if item.additional_text_edits.is_none() => {
+                lsp.read(cx).resolve_completion(server, item.clone())
+            }
+            _ => None,
         };
         let cursor = self.vim.cursor;
         let (start, text) = match &item.text_edit {
@@ -3757,6 +3793,22 @@ impl Editor {
                 self.after_change(cx);
             }
         }
+        if item.additional_text_edits.is_none() {
+            let start = new_cursor - at;
+            self.completed = Some(Completed {
+                start,
+                text: self.buf.slice_string(start..new_cursor),
+            });
+        }
+        if let Some(resolve) = resolve {
+            self.resolve_task = Some(cx.spawn(async move |this, cx| {
+                let edits = resolve.await.and_then(|item| item.additional_text_edits);
+                this.update(cx, |this, cx| {
+                    this.finish_completion(&edits.unwrap_or_default(), cx);
+                })
+                .ok();
+            }));
+        }
         // A call put in with the cursor in its parentheses: what it takes.
         let before = new_cursor.checked_sub(1).map(|at| self.buf.char_at(at));
         let has_signature = match (&self.lsp, &self.path, before) {
@@ -3766,6 +3818,37 @@ impl Editor {
         if has_signature {
             self.request_signature(cx);
         }
+    }
+
+    /// Make the `edits` the server of the completion last put in said go
+    /// with it, once asked: the import of what it names. Only those before
+    /// it, as of the ones an item comes with; none if what was put in is
+    /// no longer there, or the text before it has changed since.
+    pub(crate) fn finish_completion(&mut self, edits: &[lsp::TextEdit], cx: &mut Context<Self>) {
+        let Some(done) = self.completed.take() else {
+            return;
+        };
+        let end = done.start + done.text.chars().count();
+        if end > self.buf.len_chars() || self.buf.slice_string(done.start..end) != done.text {
+            return;
+        }
+        let before: Vec<lsp::TextEdit> = edits
+            .iter()
+            .filter(|edit| self.offset_from_lsp(edit.range.end) <= done.start)
+            .cloned()
+            .collect();
+        let cursor = self.vim.cursor;
+        let (applied, moved) = apply_edits(&mut self.buf, &before, cursor);
+        if applied == 0 {
+            return;
+        }
+        // A menu open by now is for a word after it, which moved as the
+        // cursor did.
+        if let Some(menu) = &mut self.completion {
+            menu.start = (menu.start + moved).saturating_sub(cursor);
+        }
+        self.vim.place_cursor(moved, &self.buf);
+        self.after_change(cx);
     }
 
     // ---- input ---------------------------------------------------------

@@ -5,12 +5,15 @@ diagnostic from it, whose message is JSON: its name, the init options it was
 started with, what it was answered when it asked for its configuration, what
 it was sent with didChangeConfiguration, and the commands it was asked to
 run. Its one code action is called after it, and runs a command of its own.
+Its one completion is its name as a word; asked what else goes with it, it
+says a first line that imports the word.
 """
 
 import json
 import sys
 
 NAME = sys.argv[1]
+WORD = NAME.replace("-", "_")
 seen = {"name": NAME, "init": None, "asked": None, "pushed": None, "ran": []}
 files = []
 
@@ -61,6 +64,7 @@ while True:
         send({"jsonrpc": "2.0", "id": message["id"], "result": {"capabilities": {
             "textDocumentSync": 1,
             "codeActionProvider": True,
+            "completionProvider": {"resolveProvider": True},
             "executeCommandProvider": {"commands": ["fake.run"]},
         }}})
     elif method == "initialized":
@@ -81,6 +85,19 @@ while True:
             "command": {"title": "from " + NAME, "command": "fake.run",
                         "arguments": [NAME]},
         }]})
+    elif method == "textDocument/completion":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [
+            {"label": WORD, "data": NAME},
+        ]})
+    elif method == "completionItem/resolve":
+        start = {"line": 0, "character": 0}
+        send({"jsonrpc": "2.0", "id": message["id"], "result": dict(
+            params,
+            additionalTextEdits=[{
+                "range": {"start": start, "end": start},
+                "newText": "use %s;\n" % params["data"].replace("-", "_"),
+            }],
+        )})
     elif method == "workspace/executeCommand":
         seen["ran"].append(params.get("arguments"))
         send({"jsonrpc": "2.0", "id": message["id"], "result": None})

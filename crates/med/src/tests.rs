@@ -1948,6 +1948,78 @@ fn a_snippet_goes_in_as_its_text(cx: &mut TestAppContext) {
     assert_eq!(editor.read_with(cx, |e, _| e.vim.cursor), "x = add(".len());
 }
 
+/// An edit a language server sends: `text` put in at a place.
+fn insertion(line: u32, character: u32, text: &str) -> lsp_types::TextEdit {
+    let at = lsp_types::Position::new(line, character);
+    lsp_types::TextEdit {
+        range: lsp_types::Range::new(at, at),
+        new_text: text.into(),
+    }
+}
+
+/// What its server says goes with a completion, once asked, is put in
+/// when the answer comes: only what is before the completion, with the
+/// cursor and the places of its snippet moving as the text does.
+#[gpui::test]
+fn what_goes_with_a_completion_is_put_in_after_it(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "x = ad\n")]);
+    let (ws, editor, cx) = accept_snippet(&project, "add", "add(${1:a}, ${2:b})$0", cx);
+    assert_eq!(text(&ws, cx), "x = add(a, b)\n");
+    editor.update(cx, |e, cx| {
+        let edits = [insertion(0, 0, "use m::add;\n"), insertion(0, 13, ";")];
+        e.finish_completion(&edits, cx);
+    });
+    assert_eq!(text(&ws, cx), "use m::add;\nx = add(a, b)\n");
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.vim.cursor),
+        "use m::add;\nx = add(".len()
+    );
+    cx.simulate_input("first");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("second");
+    assert_eq!(text(&ws, cx), "use m::add;\nx = add(first, second)\n");
+    // It is said once: an answer that comes again changes nothing.
+    editor.update(cx, |e, cx| {
+        e.finish_completion(&[insertion(0, 0, "use m::add;\n")], cx)
+    });
+    assert_eq!(text(&ws, cx), "use m::add;\nx = add(first, second)\n");
+    // It is undone with the completion it goes with.
+    cx.simulate_keystrokes("escape u");
+    assert_eq!(text(&ws, cx), "x = ad\n");
+}
+
+/// What goes with a completion is for the text as it was: an answer that
+/// comes after the completion was undone, or after the text before it
+/// changed, is let go.
+#[gpui::test]
+fn what_goes_with_a_completion_is_not_put_in_other_text(cx: &mut TestAppContext) {
+    let import = [insertion(0, 0, "use m::add;\n")];
+    let project = Project::new(&[("a.txt", "x = ad\n")]);
+    let (ws, editor, cx) = accept_snippet(&project, "add", "add(${1:a}, ${2:b})$0", cx);
+    cx.simulate_keystrokes("escape u");
+    assert_eq!(text(&ws, cx), "x = ad\n");
+    editor.update(cx, |e, cx| e.finish_completion(&import, cx));
+    assert_eq!(text(&ws, cx), "x = ad\n");
+
+    cx.simulate_keystrokes("A");
+    editor.update(cx, |e, _| {
+        e.show_completions(vec![lsp_types::CompletionItem {
+            label: "add".into(),
+            ..Default::default()
+        }])
+    });
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(&ws, cx), "x = add\n");
+    // The completion is where it was, but not what is before it.
+    editor.update(cx, |e, cx| {
+        let mut renamed = insertion(0, 0, "y");
+        renamed.range.end.character = 1;
+        e.apply_text_edits(&[renamed], cx);
+        e.finish_completion(&import, cx);
+    });
+    assert_eq!(text(&ws, cx), "y = add\n");
+}
+
 /// The tokens a language server tells apart are drawn where it says, a
 /// change sent as only what changed; an edit takes away those it
 /// touches and moves those after it.

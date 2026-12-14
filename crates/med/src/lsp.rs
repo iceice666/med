@@ -203,6 +203,12 @@ fn client_capabilities() -> lsp::ClientCapabilities {
                     "snippetSupport": true,
                     "documentationFormat": ["plaintext", "markdown"],
                     "insertReplaceSupport": false,
+                    // Asked for when an item is put in: what else goes
+                    // with it, as the import of what it names. What an
+                    // item says of itself at length is never shown.
+                    "resolveSupport": {
+                        "properties": ["additionalTextEdits", "documentation"],
+                    },
                 },
             },
         },
@@ -1050,18 +1056,18 @@ impl LspStore {
     }
 
     /// What may be typed at `position`, from every server of `path` that
-    /// has any, each item with the place of its server among those asked:
-    /// the one asked first first.
+    /// has any.
     pub fn completion(
         &self,
         path: &Path,
         position: lsp::Position,
         trigger: Option<char>,
-    ) -> Option<impl Future<Output = Vec<(usize, lsp::CompletionItem)>> + use<>> {
+    ) -> Option<impl Future<Output = Completions> + use<>> {
         let servers = self.completion_servers(path, trigger);
         if servers.is_empty() {
             return None;
         }
+        let asked: Vec<ServerName> = servers.iter().map(|s| s.config.name.clone()).collect();
         let context = match trigger {
             Some(c) => lsp::CompletionContext {
                 trigger_kind: lsp::CompletionTriggerKind::TRIGGER_CHARACTER,
@@ -1088,8 +1094,40 @@ impl LspStore {
                 async move { request.await.ok().flatten() }
             })
             .collect();
-        Some(async move { completion_items(futures::future::join_all(requests).await) })
+        Some(async move {
+            Completions {
+                servers: asked,
+                items: completion_items(futures::future::join_all(requests).await),
+            }
+        })
     }
+
+    /// `item` with what `server`, which gave it, held back of it: what
+    /// else is to change when it is put in. Asked only of a server that
+    /// says it holds some of an item back.
+    pub fn resolve_completion(
+        &self,
+        server: &ServerName,
+        item: lsp::CompletionItem,
+    ) -> Option<impl Future<Output = Option<lsp::CompletionItem>> + use<>> {
+        let server = self.servers.get(server).filter(|server| server.ready)?;
+        let resolves = server.caps.completion_provider.as_ref()?.resolve_provider;
+        if resolves != Some(true) {
+            return None;
+        }
+        let request = server
+            .client
+            .request::<lsp::request::ResolveCompletionItem>(item);
+        Some(async move { request.await.ok() })
+    }
+}
+
+/// What the servers of a file have for what is being typed.
+pub struct Completions {
+    /// The servers asked, the one asked first first.
+    pub servers: Vec<ServerName>,
+    /// Their items, each with the place of its server among those.
+    pub items: Vec<(usize, lsp::CompletionItem)>,
 }
 
 /// Of a file's servers, each as whether it offers completions and the

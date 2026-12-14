@@ -1,7 +1,8 @@
 //! Language servers as the init file sets them up, against `fake_lsp.py`:
 //! a language med knows only by name, two servers for it, what each is
 //! told (init options, its configuration, the settings sent to it), their
-//! diagnostics together, and a code action run by the server it came from.
+//! diagnostics together, a code action run by the server it came from, and
+//! a completion whose server is asked what else goes with it.
 //!
 //! Its own binary with `harness = false`, as `tests/lsp.rs` is: the servers
 //! talk from other threads.
@@ -125,6 +126,37 @@ async fn scenario(editor: Entity<Editor>, cx: &mut AsyncApp) -> Result<(), Strin
     })
     .await?;
     println!("ok  code actions of both, run by the one that offered it");
+
+    // 3. Both servers' completions are offered. The one put in is
+    //    fake-b's, so fake-b is asked what else goes with it: a line above
+    //    that imports it, which the cursor moves down with.
+    editor.update(cx, |editor, cx| {
+        editor.press(Key::Char('o'), cx);
+        editor.type_text("fa", cx);
+    });
+    wait_for("the completions of both", &editor, cx, |e| {
+        e.completion_labels() == ["fake_a", "fake_b"]
+    })
+    .await?;
+    editor.update(cx, |editor, cx| {
+        editor.press(Key::Ctrl('n'), cx);
+        editor.press(Key::Tab, cx);
+    });
+    let expected = "use fake_b;\none\nfake_b\n";
+    if wait_for("what goes with the completion", &editor, cx, |e| {
+        e.buf.text() == expected
+    })
+    .await
+    .is_err()
+    {
+        let text = editor.read_with(cx, |e, _| e.buf.text());
+        return Err(format!("the completion left {text:?}, not {expected:?}"));
+    }
+    let cursor = editor.read_with(cx, |e, _| e.vim.cursor);
+    if cursor != expected.len() - 1 {
+        return Err(format!("the cursor is at {cursor} after the import"));
+    }
+    println!("ok  a completion, and what its server said goes with it");
     Ok(())
 }
 
