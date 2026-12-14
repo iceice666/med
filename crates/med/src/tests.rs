@@ -6407,7 +6407,7 @@ fn shows_the_keys_that_can_come_next(cx: &mut TestAppContext) {
     assert_eq!(cursor(&ws, cx), (1, 1));
     assert_eq!(
         listed("w", cx),
-        r#"("Write the file; given a name, write it under that name" nil)"#
+        r#"("Write the file; given a name, write it under that name; with ! even if it changed on disk" nil)"#
     );
     assert_eq!(
         listed("e", cx),
@@ -12092,4 +12092,112 @@ fn a_rule_for_rust_analyzer_is_typed_after_ssr(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(message(&ws, cx), "No rust-analyzer serves this file");
     }
+}
+
+#[gpui::test]
+fn writing_does_not_go_over_a_change_made_on_disk(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n"), ("b.txt", "b\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let ex = |line: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(line);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    // Another program writes the file: later, as times on disk can be
+    // too coarse to tell the writes apart.
+    let elsewhere = |name: &str, text: &str, secs: u64| {
+        let path = project.path(name);
+        fs::write(&path, text).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(secs);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+    };
+    let type_line = |line: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("shift-g o");
+        cx.simulate_input(line);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    };
+    let forget_message = |cx: &mut VisualTestContext| ws.update(cx, |ws, _| ws.message = None);
+
+    // Changed on disk and here: `:w` refuses, and the file is as it was.
+    elsewhere("a.txt", "disk\n", 10);
+    type_line("here", cx);
+    ex("w", cx);
+    assert_eq!(
+        message(&ws, cx),
+        "a.txt changed on disk since it was read (`:w!` to write over it, `:e!` to take the file's)"
+    );
+    assert_eq!(project.read("a.txt"), "disk\n");
+    assert!(dirty(&ws, cx));
+    assert_eq!(text(&ws, cx), "one\nhere\n");
+
+    // Looking at the disk says so, once for each change.
+    forget_message(cx);
+    ex("workspace.sync", cx);
+    assert_eq!(
+        message(&ws, cx),
+        "a.txt changed on disk, and has changes here too"
+    );
+    forget_message(cx);
+    ex("workspace.sync", cx);
+    assert_eq!(message(&ws, cx), "");
+    assert_eq!(text(&ws, cx), "one\nhere\n");
+
+    // `:wa` does not write it either, and says which.
+    ex("wa", cx);
+    assert!(
+        message(&ws, cx).starts_with("0 file(s) written, 1 not: a.txt changed on disk"),
+        "{}",
+        message(&ws, cx)
+    );
+    assert_eq!(project.read("a.txt"), "disk\n");
+
+    // `:w!` writes over it.
+    ex("w!", cx);
+    assert_eq!(project.read("a.txt"), "one\nhere\n");
+    assert!(!dirty(&ws, cx));
+    forget_message(cx);
+    ex("workspace.sync", cx);
+    assert_eq!(message(&ws, cx), "");
+
+    // `:e!` takes the file's, and `u` gives the changes back.
+    type_line("again", cx);
+    elsewhere("a.txt", "disk again\n", 20);
+    ex("e!", cx);
+    assert_eq!(message(&ws, cx), "\"a.txt\" 1L read");
+    assert_eq!(text(&ws, cx), "disk again\n");
+    assert!(!dirty(&ws, cx));
+    cx.simulate_keystrokes("u");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "one\nhere\nagain\n");
+    assert!(dirty(&ws, cx));
+    // What was read is what `:w` goes over, without a word.
+    ex("w", cx);
+    assert_eq!(project.read("a.txt"), "one\nhere\nagain\n");
+
+    // A file deleted since: `:w` refuses, `:w!` writes it again.
+    ex("e b.txt", cx);
+    type_line("more", cx);
+    fs::remove_file(project.path("b.txt")).unwrap();
+    ex("w", cx);
+    assert_eq!(
+        message(&ws, cx),
+        "b.txt is gone from disk since it was read (`:w!` to write it again)"
+    );
+    assert!(!project.path("b.txt").exists());
+    ex("w!", cx);
+    assert_eq!(project.read("b.txt"), "b\nmore\n");
+
+    // A tab with no changes takes the file's, as before, and says nothing.
+    forget_message(cx);
+    elsewhere("b.txt", "new b\n", 30);
+    ex("workspace.sync", cx);
+    assert_eq!(text(&ws, cx), "new b\n");
+    assert_eq!(message(&ws, cx), "");
 }

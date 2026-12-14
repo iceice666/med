@@ -423,7 +423,7 @@ async fn scenario(
     //    another kind.
     let written = editor.update(cx, |editor, cx| {
         editor.options.code_actions_on_save = Some(vec!["source.organizeImports".into()]);
-        editor.save(cx).map_err(|e| format!("{e:#}"))?;
+        editor.save(false, cx).map_err(|e| format!("{e:#}"))?;
         let path = editor.path.clone().ok_or("the file has no name")?;
         std::fs::read_to_string(path).map_err(|e| e.to_string())
     })?;
@@ -454,7 +454,7 @@ async fn scenario(
     };
     editor.update(cx, |editor, cx| {
         editor.options.code_actions_on_save = Some(Vec::new());
-        editor.save(cx).map_err(|e| format!("{e:#}"))
+        editor.save(false, cx).map_err(|e| format!("{e:#}"))
     })?;
     cx.background_executor()
         .timer(Duration::from_millis(800))

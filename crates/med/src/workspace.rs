@@ -715,14 +715,32 @@ impl Workspace {
     }
 
     fn sync_with_disk(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let mut both = Vec::new();
         for tab in self.all_editors().cloned().collect::<Vec<_>>() {
-            tab.update(cx, |editor, cx| {
-                editor.reload_if_changed(cx);
+            let changed = tab.update(cx, |editor, cx| {
+                let both = editor.reload_if_changed(cx);
                 // A commit or a checkout moves HEAD.
                 editor.reread_git_base(cx);
+                both.then(|| editor.path.clone()).flatten()
             });
+            if let Some(path) = changed
+                && !both.contains(&path)
+            {
+                both.push(path);
+            }
         }
         self.files_changed(window, cx);
+        // Changed there and here: `:w` would refuse, and say why, but not
+        // until it is typed.
+        if !both.is_empty() {
+            let names: Vec<String> = both.iter().map(|path| self.relative(path)).collect();
+            let have = if names.len() == 1 { "has" } else { "have" };
+            let message = format!(
+                "{} changed on disk, and {have} changes here too",
+                names.join(", ")
+            );
+            self.set_message(message, cx);
+        }
     }
 
     /// What is on disk is no longer what it was.
@@ -2641,7 +2659,7 @@ impl Workspace {
             script::write_scratch(on_save, text, args.clone(), window, cx);
             return true;
         }
-        match editor.update(cx, |editor, cx| editor.save(cx)) {
+        match editor.update(cx, |editor, cx| editor.save(args.bang, cx)) {
             Ok(()) => {
                 let editor = editor.read(cx);
                 let name = editor
@@ -2659,6 +2677,35 @@ impl Workspace {
                 false
             }
         }
+    }
+
+    /// `:e!`: the focused file as it is on disk, its unsaved changes
+    /// dropped.
+    fn reload_active(&mut self, cx: &mut Context<Self>) {
+        let editor = match self.active_item() {
+            Some(Item::Panel(_)) => None,
+            _ => self.active_editor().cloned(),
+        };
+        let Some(editor) = editor.filter(|e| {
+            let e = e.read(cx);
+            e.path.is_some() && e.scratch.is_none()
+        }) else {
+            self.set_message("No file name", cx);
+            return;
+        };
+        let message = match editor.update(cx, |editor, cx| editor.reload(cx)) {
+            Ok(()) => {
+                let editor = editor.read(cx);
+                let name = editor
+                    .path
+                    .as_deref()
+                    .map(|p| self.relative(p))
+                    .unwrap_or_default();
+                format!("\"{name}\" {}L read", editor.buf.line_count())
+            }
+            Err(error) => format!("{error:#}"),
+        };
+        self.set_message(message, cx);
     }
 
     // ---- jump list -----------------------------------------------------
@@ -2911,7 +2958,7 @@ impl Workspace {
                                 after.pop();
                             }
                         }
-                        match std::fs::write(&path, after) {
+                        match crate::atomic::write(&path, after.as_bytes()) {
                             Ok(()) => written |= applied > 0,
                             Err(error) => failed = Some(no(&path, error)),
                         }
@@ -4006,7 +4053,7 @@ pub(crate) fn register(commands: &mut Commands) {
     use Handler::Workspace as W;
     commands.register(
         "workspace.save",
-        "Write the file; given a name, write it under that name",
+        "Write the file; given a name, write it under that name; with ! even if it changed on disk",
         W(|ws, args, window, cx| {
             if !args.arg.is_empty() {
                 let path = ws.root.join(from_home(&args.arg));
@@ -4019,16 +4066,24 @@ pub(crate) fn register(commands: &mut Commands) {
     );
     commands.register(
         "workspace.save_all",
-        "Write every changed file",
-        W(|ws, _, _, cx| {
-            let mut saved = 0;
+        "Write every changed file; with ! even those changed on disk",
+        W(|ws, args, _, cx| {
+            let (mut saved, mut failed) = (0, Vec::new());
             for tab in ws.all_editors().cloned().collect::<Vec<_>>() {
                 let file = tab.read(cx).scratch.is_none();
-                if file && tab.read(cx).is_dirty() && tab.update(cx, |e, cx| e.save(cx)).is_ok() {
-                    saved += 1;
+                if !(file && tab.read(cx).is_dirty()) {
+                    continue;
+                }
+                match tab.update(cx, |e, cx| e.save(args.bang, cx)) {
+                    Ok(()) => saved += 1,
+                    Err(error) => failed.push(format!("{error:#}")),
                 }
             }
-            ws.set_message(format!("{saved} file(s) written"), cx);
+            let message = match failed.len() {
+                0 => format!("{saved} file(s) written"),
+                n => format!("{saved} file(s) written, {n} not: {}", failed.join("; ")),
+            };
+            ws.set_message(message, cx);
         }),
     );
     commands.register(
@@ -4038,9 +4093,11 @@ pub(crate) fn register(commands: &mut Commands) {
     );
     commands.register(
         "workspace.edit",
-        "Open the named file in a tab",
+        "Open the named file in a tab; with ! and no name, read the file again, dropping unsaved changes",
         W(|ws, args, window, cx| {
-            if args.arg.is_empty() {
+            if args.arg.is_empty() && args.bang {
+                ws.reload_active(cx);
+            } else if args.arg.is_empty() {
                 ws.set_message("No file name", cx);
             } else {
                 ws.open_path(&from_home(&args.arg), window, cx);

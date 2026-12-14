@@ -39,6 +39,13 @@ pattern with no capital letter matches any case, one with a capital only
 its own, and `\c` / `\C` in it say which; `*` and `#` match the word in
 any case.
 
+`:w` writes the file whole or not at all, and not over a change made on
+disk since med read it: then it says so, `:w!` writes all the same, and
+`:e!` reads the file again, dropping the changes here (`u` gives them
+back). A tab with no changes takes a change on disk when the window comes
+to the front; one with changes keeps them and says, once, that the file
+changed.
+
 | Key | Action |
 | --- | --- |
 | `gd` / `gr` / `K` | definition / references / hover |

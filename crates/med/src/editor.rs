@@ -787,7 +787,12 @@ pub struct Editor {
     /// it is asked again.
     signature_said: Option<lsp::SignatureHelp>,
     drag_anchor: Option<usize>,
+    /// When the file on disk was last changed, as of when it was read or
+    /// written: `:w` writes over no change made since by anyone else.
     mtime: Option<SystemTime>,
+    /// A change on disk to a file with unsaved changes here, already told
+    /// of: its time.
+    conflict_said: Option<SystemTime>,
     /// The file as it is at HEAD, which the gutter marks the changes from.
     git_base: GitBase,
     /// The lines changed from it, the version of the text they are for,
@@ -1389,6 +1394,7 @@ impl Editor {
             signature_said: None,
             drag_anchor: None,
             mtime: None,
+            conflict_said: None,
             git_base: GitBase::Unread,
             git_hunks: Vec::new(),
             git_diffed: None,
@@ -1500,6 +1506,7 @@ impl Editor {
             hidden: self.hidden.clone(),
         };
         self.mtime = mtime(&path);
+        self.conflict_said = None;
         self.diagnostics.clear();
         self.git_base = GitBase::Unread;
         self.git_hunks.clear();
@@ -1964,8 +1971,14 @@ impl Editor {
         })
     }
 
-    pub fn save(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+    /// Write the file. Not over a change made on disk since it was read,
+    /// unless `force` (`:w!`).
+    pub fn save(&mut self, force: bool, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let path = self.path.clone().context("No file name")?;
+        // Before anything is done to the text for the writing.
+        if !force {
+            self.check_disk(&path)?;
+        }
         // First, so that what they leave is formatted too.
         for kind in self.code_actions_on_save(cx) {
             self.code_action_now(&kind, cx);
@@ -1976,10 +1989,11 @@ impl Editor {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).ok();
         }
-        std::fs::write(&path, self.buf.to_disk_string())
+        crate::atomic::write(&path, self.buf.to_disk_string().as_bytes())
             .with_context(|| format!("Cannot write {}", path.display()))?;
         self.buf.mark_saved();
         self.mtime = mtime(&path);
+        self.conflict_said = None;
         if let Some(dir) = undo_dir(cx) {
             crate::undo_file::write(&dir, &path, &self.buf);
         }
@@ -1991,24 +2005,64 @@ impl Editor {
         Ok(())
     }
 
+    /// An error if the file on disk is not the one read or last written:
+    /// changed, made or deleted since by something else.
+    fn check_disk(&self, path: &Path) -> anyhow::Result<()> {
+        let disk = mtime(path);
+        if disk == self.mtime {
+            return Ok(());
+        }
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        match disk {
+            Some(_) => anyhow::bail!(
+                "{name} changed on disk since it was read (`:w!` to write over it, `:e!` to take the file's)"
+            ),
+            None => anyhow::bail!(
+                "{name} is gone from disk since it was read (`:w!` to write it again)"
+            ),
+        }
+    }
+
     /// Pick up a change made on disk, unless there are unsaved edits.
-    pub fn reload_if_changed(&mut self, cx: &mut Context<Self>) {
+    /// True if there are, and this change has not been told of before:
+    /// the workspace says so once.
+    pub fn reload_if_changed(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(path) = self.path.clone() else {
-            return;
+            return false;
         };
         let disk = mtime(&path);
-        if disk.is_none() || disk == self.mtime || self.buf.is_dirty() {
-            return;
+        if disk.is_none() || disk == self.mtime {
+            return false;
         }
+        if self.buf.is_dirty() {
+            // `mtime` stays, so that `:w` does not write over the change.
+            let new = self.conflict_said != disk;
+            self.conflict_said = disk;
+            return new && self.scratch.is_none();
+        }
+        let _ = self.reload(cx);
+        false
+    }
+
+    /// Read the file again, dropping unsaved changes (`:e!`). One step
+    /// that `u` takes back, changes and all.
+    pub fn reload(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let path = self.path.clone().context("No file name")?;
+        let disk = mtime(&path);
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("Cannot read {}", path.display()))?;
         self.mtime = disk;
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            self.folds.clear();
-            self.hidden = Hidden::default();
-            self.buf.set_text(&text);
-            self.buf.mark_saved();
-            self.vim.set_cursor(self.vim.cursor, &self.buf);
-            self.after_change(cx);
-        }
+        self.conflict_said = None;
+        self.folds.clear();
+        self.hidden = Hidden::default();
+        self.buf.set_text(&text);
+        self.buf.mark_saved();
+        self.vim.set_cursor(self.vim.cursor, &self.buf);
+        self.after_change(cx);
+        Ok(())
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {

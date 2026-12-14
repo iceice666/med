@@ -237,7 +237,7 @@ tab 的組成改變時（開、關、移動、分割、換作用中的 tab），
 
 ## 6. Milestones
 
-- [ ] **M1 存檔的安全**：`atomic.rs`（D1）；存檔前比對 mtime、`:w!`、`:e!`、`sync_with_disk` 的訊息（D2）。測試 1、2、3、12。這一步跟復原檔無關，可以單獨發布。
+- [x] **M1 存檔的安全**：`atomic.rs`（D1）；存檔前比對 mtime、`:w!`、`:e!`、`sync_with_disk` 的訊息（D2）。測試 1、2、3、12。這一步跟復原檔無關，可以單獨發布。
 - [ ] **M2 復原檔**：`recovery.rs`、lock 檔、寫和刪的時機（D3、D4）；開檔時套用、`:recover`、`:recover!`（D5）；選項和 `MED_NO_RECOVERY`（D7）。測試 4、6、7、8、9、10。`kill -9` 的實測。
 - [ ] **M3 啟動時告知與 session**：啟動時的訊息、`:workspace.recover_list`、`(recovery-files)`、清掉太舊的（D6）；延後寫 session（D8）。測試 11、13。
 - [ ] **M4 當機紀錄**：panic hook、紀錄檔、下次啟動的訊息（D9）。測試 5。故意 panic 的實測。
