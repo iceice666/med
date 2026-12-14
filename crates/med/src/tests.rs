@@ -1948,6 +1948,30 @@ fn a_snippet_goes_in_as_its_text(cx: &mut TestAppContext) {
     assert_eq!(editor.read_with(cx, |e, _| e.vim.cursor), "x = add(".len());
 }
 
+/// A row of the completion menu says what the server adds to the label
+/// right after it, and to the side what the server says there of the
+/// item, or else what the item says it is.
+#[test]
+fn a_completion_is_shown_with_what_its_server_adds() {
+    use crate::editor::completion_notes;
+    let mut item = lsp_types::CompletionItem {
+        label: "Variant1".into(),
+        detail: Some("Bar".into()),
+        ..Default::default()
+    };
+    assert_eq!(completion_notes(&item), ("", "Bar"));
+    item.label_details = Some(lsp_types::CompletionItemLabelDetails {
+        detail: Some("(use crate::foo::Bar::Variant1)".into()),
+        description: None,
+    });
+    assert_eq!(
+        completion_notes(&item),
+        ("(use crate::foo::Bar::Variant1)", "Bar")
+    );
+    item.label_details.as_mut().unwrap().description = Some("Variant1".into());
+    assert_eq!(completion_notes(&item).1, "Variant1");
+}
+
 /// An edit a language server sends: `text` put in at a place.
 fn insertion(line: u32, character: u32, text: &str) -> lsp_types::TextEdit {
     let at = lsp_types::Position::new(line, character);

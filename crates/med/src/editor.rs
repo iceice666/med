@@ -327,6 +327,19 @@ pub(crate) fn apply_edits(
     (applied, cursor.min(buf.max_offset()))
 }
 
+/// What a row of the completion menu says besides the label of `item`:
+/// what its server adds to the label, to go right after it, and what the
+/// item is, to the side, as the server puts it for the menu or else as
+/// the item says itself.
+pub(crate) fn completion_notes(item: &lsp::CompletionItem) -> (&str, &str) {
+    let details = item.label_details.as_ref();
+    let after = details.and_then(|d| d.detail.as_deref());
+    let aside = details
+        .and_then(|d| d.description.as_deref())
+        .or(item.detail.as_deref());
+    (after.unwrap_or_default(), aside.unwrap_or_default())
+}
+
 /// What to show of a server's answer about the call the cursor is in.
 fn signature_of(help: lsp::SignatureHelp) -> Option<Signature> {
     let index = help.active_signature.unwrap_or(0) as usize;
@@ -5025,7 +5038,15 @@ impl Editor {
             .take(COMPLETION_ROWS)
             .map(|(row, &index)| {
                 let item = &menu.items[index];
-                let detail = item.detail.clone().unwrap_or_default();
+                let (after, aside) = completion_notes(item);
+                let note = |text: &str| {
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_color(theme.muted_foreground)
+                        .child(text.to_string())
+                };
                 div()
                     .flex()
                     .items_center()
@@ -5033,16 +5054,14 @@ impl Editor {
                     .px_2()
                     .h(popup_size(22., cx))
                     .when(row == menu.selected, |el| el.bg(theme.list_active))
-                    .child(div().flex_shrink_0().child(item.label.clone()))
                     .child(
                         div()
-                            .flex_1()
+                            .flex()
                             .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_color(theme.muted_foreground)
-                            .child(detail),
+                            .child(div().flex_shrink_0().child(item.label.clone()))
+                            .child(note(after)),
                     )
+                    .child(note(aside).flex_1())
             })
             .collect::<Vec<_>>();
         Some(

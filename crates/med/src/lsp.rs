@@ -203,6 +203,7 @@ fn client_capabilities() -> lsp::ClientCapabilities {
                     "snippetSupport": true,
                     "documentationFormat": ["plaintext", "markdown"],
                     "insertReplaceSupport": false,
+                    "labelDetailsSupport": true,
                     // Asked for when an item is put in: what else goes
                     // with it, as the import of what it names. What an
                     // item says of itself at length is never shown.
