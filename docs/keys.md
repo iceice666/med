@@ -52,7 +52,7 @@ any case.
 | `]h` / `[h` | next / previous change from HEAD that the gutter marks |
 | `za` / `zo` / `zc` | toggle / open / close the fold on the cursor's line |
 | `zR` / `zM` | open / close every fold |
-| `space r` | rename: the new name is typed after `:rename` |
+| `space r` | rename: the name it has is put after `:rename`, to be changed there |
 | `space a` | code actions, for the cursor or the selection: `j` `k`, `enter` or a number |
 | `space .` | fix what is under the cursor, or selected: the fix its server prefers, or the only one there is, is made at once; otherwise the fixes are listed |
 | `space =`, `:format` | format the file |
@@ -193,7 +193,18 @@ type, the name of a parameter an argument is given for. They are asked
 for when the text has been still for a moment, and again when the
 server says it has more; until then they go with the text as it is
 edited. They are not shown where lines wrap. A tab can have its own,
-with `set-buffer-option`.
+with `set-buffer-option`. `:editor.inlay_hint_insert` writes into the
+text what the hint nearest the cursor on its line shows, as the type of
+a variable, and `:editor.inlay_hint_goto` goes to what that hint names,
+as where the type is defined. The server is asked for the hint whole
+when it came with only what it shows.
+
+`(set-option 'code-lens true)` shows after a line what the language
+server has to run or to list there, its code lenses, dimmed: `Run`, `3
+references`. `space l` lists them, to run one. They are asked for when
+the text has been still for a moment, and again when a server says
+they changed. They are not shown where lines wrap. A tab can have its
+own, with `set-buffer-option`.
 
 Where the language server can tell what each token is (a parameter, a
 type, a macro), it is drawn as the server says, over what the syntax
@@ -301,6 +312,7 @@ run at startup, or from the command line with `:eval`:
                                               ; code-actions-on-save, tab-width,
                                               ; relative-number, scroll-off, cursor-line,
                                               ; color-column, wrap, inlay-hints,
+                                              ; code-lens,
                                               ; semantic-tokens, indent-guides,
                                               ; sticky-scroll,
                                               ; git-gutter, undo-file, theme,
@@ -365,7 +377,7 @@ file defines it again.
 
 A tab can have options of its own as well: `tab-width`,
 `relative-number`, `format-on-save`, `code-actions-on-save`, `auto-pairs`, `scroll-off`,
-`cursor-line`, `color-column`, `wrap`, `inlay-hints`, `semantic-tokens`,
+`cursor-line`, `color-column`, `wrap`, `inlay-hints`, `code-lens`, `semantic-tokens`,
 `indent-guides`, `sticky-scroll`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
 every tab, until it is reset. With
 `buffer-entered`, which is told of every file that comes up, and
@@ -505,6 +517,29 @@ places it is about, as where a name was first defined. Text a server
 says is of no use, as a variable never read, is dimmed, and text that
 names what is not to be used any more is struck out. A hint that says
 only one of those two things is not underlined.
+
+In the completion menu, a name that is not to be used any more is
+struck out. What the item chosen says of itself at length, its
+documentation, is shown beside the list; its server is asked for it
+when the item came without. A command that comes with a completion is
+run once it is put in, as the one that asks for the signature of a
+function just completed.
+
+`:rename` with no name after it asks the server what would be renamed
+at the cursor (`textDocument/prepareRename`), and opens the `:` line
+with the name it has now, to be changed. If nothing there can be
+renamed, the status line says so, in the server's words when it gives
+any.
+
+A server can make files and move them as part of an edit, as a code
+action that moves a function to a file of its own. A tab goes with its
+file. Nothing is made or moved over what is there already, and no file
+is deleted: the edit stops there, and the status line says why. When a
+file or a directory is moved in med, with `rename-file` in a program or
+in dired, the servers that asked are told first, and what they say is
+to change with it is changed, as the lines that import it
+(`workspace/willRenameFiles`). They are waited for two seconds, and
+told again once it is moved.
 
 Some servers give the diagnostics of a file only when asked
 (`textDocument/diagnostic`). med asks when a file is opened, when its

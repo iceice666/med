@@ -255,9 +255,20 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         let from = on_disk("rename-file", &args[0], cx)?;
         let to = on_disk("rename-file", &args[1], cx)?;
         let (from, to) = (canonical(&from), canonical(&to));
+        // The language servers say first what else is to change, unless
+        // the move is one that will not be made.
+        let dir = from.is_dir();
+        if from.symlink_metadata().is_ok() && to.symlink_metadata().is_err() {
+            script::in_workspace(cx, |workspace, window, cx| {
+                workspace.will_rename(&from, &to, window, cx)
+            });
+        }
         match rename(&from, &to) {
             Ok(()) => {
-                script::in_workspace(cx, |workspace, _, cx| workspace.renamed(&from, &to, cx));
+                script::in_workspace(cx, |workspace, _, cx| {
+                    workspace.renamed(&from, &to, cx);
+                    workspace.did_rename(&from, &to, dir, cx);
+                });
                 Ok(Value::Nil)
             }
             Err(problem) => Ok(Value::from(problem)),

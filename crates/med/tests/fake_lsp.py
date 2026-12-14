@@ -10,8 +10,9 @@ has a code action called after it, which runs a command of its own; a fix,
 which fake-b says is the one to prefer; and, when asked for it by its kind,
 one that organizes imports. The last two come without their edit, which is
 a first line that it says when asked for the whole action.
-Its one completion is its name as a word; asked what else goes with it, it
-says a first line that imports the word. It asks to be told of the `.seen`
+Its one completion is its name as a word, with a command to run once it is
+put in; asked what else goes with it, it says what it is all about, and a
+first line that imports the word. It asks to be told of the `.seen`
 files that are made or deleted, and tells which it was told of. Once it has
 its configuration it has a message shown, and writes a line to its stderr.
 It then asks whether to go on, with the answers "yes", which has more to it
@@ -24,6 +25,24 @@ told it gave last. The first time it is asked it gives up, and says to ask
 again; told the ID it would give, it says nothing changed. A command it runs
 counts as a change to the text, and it then says its diagnostics are to be
 asked for again.
+
+Asked what would be renamed, it says the first three characters of the
+line, by the name "name-of-NAME". Its signature of a call tells how it was
+asked: "sigN kind=K char=C again=A after=LAST", where LAST is the first
+word of the signature it was told it gave last.
+
+It has one inlay hint, ": T" after the third character of the first line,
+with nothing else to it until it is asked for the whole hint: then it has
+the edit that writes it there, and its part names the second line.
+
+It has two lenses at the first line: "run NAME #N", N being how many times
+it was asked for its lenses, and one that is called "more of NAME" once it
+is asked for whole. The first time it is asked, it says afterwards that
+its lenses are to be asked for again.
+
+It asks to be told of the `.moved` files that are moved. Told that one is
+to be, it has a file made beside it, named after itself, with the two
+names in it; told that one was, it tells which.
 """
 
 import json
@@ -33,11 +52,13 @@ import sys
 NAME = sys.argv[1]
 WORD = NAME.replace("-", "_")
 seen = {"name": NAME, "init": None, "asked": None, "pushed": None, "ran": [],
-        "answered": "nothing yet",
+        "answered": "nothing yet", "renamed": [],
         "watched": []}
 files = []
 changes = 0
 pulls = 0
+signatures = 0
+lenses = 0
 
 
 def send(message):
@@ -106,6 +127,16 @@ while True:
                                    "workspaceDiagnostics": False},
             "completionProvider": {"resolveProvider": True},
             "executeCommandProvider": {"commands": ["fake.run"]},
+            "renameProvider": {"prepareProvider": True},
+            "inlayHintProvider": {"resolveProvider": True},
+            "codeLensProvider": {"resolveProvider": True},
+            "workspace": {"fileOperations": {
+                "willRename": {"filters": [
+                    {"scheme": "file", "pattern": {"glob": "**/*.moved", "matches": "file"}}]},
+                "didRename": {"filters": [{"pattern": {"glob": "**/*.moved"}}]},
+            }},
+            "signatureHelpProvider": {"triggerCharacters": ["("],
+                                      "retriggerCharacters": [","]},
         }}})
     elif method == "initialized":
         send({"jsonrpc": "2.0", "id": "config", "method": "workspace/configuration",
@@ -165,6 +196,65 @@ while True:
                     "message": "pulled by %s (%s): pull %d after %s as %s" % (
                         NAME, params.get("identifier"), pulls, previous, current),
                 }]}})
+    elif method == "workspace/willRenameFiles":
+        moved = params["files"][0]
+        made = moved["oldUri"].rsplit("/", 1)[0] + "/by-%s.txt" % NAME
+        start = {"line": 0, "character": 0}
+        names = [uri.rsplit("/", 1)[1] for uri in (moved["oldUri"], moved["newUri"])]
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {"documentChanges": [
+            {"kind": "create", "uri": made, "options": {"ignoreIfExists": True}},
+            {"textDocument": {"uri": made, "version": None},
+             "edits": [{"range": {"start": start, "end": start},
+                        "newText": "%s to %s\n" % tuple(names)}]},
+        ]}})
+    elif method == "workspace/didRenameFiles":
+        for moved in params["files"]:
+            seen["renamed"].append([moved["oldUri"].rsplit("/", 1)[1],
+                                    moved["newUri"].rsplit("/", 1)[1]])
+        publish()
+    elif method == "textDocument/codeLens":
+        lenses += 1
+        first = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [
+            {"range": first, "command": {
+                "title": "run %s #%d" % (NAME, lenses), "command": "fake.run"}},
+            {"range": first, "data": NAME},
+        ]})
+        if lenses == 1:
+            send({"jsonrpc": "2.0", "id": "lenses", "method": "workspace/codeLens/refresh"})
+    elif method == "codeLens/resolve":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": dict(
+            params, command={"title": "more of " + params["data"], "command": "fake.run"})})
+    elif method == "textDocument/inlayHint":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
+            "position": {"line": 0, "character": 3},
+            "label": [{"value": ": T"}],
+            "data": params["textDocument"]["uri"]}]})
+    elif method == "inlayHint/resolve":
+        at = params["position"]
+        below = {"line": 1, "character": 0}
+        send({"jsonrpc": "2.0", "id": message["id"], "result": dict(
+            params,
+            label=[{"value": ": T", "location": {
+                "uri": params["data"], "range": {"start": below, "end": below}}}],
+            textEdits=[{"range": {"start": at, "end": at}, "newText": ": T"}],
+        )})
+    elif method == "textDocument/prepareRename":
+        line = params["position"]["line"]
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {
+            "range": {"start": {"line": line, "character": 0},
+                      "end": {"line": line, "character": 3}},
+            "placeholder": "name-of-" + NAME}})
+    elif method == "textDocument/signatureHelp":
+        signatures += 1
+        context = params.get("context") or {}
+        last = context.get("activeSignatureHelp")
+        last = last["signatures"][0]["label"].split()[0] if last else None
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {
+            "signatures": [{"label": "sig%d kind=%s char=%s again=%s after=%s" % (
+                signatures, context.get("triggerKind"), context.get("triggerCharacter"),
+                context.get("isRetrigger"), last)}],
+            "activeSignature": 0}})
     elif method == "textDocument/codeAction":
         only = params["context"].get("only")
         actions = [{
@@ -196,12 +286,15 @@ while True:
         )})
     elif method == "textDocument/completion":
         send({"jsonrpc": "2.0", "id": message["id"], "result": [
-            {"label": WORD, "data": NAME},
+            {"label": WORD, "data": NAME,
+             "command": {"title": "done", "command": "fake.run",
+                         "arguments": ["after " + WORD]}},
         ]})
     elif method == "completionItem/resolve":
         start = {"line": 0, "character": 0}
         send({"jsonrpc": "2.0", "id": message["id"], "result": dict(
             params,
+            documentation={"kind": "markdown", "value": "all about " + params["data"]},
             additionalTextEdits=[{
                 "range": {"start": start, "end": start},
                 "newText": "use %s;\n" % params["data"].replace("-", "_"),

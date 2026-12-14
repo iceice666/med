@@ -75,6 +75,8 @@ struct Server {
     triggers: Vec<char>,
     /// The characters after which the server has a signature to show.
     signature_triggers: Vec<char>,
+    /// The characters that are a reason to ask again once it is shown.
+    signature_retriggers: Vec<char>,
     /// Whether the server says what it knows inline, as inlay hints.
     inlay_hints: bool,
     /// What it calls the kinds of token it can tell apart, and whether it
@@ -101,6 +103,8 @@ pub enum LspEvent {
     InlayHintsRefresh,
     /// A server sees the tokens of its files otherwise now.
     SemanticTokensRefresh,
+    /// A server has other lenses to give, for any of its files.
+    CodeLensRefresh,
     /// A server has something to say to who is at the keys.
     Message(String),
     /// A server asks something of who is at the keys, and waits for one
@@ -256,18 +260,36 @@ fn client_capabilities() -> lsp::ClientCapabilities {
             },
             "workspaceFolders": true,
             "applyEdit": true,
-            "workspaceEdit": { "documentChanges": true },
+            // An edit may make files and move them, between its changes
+            // to text, and stops at the first of those that cannot be
+            // done. It may not delete files.
+            "workspaceEdit": {
+                "documentChanges": true,
+                "resourceOperations": ["create", "rename"],
+                "failureHandling": "abort",
+            },
+            // Told of a file or a directory moved in med: before, to say
+            // what else is to change, and after.
+            "fileOperations": { "willRename": true, "didRename": true },
             "inlayHint": { "refreshSupport": true },
             "semanticTokens": { "refreshSupport": true },
+            "codeLens": { "refreshSupport": true },
             // As lsp-types has it; the protocol's name for it is put in
             // beside it when `initialize` is sent.
             "diagnostic": { "refreshSupport": true },
             "symbol": {},
         },
         "textDocument": {
-            "rename": {},
+            // Asked first what would be renamed, to start from its name.
+            // A server that only says to go on means the word there.
+            "rename": { "prepareSupport": true, "prepareSupportDefaultBehavior": 1 },
             "formatting": {},
-            "inlayHint": {},
+            // A hint may come without these, which are asked for when
+            // they are wanted: what it would write into the text, and
+            // the places its parts name.
+            "inlayHint": {
+                "resolveSupport": { "properties": ["textEdits", "label.location"] },
+            },
             "codeAction": {
                 "codeActionLiteralSupport": {
                     "codeActionKind": { "valueSet": [
@@ -289,6 +311,8 @@ fn client_capabilities() -> lsp::ClientCapabilities {
                     "parameterInformation": { "labelOffsetSupport": true },
                     "activeParameterSupport": true,
                 },
+                // Told why it is asked, and what it said last.
+                "contextSupport": true,
             },
             "synchronization": { "didSave": true },
             // Diagnostics a server gives when asked. What it would say of
@@ -340,11 +364,15 @@ fn client_capabilities() -> lsp::ClientCapabilities {
                     "insertReplaceSupport": false,
                     "labelDetailsSupport": true,
                     // Asked for when an item is put in: what else goes
-                    // with it, as the import of what it names. What an
-                    // item says of itself at length is never shown.
+                    // with it, as the import of what it names; and when
+                    // it is the one chosen in the list: what it says of
+                    // itself at length, shown beside the list.
                     "resolveSupport": {
                         "properties": ["additionalTextEdits", "documentation"],
                     },
+                    // One that is no longer to be used is struck through.
+                    "deprecatedSupport": true,
+                    "tagSupport": { "valueSet": [1] },
                 },
             },
         },
@@ -527,6 +555,7 @@ impl LspStore {
                 queued: Vec::new(),
                 triggers: Vec::new(),
                 signature_triggers: Vec::new(),
+                signature_retriggers: Vec::new(),
                 inlay_hints: false,
                 semantic: None,
                 watched: Vec::new(),
@@ -571,6 +600,12 @@ impl LspStore {
             .signature_help_provider
             .as_ref()
             .and_then(|c| c.trigger_characters.as_ref())
+            .map(|chars| chars.iter().filter_map(|s| s.chars().next()).collect())
+            .unwrap_or_default();
+        server.signature_retriggers = caps
+            .signature_help_provider
+            .as_ref()
+            .and_then(|c| c.retrigger_characters.as_ref())
             .map(|chars| chars.iter().filter_map(|s| s.chars().next()).collect())
             .unwrap_or_default();
         server.inlay_hints = offers(&caps.inlay_hint_provider);
@@ -827,6 +862,10 @@ impl LspStore {
             }
             "workspace/semanticTokens/refresh" => {
                 cx.emit(LspEvent::SemanticTokensRefresh);
+                Ok(Value::Null)
+            }
+            "workspace/codeLens/refresh" => {
+                cx.emit(LspEvent::CodeLensRefresh);
                 Ok(Value::Null)
             }
             // What it said of its files when asked may be otherwise now.
@@ -1432,6 +1471,12 @@ impl LspStore {
             .map_or(&[], |s| s.signature_triggers.as_slice())
     }
 
+    /// Characters that are a reason to ask for it again while it is shown.
+    pub fn signature_retriggers(&self, path: &Path) -> &[char] {
+        self.ready_server(path, |c| c.signature_help_provider.is_some())
+            .map_or(&[], |s| s.signature_retriggers.as_slice())
+    }
+
     fn position_params(
         path: &Path,
         position: lsp::Position,
@@ -1815,19 +1860,54 @@ fn completion_items(
 }
 
 impl LspStore {
+    /// The signature of what is called at `position`. The server is told
+    /// in `context` why it is asked, and what it answered last if that is
+    /// still shown.
     pub fn signature_help(
         &self,
         path: &Path,
         position: lsp::Position,
+        context: lsp::SignatureHelpContext,
     ) -> Option<impl Future<Output = anyhow::Result<Option<lsp::SignatureHelp>>> + use<>> {
         let server = self.ready_server(path, |c| c.signature_help_provider.is_some())?;
         Some(server.client.request::<lsp::request::SignatureHelpRequest>(
             lsp::SignatureHelpParams {
-                context: None,
+                context: Some(context),
                 text_document_position_params: Self::position_params(path, position)?,
                 work_done_progress_params: Default::default(),
             },
         ))
+    }
+
+    /// What would be renamed at `position`: where it is, by what name to
+    /// start from, or only that the word there can be. `Ok(None)`, or an
+    /// error that says why, if nothing there can be renamed. A server
+    /// that cannot be asked this first is taken to say the word can be.
+    pub fn prepare_rename(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+    ) -> Option<impl Future<Output = anyhow::Result<Option<lsp::PrepareRenameResponse>>> + use<>>
+    {
+        let server = self.ready_server(path, |c| offers(&c.rename_provider))?;
+        let prepares = match &server.caps.rename_provider {
+            Some(lsp::OneOf::Right(options)) => options.prepare_provider == Some(true),
+            _ => false,
+        };
+        let request = match prepares {
+            true => Some(server.client.request::<lsp::request::PrepareRenameRequest>(
+                Self::position_params(path, position)?,
+            )),
+            false => None,
+        };
+        Some(async move {
+            match request {
+                Some(request) => request.await,
+                None => Ok(Some(lsp::PrepareRenameResponse::DefaultBehavior {
+                    default_behavior: true,
+                })),
+            }
+        })
     }
 
     pub fn rename(
@@ -2158,6 +2238,102 @@ impl LspStore {
         )
     }
 
+    /// The running servers that asked to be told of `path` when files
+    /// are moved: before (`will`), or after.
+    fn told_of_renames(&self, path: &Path, dir: bool, will: bool) -> Vec<&Server> {
+        let asked = |server: &&Server| {
+            let files = server.caps.workspace.as_ref()?.file_operations.as_ref()?;
+            let options = match will {
+                true => files.will_rename.as_ref()?,
+                false => files.did_rename.as_ref()?,
+            };
+            Some(file_filtered(&options.filters, path, dir))
+        };
+        let ready = self.servers.values().filter(|server| server.ready);
+        let mut servers: Vec<&Server> = ready.filter(|s| asked(s) == Some(true)).collect();
+        servers.sort_by(|a, b| a.config.name.cmp(&b.config.name));
+        servers
+    }
+
+    /// Before `from`, a file or a directory, is moved to `to`: what the
+    /// servers that asked say is to change with it, as the places that
+    /// import it (`workspace/willRenameFiles`). `None` if none asked.
+    pub fn will_rename_files(
+        &self,
+        from: &Path,
+        to: &Path,
+    ) -> Option<impl Future<Output = Vec<lsp::WorkspaceEdit>> + use<>> {
+        let servers = self.told_of_renames(from, from.is_dir(), true);
+        let (old_uri, new_uri) = (path_to_uri(from)?, path_to_uri(to)?);
+        if servers.is_empty() {
+            return None;
+        }
+        let requests: Vec<_> = servers
+            .into_iter()
+            .map(|server| {
+                let files = vec![lsp::FileRename {
+                    old_uri: old_uri.as_str().to_string(),
+                    new_uri: new_uri.as_str().to_string(),
+                }];
+                let params = lsp::RenameFilesParams { files };
+                server
+                    .client
+                    .request::<lsp::request::WillRenameFiles>(params)
+            })
+            .collect();
+        Some(async move {
+            let answers = futures::future::join_all(requests).await;
+            answers
+                .into_iter()
+                .filter_map(|a| a.ok().flatten())
+                .collect()
+        })
+    }
+
+    /// Tell the servers that asked that `from`, a directory or not, is
+    /// at `to` now (`workspace/didRenameFiles`).
+    pub fn did_rename_files(&self, from: &Path, to: &Path, dir: bool) {
+        let (Some(old_uri), Some(new_uri)) = (path_to_uri(from), path_to_uri(to)) else {
+            return;
+        };
+        for server in self.told_of_renames(from, dir, false) {
+            let files = vec![lsp::FileRename {
+                old_uri: old_uri.as_str().to_string(),
+                new_uri: new_uri.as_str().to_string(),
+            }];
+            let params = lsp::RenameFilesParams { files };
+            server
+                .client
+                .notify::<lsp::notification::DidRenameFiles>(params);
+        }
+    }
+
+    /// `hint`, which the server of [`Self::inlay_hints`] gave, with what
+    /// it held back of it. Asked only of a server that says it holds some
+    /// of a hint back.
+    pub fn resolve_inlay_hint(
+        &self,
+        path: &Path,
+        hint: lsp::InlayHint,
+    ) -> Option<impl Future<Output = Option<lsp::InlayHint>> + use<>> {
+        let server = self.ready_servers(path).find(|server| server.inlay_hints)?;
+        use lsp::InlayHintServerCapabilities as Hints;
+        let resolves = match server.caps.inlay_hint_provider.as_ref()? {
+            lsp::OneOf::Right(Hints::Options(options)) => options.resolve_provider,
+            lsp::OneOf::Right(Hints::RegistrationOptions(options)) => {
+                options.inlay_hint_options.resolve_provider
+            }
+            lsp::OneOf::Left(_) => None,
+        };
+        if resolves != Some(true) {
+            return None;
+        }
+        let request = server
+            .client
+            .request::<lsp::request::InlayHintResolveRequest>(hint);
+        Some(async move { request.await.ok() })
+    }
+
     pub fn formatting(
         &self,
         path: &Path,
@@ -2232,6 +2408,10 @@ fn configuration(settings: &Value, params: &Value) -> Value {
 /// What a command a server asks the client to run comes to.
 #[derive(Debug, PartialEq)]
 pub enum ClientCommand {
+    /// Ask for completions where the cursor is.
+    Complete,
+    /// Show the signature of what is called where the cursor is.
+    Signature,
     /// Places to choose among.
     Locations(Vec<lsp::Location>),
     /// A program to run in a terminal, from a directory.
@@ -2278,6 +2458,10 @@ pub fn client_command(command: &lsp::Command) -> Option<Result<ClientCommand, St
             runnable(arguments.first())
                 .ok_or_else(|| format!("{}: nothing to run", command.command)),
         ),
+        // What a completion asks for once it is put in, by the names
+        // servers use for it whatever the editor.
+        "editor.action.triggerSuggest" => Some(Ok(ClientCommand::Complete)),
+        "editor.action.triggerParameterHints" => Some(Ok(ClientCommand::Signature)),
         _ => None,
     }
 }
@@ -2669,8 +2853,103 @@ pub fn symbol_places(response: lsp::DocumentSymbolResponse, uri: &lsp::Uri) -> V
     out
 }
 
-/// The edits a server asked for, file by file. Creating, renaming and
-/// deleting files is left out: only text is edited.
+/// One step of an edit a server asked for.
+#[derive(Debug, PartialEq)]
+pub enum EditStep {
+    /// Change the text of a file.
+    Text(PathBuf, Vec<lsp::TextEdit>),
+    /// Make an empty file. If something is there, `keep` is to leave it
+    /// and go on, `overwrite` to put the empty file in its place.
+    Create {
+        path: PathBuf,
+        overwrite: bool,
+        keep: bool,
+    },
+    /// Move a file or a directory, with the same for what is at `to`.
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+        overwrite: bool,
+        keep: bool,
+    },
+    /// Delete what is there: asked for, but never done.
+    Delete(PathBuf),
+}
+
+/// The steps of an edit a server asked for, in the order they are to be
+/// made: with files made or moved between the changes to text, the order
+/// is the server's; otherwise the changes of each file are one step.
+pub fn edit_steps(edit: lsp::WorkspaceEdit) -> Vec<EditStep> {
+    let operations = match edit.document_changes {
+        Some(lsp::DocumentChanges::Operations(operations)) => operations,
+        _ => {
+            let files = edits_by_file(edit).into_iter();
+            return files
+                .map(|(path, edits)| EditStep::Text(path, edits))
+                .collect();
+        }
+    };
+    let plain = |edit: lsp::OneOf<lsp::TextEdit, lsp::AnnotatedTextEdit>| match edit {
+        lsp::OneOf::Left(edit) => edit,
+        lsp::OneOf::Right(annotated) => annotated.text_edit,
+    };
+    let step = |operation: lsp::DocumentChangeOperation| -> Option<EditStep> {
+        use lsp::{DocumentChangeOperation as Operation, ResourceOp};
+        Some(match operation {
+            Operation::Edit(document) => {
+                let path = uri_to_path(&document.text_document.uri)?;
+                EditStep::Text(path, document.edits.into_iter().map(plain).collect())
+            }
+            Operation::Op(ResourceOp::Create(create)) => {
+                let options = create.options.as_ref();
+                EditStep::Create {
+                    path: uri_to_path(&create.uri)?,
+                    overwrite: options.and_then(|o| o.overwrite) == Some(true),
+                    keep: options.and_then(|o| o.ignore_if_exists) == Some(true),
+                }
+            }
+            Operation::Op(ResourceOp::Rename(rename)) => {
+                let options = rename.options.as_ref();
+                EditStep::Rename {
+                    from: uri_to_path(&rename.old_uri)?,
+                    to: uri_to_path(&rename.new_uri)?,
+                    overwrite: options.and_then(|o| o.overwrite) == Some(true),
+                    keep: options.and_then(|o| o.ignore_if_exists) == Some(true),
+                }
+            }
+            Operation::Op(ResourceOp::Delete(delete)) => {
+                EditStep::Delete(uri_to_path(&delete.uri)?)
+            }
+        })
+    };
+    operations.into_iter().filter_map(step).collect()
+}
+
+/// Whether one of `filters`, which a server gave for the files it is to
+/// be told of, is for `path`, a directory or not.
+fn file_filtered(filters: &[lsp::FileOperationFilter], path: &Path, dir: bool) -> bool {
+    filters.iter().any(|filter| {
+        let pattern = &filter.pattern;
+        let kind = match pattern.matches {
+            Some(lsp::FileOperationPatternKind::File) => !dir,
+            Some(lsp::FileOperationPatternKind::Folder) => dir,
+            None => true,
+        };
+        let any_case = pattern.options.as_ref().and_then(|o| o.ignore_case) == Some(true);
+        let glob = globset::GlobBuilder::new(&pattern.glob)
+            .literal_separator(true)
+            .case_insensitive(any_case)
+            .build();
+        kind && filter
+            .scheme
+            .as_deref()
+            .is_none_or(|scheme| scheme == "file")
+            && glob.is_ok_and(|glob| glob.compile_matcher().is_match(path))
+    })
+}
+
+/// The changes to text a server asked for, file by file. Files made,
+/// moved or deleted between them are left out: see [`edit_steps`].
 pub fn edits_by_file(edit: lsp::WorkspaceEdit) -> Vec<(PathBuf, Vec<lsp::TextEdit>)> {
     let mut files: Vec<(PathBuf, Vec<lsp::TextEdit>)> = Vec::new();
     let mut add = |uri: &lsp::Uri, edits: Vec<lsp::TextEdit>| {
@@ -3162,7 +3441,75 @@ mod tests {
         assert_eq!(client_command(&command("clangd.applyFix", json!([]))), None);
     }
 
-    /// Each item asked for gets its section of the settings, or all of them.
+    #[test]
+    fn the_steps_of_an_edit_and_the_files_asked_about() {
+        let edit = |value: Value| -> lsp::WorkspaceEdit { serde_json::from_value(value).unwrap() };
+        let at =
+            json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } });
+        let insert = |text: &str| lsp::TextEdit {
+            range: serde_json::from_value(at.clone()).unwrap(),
+            new_text: text.to_string(),
+        };
+        // With files made and moved, the steps are in the server's order,
+        // the changes of one file not put together.
+        let steps = edit_steps(edit(json!({ "documentChanges": [
+            { "kind": "create", "uri": "file:///p/new.rs", "options": { "ignoreIfExists": true } },
+            { "textDocument": { "uri": "file:///p/new.rs", "version": null },
+              "edits": [{ "range": at, "newText": "a" }] },
+            { "kind": "rename", "oldUri": "file:///p/new.rs", "newUri": "file:///p/q/kept.rs",
+              "options": { "overwrite": true } },
+            { "textDocument": { "uri": "file:///p/q/kept.rs", "version": null },
+              "edits": [{ "range": at, "newText": "b" }] },
+            { "kind": "delete", "uri": "file:///p/old.rs" },
+        ] })));
+        let path = PathBuf::from;
+        assert_eq!(
+            steps,
+            [
+                EditStep::Create {
+                    path: path("/p/new.rs"),
+                    overwrite: false,
+                    keep: true
+                },
+                EditStep::Text(path("/p/new.rs"), vec![insert("a")]),
+                EditStep::Rename {
+                    from: path("/p/new.rs"),
+                    to: path("/p/q/kept.rs"),
+                    overwrite: true,
+                    keep: false,
+                },
+                EditStep::Text(path("/p/q/kept.rs"), vec![insert("b")]),
+                EditStep::Delete(path("/p/old.rs")),
+            ]
+        );
+        // Without, the changes of each file are one step.
+        let steps = edit_steps(edit(json!({ "changes": {
+            "file:///p/a.rs": [{ "range": at, "newText": "a" }, { "range": at, "newText": "b" }],
+        } })));
+        assert_eq!(
+            steps,
+            [EditStep::Text(
+                path("/p/a.rs"),
+                vec![insert("a"), insert("b")]
+            )]
+        );
+
+        let filters = |value: Value| -> Vec<lsp::FileOperationFilter> {
+            serde_json::from_value(value).unwrap()
+        };
+        let rust = filters(json!([
+            { "scheme": "file", "pattern": { "glob": "**/*.rs", "matches": "file" } },
+            { "pattern": { "glob": "**/SRC", "matches": "folder", "options": { "ignoreCase": true } } },
+        ]));
+        assert!(file_filtered(&rust, Path::new("/p/src/a.rs"), false));
+        assert!(!file_filtered(&rust, Path::new("/p/src/a.rs"), true));
+        assert!(!file_filtered(&rust, Path::new("/p/src/a.txt"), false));
+        assert!(file_filtered(&rust, Path::new("/p/src"), true));
+        assert!(!file_filtered(&rust, Path::new("/p/src"), false));
+        let other = filters(json!([{ "scheme": "untitled", "pattern": { "glob": "**" } }]));
+        assert!(!file_filtered(&other, Path::new("/p/a.rs"), false));
+    }
+
     #[test]
     fn actions_of_the_kinds_asked_for() {
         let action = |kind: Option<&str>| {
@@ -3190,6 +3537,7 @@ mod tests {
         assert!(!of_kinds(&action(Some("source")), &source));
     }
 
+    /// Each item asked for gets its section of the settings, or all of them.
     #[test]
     fn answers_for_the_configuration() {
         let settings = json!({ "python": { "analysis": { "strict": true } }, "validate": "on" });

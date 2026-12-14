@@ -419,7 +419,9 @@ impl Workspace {
                 |this, _, event: &LspEvent, window, cx| match event {
                     LspEvent::Status => cx.notify(),
                     // The tabs ask again themselves.
-                    LspEvent::InlayHintsRefresh | LspEvent::SemanticTokensRefresh => {}
+                    LspEvent::InlayHintsRefresh
+                    | LspEvent::SemanticTokensRefresh
+                    | LspEvent::CodeLensRefresh => {}
                     LspEvent::ApplyEdit(edit) => {
                         this.apply_workspace_edit(edit.clone(), window, cx);
                     }
@@ -2800,18 +2802,75 @@ impl Workspace {
         }
     }
 
-    /// Make the edits a language server asked for: in the tabs that have
-    /// the files open, and on disk for the rest. Gives how many changed
-    /// anything, and in how many files.
+    /// Make the edit a server asked for: its changes to text, in the
+    /// tabs that have the files and on disk for the rest, and the files
+    /// it makes or moves between them. A file is not made or moved over
+    /// what is there already, and none is deleted: the edit stops there,
+    /// and at any file that cannot be made or moved. How many changes to
+    /// text were made, in how many files.
     pub(crate) fn apply_workspace_edit(
         &mut self,
         edit: lsp::WorkspaceEdit,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (usize, usize) {
+        use crate::lsp::EditStep;
         let (mut changes, mut files, mut written) = (0, 0, false);
+        let mut moved = 0;
         let mut failed = None;
-        for (path, edits) in crate::lsp::edits_by_file(edit) {
+        let taken = |path: &Path| format!("{}: there is something there already", path.display());
+        let no = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+        for step in crate::lsp::edit_steps(edit) {
+            let (path, edits) = match step {
+                EditStep::Text(path, edits) => (path, edits),
+                EditStep::Create { path, keep, .. } => {
+                    let made = match path.symlink_metadata() {
+                        Ok(_) if keep => Ok(false),
+                        Ok(_) => Err(taken(&path)),
+                        Err(_) => {
+                            let parent = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+                            let made = parent.and_then(|()| std::fs::write(&path, ""));
+                            made.map(|()| true).map_err(|error| no(&path, error))
+                        }
+                    };
+                    match made {
+                        Ok(made) => moved += usize::from(made),
+                        Err(problem) => {
+                            failed = Some(problem);
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                EditStep::Rename { from, to, keep, .. } => {
+                    let done = match (from.symlink_metadata(), to.symlink_metadata()) {
+                        (Err(error), _) => Err(no(&from, error)),
+                        (Ok(_), Ok(_)) if keep => Ok(false),
+                        (Ok(_), Ok(_)) => Err(taken(&to)),
+                        (Ok(_), Err(_)) => {
+                            let parent = to.parent().map_or(Ok(()), std::fs::create_dir_all);
+                            let done = parent.and_then(|()| std::fs::rename(&from, &to));
+                            done.map(|()| true).map_err(|error| no(&to, error))
+                        }
+                    };
+                    match done {
+                        Ok(true) => {
+                            self.renamed(&from, &to, cx);
+                            moved += 1;
+                        }
+                        Ok(false) => {}
+                        Err(problem) => {
+                            failed = Some(problem);
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                EditStep::Delete(path) => {
+                    failed = Some(format!("{}: not deleted, as the edit asks", path.display()));
+                    break;
+                }
+            };
             let open = self
                 .all_editors()
                 .find(|tab| tab.read(cx).path.as_deref() == Some(path.as_path()))
@@ -2822,14 +2881,24 @@ impl Workspace {
                     Ok(text) => {
                         let mut buf = med_core::Buffer::new(&text);
                         let (applied, _) = crate::editor::apply_edits(&mut buf, &edits, 0);
-                        match std::fs::write(&path, buf.to_disk_string()) {
+                        // A buffer ends its last line; a file that did
+                        // not, as one just made, is not given the end
+                        // the edits were not made for.
+                        let mut after = buf.to_disk_string();
+                        if !text.ends_with('\n') && after.ends_with('\n') {
+                            after.pop();
+                            if after.ends_with('\r') {
+                                after.pop();
+                            }
+                        }
+                        match std::fs::write(&path, after) {
                             Ok(()) => written |= applied > 0,
-                            Err(error) => failed = Some(format!("{}: {error}", path.display())),
+                            Err(error) => failed = Some(no(&path, error)),
                         }
                         applied
                     }
                     Err(error) => {
-                        failed = Some(format!("{}: {error}", path.display()));
+                        failed = Some(no(&path, error));
                         0
                     }
                 },
@@ -2839,14 +2908,48 @@ impl Workspace {
                 files += 1;
             }
         }
-        self.set_message(
-            failed.unwrap_or_else(|| format!("{changes} change(s) in {files} file(s)")),
-            cx,
-        );
-        if written {
+        let done = match moved {
+            0 => format!("{changes} change(s) in {files} file(s)"),
+            _ => format!("{changes} change(s) in {files} file(s), {moved} file(s) made or moved"),
+        };
+        self.set_message(failed.unwrap_or(done), cx);
+        if written || moved > 0 {
             self.files_changed(window, cx);
         }
         (changes, files)
+    }
+
+    /// Before `from` is moved to `to`: have the language servers that
+    /// asked say what else is to change, as the places that import it,
+    /// and make those changes. They are waited for a moment, and no more.
+    pub(crate) fn will_rename(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(request) = self.lsp.read(cx).will_rename_files(from, to) else {
+            return;
+        };
+        let executor = cx.foreground_executor().clone();
+        match executor.block_with_timeout(RENAME_WAIT, request) {
+            Ok(edits) => {
+                for edit in edits {
+                    self.apply_workspace_edit(edit, window, cx);
+                }
+            }
+            Err(_) => {
+                let slow = "The language servers did not say in time what else is to change";
+                self.set_message(slow, cx);
+            }
+        }
+    }
+
+    /// After `from`, a directory or not, was moved to `to`: tell the
+    /// language servers that asked.
+    pub(crate) fn did_rename(&mut self, from: &Path, to: &Path, dir: bool, cx: &mut Context<Self>) {
+        self.lsp.read(cx).did_rename_files(from, to, dir);
     }
 
     /// The text of each file open in a tab, as it is there.
@@ -4388,6 +4491,10 @@ fn line_handle(drag: LineDrag, row: bool) -> impl IntoElement {
             cx.new(|_| drag.clone())
         })
 }
+
+/// How long the language servers are waited for to say what else is to
+/// change when a file is moved.
+const RENAME_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The tab `workspace.lsp_log` puts what the language servers said in.
 pub(crate) const LSP_LOG: &str = "language servers";

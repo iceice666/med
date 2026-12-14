@@ -380,7 +380,7 @@ is the project's:
 
 | Function | Does |
 | --- | --- |
-| `(rename-file from to)` | moves a file or a directory, never into the place of another; the tabs that had it go with it |
+| `(rename-file from to)` | moves a file or a directory, never into the place of another; the tabs that had it go with it, and the language servers that asked change what else is to change, as the lines that import it |
 | `(copy-file from to [function])` | copies a file, or a directory with all in it, links as links, never into the place of another; given a function, in the background, and it gets what `copy-file` would give |
 | `(delete-file path [forever])` | puts a file or a directory in the trash, or does away with it |
 | `(make-dir path)` | a directory, and the ones it is in |

@@ -1002,7 +1002,7 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(set-option 'font-sise 12)", cx),
-        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
     );
     assert_eq!(
         eval("(set-option 'font-size 0)", cx),
@@ -2287,6 +2287,67 @@ fn the_places_of_a_name_go_when_the_cursor_leaves(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("x");
     editor.update(cx, |e, cx| e.request_highlights(cx));
     assert!(marked(cx).is_empty());
+}
+
+#[gpui::test]
+fn lenses_stand_after_the_line(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\ntwo\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+    let lens = |line: u32, title: &str| lsp_types::CodeLens {
+        range: lsp_types::Range::new(
+            lsp_types::Position::new(line, 0),
+            lsp_types::Position::new(line, 1),
+        ),
+        command: Some(lsp_types::Command {
+            title: title.to_string(),
+            command: "run".to_string(),
+            arguments: None,
+        }),
+        data: None,
+    };
+    // Those of a line together; one with nothing to call it, or past
+    // the end of the text, is left out.
+    let lenses = [
+        lens(0, "Run"),
+        lens(0, " Debug "),
+        lens(1, " "),
+        lens(9, "Far"),
+    ];
+    editor.update(cx, |e, _| e.set_lenses(lenses.iter()));
+    let texts = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.lens_texts());
+    let after = |line: usize, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |e, _| e.lens_after(line).map(str::to_string))
+    };
+    assert_eq!(texts(cx), [(0, "Run | Debug".to_string())]);
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("l h");
+        cx.run_until_parked();
+    };
+
+    // Drawn only when the option is on, and not where lines wrap.
+    redraw(cx);
+    assert_eq!(after(0, cx), None);
+    assert_eq!(lisp("(set-option 'code-lens true)", cx), "nil");
+    redraw(cx);
+    assert_eq!(after(0, cx).as_deref(), Some("    Run | Debug"));
+    assert_eq!(after(1, cx), None);
+    eval_in(&ws, "(set-buffer-option 'wrap true)", cx);
+    redraw(cx);
+    assert_eq!(after(0, cx), None);
+    eval_in(&ws, "(reset-buffer-option 'wrap)", cx);
+    eval_in(&ws, "(set-buffer-option 'code-lens false)", cx);
+    redraw(cx);
+    assert_eq!(after(0, cx), None);
+    eval_in(&ws, "(reset-buffer-option 'code-lens)", cx);
+
+    // They go with their line as the text above it changes.
+    cx.simulate_keystrokes("shift-o x escape");
+    cx.run_until_parked();
+    redraw(cx);
+    assert_eq!(texts(cx), [(1, "Run | Debug".to_string())]);
+    assert_eq!(after(1, cx).as_deref(), Some("    Run | Debug"));
+    assert_eq!(lisp("(set-option 'code-lens false)", cx), "nil");
 }
 
 #[gpui::test]
@@ -7400,6 +7461,106 @@ fn main() {
     // Marks.
     cx.simulate_keystrokes("g g m a shift-g ' a");
     assert_eq!(cursor(&ws, cx), (1, 1));
+}
+
+#[gpui::test]
+fn an_edit_makes_and_moves_files(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let uri = |name: &str| crate::lsp::path_to_uri(&project.path(name)).unwrap();
+    let insert = |name: &str, text: &str| {
+        serde_json::json!({
+            "textDocument": { "uri": uri(name), "version": null },
+            "edits": [{
+                "range": { "start": { "line": 0, "character": 0 },
+                           "end": { "line": 0, "character": 0 } },
+                "newText": text,
+            }],
+        })
+    };
+    let apply = |steps: serde_json::Value, cx: &mut VisualTestContext| {
+        let edit = serde_json::json!({ "documentChanges": steps });
+        let edit: lsp_types::WorkspaceEdit = serde_json::from_value(edit).unwrap();
+        let done = ws.update_in(cx, |ws, window, cx| {
+            ws.apply_workspace_edit(edit, window, cx)
+        });
+        cx.run_until_parked();
+        done
+    };
+
+    // In the order given: a file made and written to, in a directory
+    // that is made for it; one moved and then changed where it is; and
+    // the one in the tab.
+    let done = apply(
+        serde_json::json!([
+            { "kind": "create", "uri": uri("new/c.txt") },
+            insert("new/c.txt", "made\n"),
+            { "kind": "rename", "oldUri": uri("b.txt"), "newUri": uri("moved/b.txt") },
+            insert("moved/b.txt", "x"),
+            insert("a.txt", "A"),
+        ]),
+        cx,
+    );
+    assert_eq!(done, (3, 3));
+    assert_eq!(
+        message(&ws, cx),
+        "3 change(s) in 3 file(s), 2 file(s) made or moved"
+    );
+    assert_eq!(project.read("new/c.txt"), "made\n");
+    assert_eq!(project.read("moved/b.txt"), "xtwo\n");
+    assert!(!project.path("b.txt").exists());
+    assert_eq!(text(&ws, cx), "Aone\n");
+
+    // The tab goes with its file.
+    apply(
+        serde_json::json!([{ "kind": "rename", "oldUri": uri("a.txt"), "newUri": uri("z.txt") }]),
+        cx,
+    );
+    let path = ws.read_with(cx, |ws, cx| {
+        ws.active_editor().unwrap().read(cx).path.clone()
+    });
+    assert_eq!(path, Some(project.path("z.txt")));
+
+    // Nothing is made or moved over what is there, whatever the edit
+    // says: it stops there, unless it says to leave what is there.
+    let taken = format!(
+        "{}: there is something there already",
+        project.path("z.txt").display()
+    );
+    let over = serde_json::json!({ "overwrite": true });
+    for step in [
+        serde_json::json!({ "kind": "create", "uri": uri("z.txt"), "options": over }),
+        serde_json::json!({ "kind": "rename", "oldUri": uri("new/c.txt"), "newUri": uri("z.txt") }),
+    ] {
+        let done = apply(serde_json::json!([step, insert("new/c.txt", "no")]), cx);
+        assert_eq!((done, message(&ws, cx)), ((0, 0), taken.clone()));
+    }
+    let keep = serde_json::json!({ "ignoreIfExists": true });
+    let done = apply(
+        serde_json::json!([
+            { "kind": "create", "uri": uri("z.txt"), "options": keep },
+            { "kind": "rename", "oldUri": uri("new/c.txt"), "newUri": uri("z.txt"), "options": keep },
+            insert("new/c.txt", "yes: "),
+        ]),
+        cx,
+    );
+    assert_eq!(
+        (done, message(&ws, cx)),
+        ((1, 1), "1 change(s) in 1 file(s)".to_string())
+    );
+    assert_eq!(project.read("new/c.txt"), "yes: made\n");
+
+    // And nothing is deleted.
+    let done = apply(
+        serde_json::json!([{ "kind": "delete", "uri": uri("new/c.txt") }, insert("new/c.txt", "no")]),
+        cx,
+    );
+    let kept = format!(
+        "{}: not deleted, as the edit asks",
+        project.path("new/c.txt").display()
+    );
+    assert_eq!((done, message(&ws, cx)), ((0, 0), kept));
+    assert_eq!(project.read("new/c.txt"), "yes: made\n");
 }
 
 #[gpui::test]

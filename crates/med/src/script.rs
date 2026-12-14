@@ -17,7 +17,7 @@
 //!                                      ; relative-number, format-on-save,
 //!                                      ; auto-pairs, scroll-off,
 //!                                      ; cursor-line, color-column, wrap,
-//!                                      ; inlay-hints, semantic-tokens,
+//!                                      ; inlay-hints, code-lens, semantic-tokens,
 //!                                      ; indent-guides, sticky-scroll,
 //!                                      ; git-gutter, ligatures
 //! (reset-buffer-option 'tab-width)     ; back to set-option's
@@ -37,7 +37,7 @@
 //!                                      ; tab-width, relative-number,
 //!                                      ; scroll-off, cursor-line,
 //!                                      ; color-column, wrap, undo-file,
-//!                                      ; inlay-hints, semantic-tokens,
+//!                                      ; inlay-hints, code-lens, semantic-tokens,
 //!                                      ; indent-guides, sticky-scroll,
 //!                                      ; git-gutter, theme, project-env,
 //!                                      ; med-examples-dir
@@ -1488,7 +1488,7 @@ fn no_buffer_option(option: &str) -> Error {
     failed(format!(
         "{option} is not an option a tab has its own of \
          (tab-width relative-number format-on-save code-actions-on-save auto-pairs scroll-off \
-         cursor-line color-column wrap inlay-hints semantic-tokens indent-guides \
+         cursor-line color-column wrap inlay-hints code-lens semantic-tokens indent-guides \
          sticky-scroll git-gutter ligatures)"
     ))
 }
@@ -2003,6 +2003,7 @@ fn define_functions(interp: &mut Interp) {
             "color-column" => settings.color_columns = columns(value)?,
             "wrap" => settings.wrap = flag(value)?,
             "inlay-hints" => settings.inlay_hints = flag(value)?,
+            "code-lens" => settings.code_lens = flag(value)?,
             "semantic-tokens" => settings.semantic_tokens = flag(value)?,
             "indent-guides" => settings.indent_guides = flag(value)?,
             "sticky-scroll" => settings.sticky_scroll = flag(value)?,
@@ -2045,7 +2046,7 @@ fn define_functions(interp: &mut Interp) {
             other => {
                 return Err(failed(format!(
                     "{other} is not an option \
-                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
                 )));
             }
         }
@@ -2095,6 +2096,10 @@ fn define_functions(interp: &mut Interp) {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.options.inlay_hints = Some(on))
             }
+            "code-lens" => {
+                let on = flag(value)?;
+                Box::new(move |editor| editor.options.code_lens = Some(on))
+            }
             "semantic-tokens" => {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.options.semantic_tokens = Some(on))
@@ -2137,6 +2142,7 @@ fn define_functions(interp: &mut Interp) {
             "color-column" => Box::new(|editor| editor.options.color_columns = None),
             "wrap" => Box::new(|editor| editor.options.wrap = None),
             "inlay-hints" => Box::new(|editor| editor.options.inlay_hints = None),
+            "code-lens" => Box::new(|editor| editor.options.code_lens = None),
             "semantic-tokens" => Box::new(|editor| editor.options.semantic_tokens = None),
             "indent-guides" => Box::new(|editor| editor.options.indent_guides = None),
             "sticky-scroll" => Box::new(|editor| editor.options.sticky_scroll = None),

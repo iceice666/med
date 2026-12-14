@@ -29,7 +29,7 @@ med 本身不綁定任何按鍵：沒有初始化檔時，除了 `:` 之外沒�
 | `]h` / `[h` | gutter 標出的下一個 / 上一個相對於 HEAD 的變更 |
 | `za` / `zo` / `zc` | 切換 / 打開 / 摺起游標所在行的摺疊 |
 | `zR` / `zM` | 打開 / 摺起所有摺疊 |
-| `space r` | 重新命名：在 `:rename` 之後輸入新名稱 |
+| `space r` | 重新命名：目前的名稱會放在 `:rename` 之後，直接修改 |
 | `space a` | 針對游標或選取範圍的程式碼動作：`j` `k`、`enter` 或數字 |
 | `space .` | 修正游標下或選取範圍的問題：伺服器標為首選的修正，或唯一的修正，會直接套用；否則列出所有修正 |
 | `space =`、`:format` | 格式化檔案 |
@@ -85,7 +85,9 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 行號旁邊會用一條線標出與 HEAD（最後一次 commit）不同的行：綠色是新增的行，藍色是修改的行，紅色的短橫線則表示那裡有行被刪除。它會在打字停下片刻後跟著文字更新。已 stage 的變更仍然是相對於 HEAD 的變更，在 commit 之前都會保留標記。視窗回到前景時，以及執行 `workspace.sync` 之後（git 畫面每做完一件事都會執行它），會重新讀取 HEAD。git 沒有追蹤的檔案，或不在任何 repository 裡的檔案，不會有標記。`]h` 與 `[h`（`editor.next_hunk`、`editor.prev_hunk`）會跳到下一個與上一個變更的第一行，到檔案頭尾時會繞回另一端，並顯示目前是第幾個、共幾個。`(set-option 'git-gutter false)` 可以關閉；也可以只對單一分頁設定。
 
-`(set-option 'inlay-hints true)` 會在行內顯示語言伺服器提供的提示，以較淡的顏色顯示在對應的位置：例如變數的型別、引數所對應的參數名稱。文字停止變動片刻後才會向伺服器取得提示，伺服器表示有新提示時也會重新取得；在那之前，提示會隨著編輯的文字移動。換列時不顯示。也可以用 `set-buffer-option` 只對單一分頁設定。
+`(set-option 'inlay-hints true)` 會在行內顯示語言伺服器提供的提示，以較淡的顏色顯示在對應的位置：例如變數的型別、引數所對應的參數名稱。文字停止變動片刻後才會向伺服器取得提示，伺服器表示有新提示時也會重新取得；在那之前，提示會隨著編輯的文字移動。換列時不顯示。也可以用 `set-buffer-option` 只對單一分頁設定。`:editor.inlay_hint_insert` 會把游標所在行最靠近游標的提示寫進文字裡（例如變數的型別），`:editor.inlay_hint_goto` 會跳到那個提示指的地方（例如型別的定義）。提示如果只帶了顯示的文字，會先向伺服器要完整的內容。
+
+`(set-option 'code-lens true)` 會在行尾以較淡的顏色顯示語言伺服器在該行提供的 code lens：`Run`、`3 references`。`space l` 會列出它們，選一個執行。文字停下片刻後會去問，伺服器表示有變動時會再問一次。換行顯示（wrap）時不顯示。分頁可以用 `set-buffer-option` 設定自己的值。
 
 語言伺服器能分辨每個 token 是什麼時（參數、型別、巨集等），會依它所說的上色，覆蓋語法樹的判斷。文字停止變動片刻後才會取得 token，伺服器支援時只取得變更的部分。`(set-option 'semantic-tokens false)` 讓顏色只由語法樹決定；分頁也可以有自己的值。
 
@@ -145,6 +147,7 @@ flash.nvim 的其他功能也使用同樣的標記：
                                               ; code-actions-on-save、tab-width、
                                               ; relative-number、scroll-off、cursor-line、
                                               ; color-column、wrap、inlay-hints、
+                                              ; code-lens、
                                               ; semantic-tokens、indent-guides、
                                               ; sticky-scroll、
                                               ; git-gutter、undo-file、theme、
@@ -185,7 +188,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 分頁的表所綁定的鍵會立即執行，即使模式的表中有以它開頭的較長綁定。`:workspace.reload_init` 會重新執行該檔案；檔案中的錯誤會連同行號顯示在狀態列。重新執行之前，會先忘掉程式做過的一切：定義的名稱、指令、綁定的所有鍵、panel、hook、計時器、顏色和語言伺服器；選項也會回到程式設定之前的值。所以從檔案裡刪掉的一行，效果也會跟著消失。程式開出來的分頁會保留程式給它的東西（鍵表、`:w` 要做的事、自己的選項和標記），而且用到的是檔案重新定義之後的程式。
 
-分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`semantic-tokens`、`indent-guides`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
+分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`code-lens`、`semantic-tokens`、`indent-guides`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
 
 ```lisp
 (set-buffer-option 'tab-width 8)            ; 目前顯示的分頁自己的值
@@ -268,6 +271,12 @@ med 不認得的語言用 `deflanguage` 命名，讓這些檔案在 `buffer-lang
 伺服器會沿用啟動時的設定：修改 init 檔並重新執行（`:workspace.reload_init`）之後，`:workspace.reload_env` 會以新的設定重新啟動伺服器。
 
 診斷會以對應嚴重程度的顏色加上底線，第一行訊息顯示在該行行尾。游標在那一行時，狀態列也會顯示它，後面接著來源，例如 `rustc(E0308)`。`K` 會顯示全部內容：完整訊息、說明該代碼的網頁連結（伺服器有提供時），以及它提到的其他位置，例如某個名稱最初定義的地方。伺服器標為沒有用處的文字（例如沒被讀取的變數）會變淡，標為不該再使用的名稱會加上刪除線。只表達這兩件事的 hint 不會加底線。
+
+在補全選單裡，已經不建議使用的名稱會加上刪除線。選中項目的完整說明（文件）會顯示在清單旁邊；項目沒有附說明時會向它的伺服器要。補全附帶的指令會在放進文字之後執行，例如補完函式後要求顯示它的簽名。
+
+`:rename` 後面不給名稱時，會先問伺服器游標所在位置會被重新命名的是什麼（`textDocument/prepareRename`），然後打開 `:` 列並填入目前的名稱供修改。如果那裡沒有東西可以重新命名，狀態列會說明，伺服器有給理由時就用它的說法。
+
+伺服器的編輯可以包含建立和移動檔案，例如把函式搬到獨立檔案的 code action。分頁會跟著它的檔案走。不會建立或移動到已經有東西的位置，也不會刪除任何檔案：編輯會停在那一步，狀態列會說明原因。在 med 裡移動檔案或目錄時（程式裡的 `rename-file`，或 dired），有要求的伺服器會先被告知，它們說要跟著改的地方（例如 import 它的那幾行）會一併修改（`workspace/willRenameFiles`）。最多等兩秒，移動完成後會再通知一次。
 
 有些伺服器只在被問到時才給檔案的診斷（`textDocument/diagnostic`）。med 會在開啟檔案、文字停下片刻、寫入檔案，以及伺服器表示答案已經不同的時候去問。如果伺服器對一個檔案的說法可能取決於另一個檔案，任何一個開著的檔案變動後，它所有開著的檔案都會重問。問來的診斷會和伺服器主動給的一起顯示。只會問開著的檔案：這類伺服器對專案其他檔案的診斷不會顯示。
 

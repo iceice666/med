@@ -120,6 +120,7 @@ async fn scenario(
         "ran": [],
         "watched": [],
         "answered": "nothing yet",
+        "renamed": [],
     });
     if seen[0] != expected_a {
         return Err(format!("fake-a was told {}, not {expected_a}", seen[0]));
@@ -128,7 +129,7 @@ async fn scenario(
     // no init options.
     let expected_b = json!({
         "name": "fake-b", "init": null, "asked": [null, null], "pushed": null, "ran": [],
-        "watched": [], "answered": "nothing yet",
+        "watched": [], "answered": "nothing yet", "renamed": [],
     });
     if seen[1] != expected_b {
         return Err(format!("fake-b was told {}, not {expected_b}", seen[1]));
@@ -208,10 +209,18 @@ async fn scenario(
         e.completion_labels() == ["fake_a", "fake_b"]
     })
     .await?;
-    editor.update(cx, |editor, cx| {
-        editor.press(Key::Ctrl('n'), cx);
-        editor.press(Key::Tab, cx);
-    });
+    // The one chosen in the list is asked about: what its server says
+    // of it at length is shown with it.
+    wait_for("what fake-a says of its completion", &editor, cx, |e| {
+        e.completion_doc_text().as_deref() == Some("all about fake-a")
+    })
+    .await?;
+    editor.update(cx, |editor, cx| editor.press(Key::Ctrl('n'), cx));
+    wait_for("what fake-b says of its completion", &editor, cx, |e| {
+        e.completion_doc_text().as_deref() == Some("all about fake-b")
+    })
+    .await?;
+    editor.update(cx, |editor, cx| editor.press(Key::Tab, cx));
     let expected = "use fake_b;\none\nfake_b\n";
     if wait_for("what goes with the completion", &editor, cx, |e| {
         e.buf.text() == expected
@@ -226,7 +235,15 @@ async fn scenario(
     if cursor != expected.len() - 1 {
         return Err(format!("the cursor is at {cursor} after the import"));
     }
-    println!("ok  a completion, and what its server said goes with it");
+    // Once in, the command that came with it is run, by its server.
+    wait_for("the command of the completion", &editor, cx, |e| {
+        let told = told(e);
+        told.len() == 2
+            && told[0]["ran"] == json!([])
+            && told[1]["ran"] == json!([["fake-b"], ["after fake_b"]])
+    })
+    .await?;
+    println!("ok  a completion, what its server says of it, and what goes with it");
 
     // 4. What a server asks to have shown is shown, its first line; that,
     //    what it logs and what it writes to stderr are kept.
@@ -454,6 +471,169 @@ async fn scenario(
         ));
     }
     println!("ok  nothing changed kept what was said, and a change asked again");
+
+    // 10. Renaming with no name given starts from the name the server
+    //     says is there, on the command line.
+    editor.update(cx, |editor, cx| editor.press(Key::Esc, cx));
+    run_command(&editor, "editor.rename", cx);
+    let line = |editor: &Editor| {
+        editor
+            .vim
+            .cmdline()
+            .map(|(kind, text)| (kind, text.to_string()))
+    };
+    wait_for("the name to start from", &editor, cx, |e| {
+        line(e) == Some((':', "rename name-of-fake-a".to_string()))
+    })
+    .await
+    .map_err(|e| {
+        format!(
+            "{e}; the line was {:?}",
+            editor.read_with(cx, |e, _| line(e))
+        )
+    })?;
+    editor.update(cx, |editor, cx| editor.press(Key::Esc, cx));
+    println!("ok  a rename started from the name the server gave");
+
+    // 11. Asked for the signature of a call, a server is told why: a
+    //     character it named was typed, the text changed, or it was asked
+    //     for by hand; and what it said last, while that is shown.
+    let signature = |editor: &Editor| editor.signature_text().map(|(label, _)| label.to_string());
+    // What is typed, or nothing for the command, and what is said then.
+    let steps = [
+        ("(", "sig1 kind=2 char=( again=False after=None"),
+        (",", "sig2 kind=2 char=, again=True after=sig1"),
+        ("q", "sig3 kind=3 char=None again=True after=sig2"),
+        ("", "sig4 kind=1 char=None again=True after=sig3"),
+    ];
+    editor.update(cx, |editor, cx| editor.press(Key::Char('A'), cx));
+    for (typed, said) in steps {
+        match typed {
+            "" => run_command(&editor, "editor.signature_help", cx),
+            typed => editor.update(cx, |editor, cx| editor.type_text(typed, cx)),
+        }
+        let shown = wait_for("the signature", &editor, cx, |e| {
+            signature(e).as_deref() == Some(said)
+        });
+        if let Err(problem) = shown.await {
+            let label = editor.read_with(cx, |e, _| signature(e));
+            return Err(format!(
+                "{problem}; after {typed:?} the signature was {label:?}"
+            ));
+        }
+    }
+    editor.update(cx, |editor, cx| editor.press(Key::Esc, cx));
+    println!("ok  a signature asked for with why, and with what was said last");
+
+    // 12. A hint comes with only what it shows. Its server is asked for
+    //     the rest when it is wanted: the place it names, and the edit
+    //     that writes it into the text.
+    editor.update(cx, |editor, cx| {
+        editor.options.inlay_hints = Some(true);
+        editor.press(Key::Char('g'), cx);
+        editor.press(Key::Char('g'), cx);
+        editor.request_hints(cx);
+    });
+    wait_for("the hint", &editor, cx, |e| e.inlay_hint_texts() == [": T"]).await?;
+    run_command(&editor, "editor.inlay_hint_goto", cx);
+    let named = "places the hint names: \": T\" at line 1";
+    for _ in 0..200 {
+        if shown.borrow().iter().any(|line| line == named) {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    if !shown.borrow().iter().any(|line| line == named) {
+        return Err(format!("the hint named no place: {:?}", shown.borrow()));
+    }
+    let before = editor.read_with(cx, |e, _| e.buf.line_string(0));
+    run_command(&editor, "editor.inlay_hint_insert", cx);
+    let written = format!("{}: T{}", &before[..3], &before[3..]);
+    wait_for("the hint to be written", &editor, cx, |e| {
+        e.buf.line_string(0) == written
+    })
+    .await
+    .map_err(|e| {
+        let line = editor.read_with(cx, |e, _| e.buf.line_string(0));
+        format!("{e}; the line was {line:?}, not {written:?}")
+    })?;
+    println!("ok  a hint asked for whole: the place it names, and what it writes");
+
+    // 13. The lenses of a line are shown after it, those of both servers
+    //     together, each asked for whole if it came without its title.
+    //     They are asked for again when a server says they changed.
+    editor.update(cx, |editor, _| editor.options.code_lens = Some(true));
+    let lenses = |n: u32| {
+        let of = |name: &str| format!("run {name} #{n} | more of {name}");
+        vec![(0, format!("{} | {}", of("fake-a"), of("fake-b")))]
+    };
+    for asked in [1, 2] {
+        let mut shown = Vec::new();
+        for _ in 0..200 {
+            shown = editor.update(cx, |editor, cx| {
+                editor.request_lenses(cx);
+                editor.lens_texts()
+            });
+            if shown == lenses(asked) {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        if shown != lenses(asked) {
+            return Err(format!("asked {asked} times, the lenses were {shown:?}"));
+        }
+    }
+    println!("ok  lenses shown after their line, and asked for again when told to");
+
+    // 14. The servers that asked are told of a file to be moved, and say
+    //     what else is to change: here, a file to make and write to.
+    //     They are told when it was moved. A file they did not ask about
+    //     is nothing to them.
+    let (old, new) = (dir.join("it.moved"), dir.join("there.moved"));
+    let none = store.read_with(cx, |store, _| {
+        store
+            .will_rename_files(&dir.join("other.txt"), &dir.join("b.txt"))
+            .is_none()
+    });
+    let asked = store.read_with(cx, |store, _| store.will_rename_files(&old, &new));
+    let (true, Some(asked)) = (none, asked) else {
+        return Err("the servers were not asked of the right files to be moved".into());
+    };
+    let edits = asked.await;
+    let steps: Vec<Vec<med::lsp::EditStep>> = edits.into_iter().map(med::lsp::edit_steps).collect();
+    let made = |name: &str| {
+        let path = dir.join(format!("by-{name}.txt"));
+        let at = lsp_types::Position::new(0, 0);
+        let insert = lsp_types::TextEdit {
+            range: lsp_types::Range::new(at, at),
+            new_text: "it.moved to there.moved\n".into(),
+        };
+        vec![
+            med::lsp::EditStep::Create {
+                path: path.clone(),
+                overwrite: false,
+                keep: true,
+            },
+            med::lsp::EditStep::Text(path, vec![insert]),
+        ]
+    };
+    if steps != [made("fake-a"), made("fake-b")] {
+        return Err(format!(
+            "for a file to be moved, the servers said {steps:?}"
+        ));
+    }
+    store.read_with(cx, |store, _| store.did_rename_files(&old, &new, false));
+    wait_for("the servers to hear of the file moved", &editor, cx, |e| {
+        let told = told(e);
+        let moved = json!([["it.moved", "there.moved"]]);
+        told.len() == 2 && told.iter().all(|t| t["renamed"] == moved)
+    })
+    .await?;
+    println!("ok  told of a file to be moved, and of the file moved");
     Ok(())
 }
 
@@ -509,13 +689,32 @@ fn main() {
         let editor = cx.new(|cx| Editor::new(Some(file.clone()), source, Some(store.clone()), cx));
         // The edits a code action asks for are the window's to make: here
         // there is none, and the one file is edited.
-        cx.subscribe(&editor, |editor, event: &EditorEvent, cx| {
-            if let EditorEvent::WorkspaceEdit(edit) = event {
-                for (_, edits) in med::lsp::edits_by_file(edit.clone()) {
-                    editor.update(cx, |editor, cx| editor.apply_text_edits(&edits, cx));
+        let places = shown.clone();
+        cx.subscribe(
+            &editor,
+            move |editor, event: &EditorEvent, cx| match event {
+                EditorEvent::WorkspaceEdit(edit) => {
+                    for (_, edits) in med::lsp::edits_by_file(edit.clone()) {
+                        editor.update(cx, |editor, cx| editor.apply_text_edits(&edits, cx));
+                    }
                 }
-            }
-        })
+                // The places to go to are the window's to list.
+                EditorEvent::Locations { what, places: to } => {
+                    let lines = to.iter().map(|place| {
+                        let line = place.location.range.start.line;
+                        format!(
+                            "{:?} at line {line}",
+                            place.label.as_deref().unwrap_or_default()
+                        )
+                    });
+                    let lines: Vec<String> = lines.collect();
+                    places
+                        .borrow_mut()
+                        .push(format!("{what}: {}", lines.join(", ")));
+                }
+                _ => {}
+            },
+        )
         .detach();
 
         cx.spawn(async move |cx| {

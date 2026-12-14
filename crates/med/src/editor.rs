@@ -21,6 +21,7 @@ use med_vim::{
     Clipboard, Ctx, Effect, FlashMatch, Hidden, Key, Mode, PendingKeys, Scroll, Viewport, Vim,
     cell_width,
 };
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -165,10 +166,49 @@ pub(crate) struct Decoration {
 /// Keep `start..end` on its text through an edit.
 /// What a language server says inline of the text, before the char at
 /// `offset`: a type, a parameter's name.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct InlayHint {
     pub offset: usize,
     pub text: String,
+    /// As its server gave it, for what else it has to it.
+    said: Option<Box<lsp::InlayHint>>,
+}
+
+/// Hints are the same that show the same at the same place.
+impl PartialEq for InlayHint {
+    fn eq(&self, other: &Self) -> bool {
+        (self.offset, &self.text) == (other.offset, &other.text)
+    }
+}
+
+/// How long the text is still before the servers are asked for lenses.
+const LENS_DELAY: Duration = Duration::from_millis(400);
+
+/// What stands between a line and its lenses, and how much of them is
+/// shown at most.
+const LENS_GAP: &str = "    ";
+const LENS_CHARS: usize = 120;
+
+/// What to do with the hint at the cursor.
+#[derive(Clone, Copy)]
+enum HintUse {
+    /// Write into the text what it shows.
+    Insert,
+    /// Go to what it names.
+    Goto,
+}
+
+impl HintUse {
+    /// Whether `hint` has what this needs of it.
+    fn has(self, hint: &lsp::InlayHint) -> bool {
+        match (self, &hint.label) {
+            (Self::Insert, _) => hint.text_edits.is_some(),
+            (Self::Goto, lsp::InlayHintLabel::LabelParts(parts)) => {
+                parts.iter().any(|part| part.location.is_some())
+            }
+            (Self::Goto, lsp::InlayHintLabel::String(_)) => false,
+        }
+    }
 }
 
 /// A hint's label as it is shown: its parts, with the blanks it asks for
@@ -287,6 +327,42 @@ struct CompletionMenu {
     selected: usize,
     /// Start of the word being completed.
     start: usize,
+    /// What the servers said at length of the items they were asked
+    /// about, by the item: `None` for nothing.
+    docs: HashMap<usize, Option<String>>,
+    /// The item whose server is being asked.
+    doc_asked: Option<usize>,
+}
+
+/// How long an item is the one chosen in the list before its server is
+/// asked what it says of it at length.
+const COMPLETION_DOC_DELAY: Duration = Duration::from_millis(120);
+
+/// What a completion says of itself at length, as Markdown: what it is,
+/// in full, and its documentation.
+fn completion_doc(item: &lsp::CompletionItem) -> Option<String> {
+    let said = match &item.documentation {
+        Some(lsp::Documentation::String(text)) => text.trim(),
+        Some(lsp::Documentation::MarkupContent(content)) => content.value.trim(),
+        None => "",
+    };
+    let detail = item.detail.as_deref().unwrap_or_default().trim();
+    let mut parts = Vec::new();
+    if !detail.is_empty() {
+        parts.push(format!("```\n{detail}\n```"));
+    }
+    if !said.is_empty() {
+        parts.push(said.to_string());
+    }
+    (!said.is_empty() || detail.contains('\n')).then(|| parts.join("\n\n"))
+}
+
+/// Whether a completion is of something no longer to be used.
+#[allow(deprecated)]
+fn completion_deprecated(item: &lsp::CompletionItem) -> bool {
+    let tagged =
+        |tags: &Vec<lsp::CompletionItemTag>| tags.contains(&lsp::CompletionItemTag::DEPRECATED);
+    item.deprecated == Some(true) || item.tags.as_ref().is_some_and(tagged)
 }
 
 /// The completion last put in, while its server may still say what else
@@ -384,6 +460,17 @@ const NO_ANSWER: &str = "None of these";
 
 /// The signature of what is being called, with the argument the cursor
 /// is at.
+/// Why the signature of what is called is asked for.
+#[derive(Clone, Copy)]
+enum SignatureFor {
+    /// By the command.
+    Asked,
+    /// A character the server named was typed.
+    Typed(char),
+    /// The text or the cursor changed while it was shown.
+    Changed,
+}
+
 struct Signature {
     label: String,
     /// The bytes of `label` that are that argument's parameter.
@@ -543,7 +630,17 @@ pub struct Editor {
     /// What the language server says inline of the text, in order; the
     /// version of the text they were last asked for, and the asking.
     inlay_hints: Vec<InlayHint>,
+    /// What the language server has to run or to list at each line that
+    /// has any, its code lenses: the start of the line, and their titles
+    /// as they are shown after it. In order.
+    lenses: Vec<(usize, String)>,
+    lenses_asked: Option<u64>,
+    lenses_task: Option<Task<()>>,
+    /// Whether they are drawn, as the view was last laid out.
+    show_lenses: bool,
     hints_asked: Option<u64>,
+    /// The version of the text the hints kept are of.
+    hints_of: Option<u64>,
     hints_task: Option<Task<()>>,
     /// Whether they are drawn, as the view was last laid out.
     show_hints: bool,
@@ -571,6 +668,9 @@ pub struct Editor {
     /// else goes with it.
     completed: Option<Completed>,
     resolve_task: Option<Task<()>>,
+    /// Waits for what the item chosen in the completion menu says of
+    /// itself at length.
+    doc_task: Option<Task<()>>,
     /// The snippet whose places are being filled in.
     snippet: Option<SnippetSession>,
     /// `Tab` going through what the `:` line could be.
@@ -590,6 +690,9 @@ pub struct Editor {
     menu: Option<ActionMenu>,
     signature: Option<Signature>,
     signature_task: Option<Task<()>>,
+    /// What the server answered for the signature shown, to tell it when
+    /// it is asked again.
+    signature_said: Option<lsp::SignatureHelp>,
     drag_anchor: Option<usize>,
     mtime: Option<SystemTime>,
     /// The file as it is at HEAD, which the gutter marks the changes from.
@@ -687,6 +790,7 @@ pub struct BufferOptions {
     pub color_columns: Option<Vec<usize>>,
     pub wrap: Option<bool>,
     pub inlay_hints: Option<bool>,
+    pub code_lens: Option<bool>,
     pub semantic_tokens: Option<bool>,
     pub indent_guides: Option<bool>,
     pub sticky_scroll: Option<bool>,
@@ -1141,7 +1245,12 @@ impl Editor {
             cmdline_caret: None,
             diagnostics: Vec::new(),
             inlay_hints: Vec::new(),
+            lenses: Vec::new(),
+            lenses_asked: None,
+            lenses_task: None,
+            show_lenses: false,
             hints_asked: None,
+            hints_of: None,
             hints_task: None,
             show_hints: false,
             doc_highlights: Vec::new(),
@@ -1157,6 +1266,7 @@ impl Editor {
             completion_task: None,
             completed: None,
             resolve_task: None,
+            doc_task: None,
             snippet: None,
             cmdline_completion: None,
             cmdline_drawn: None,
@@ -1168,6 +1278,7 @@ impl Editor {
             menu: None,
             signature: None,
             signature_task: None,
+            signature_said: None,
             drag_anchor: None,
             mtime: None,
             git_base: GitBase::Unread,
@@ -1195,6 +1306,10 @@ impl Editor {
                         }
                         LspEvent::InlayHintsRefresh => {
                             this.hints_asked = None;
+                            cx.notify();
+                        }
+                        LspEvent::CodeLensRefresh => {
+                            this.lenses_asked = None;
                             cx.notify();
                         }
                         LspEvent::SemanticTokensRefresh => {
@@ -1969,6 +2084,103 @@ impl Editor {
             .unwrap_or_else(|| cx.try_global::<Settings>().is_some_and(|s| s.inlay_hints))
     }
 
+    pub(crate) fn code_lens_on(&self, cx: &App) -> bool {
+        self.options
+            .code_lens
+            .unwrap_or_else(|| cx.try_global::<Settings>().is_some_and(|s| s.code_lens))
+    }
+
+    /// Ask the servers for the lenses of the file, once the text has been
+    /// still a moment, if they are not known for this version of it and
+    /// are to be shown. Drawing asks; so can whatever has an editor that
+    /// is not drawn.
+    pub fn request_lenses(&mut self, cx: &mut Context<Self>) {
+        if !self.code_lens_on(cx) {
+            return;
+        }
+        let version = self.buf.version();
+        if self.lenses_task.is_some() || self.lenses_asked == Some(version) || self.lsp.is_none() {
+            return;
+        }
+        self.lenses_asked = Some(version);
+        self.lenses_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LENS_DELAY).await;
+            let request = this.update(cx, |this, cx| {
+                let (lsp, path) = (this.lsp.as_ref()?, this.path.as_ref()?);
+                if this.buf.version() != version {
+                    return None;
+                }
+                lsp.read(cx).code_lenses(path)
+            });
+            let lenses = match request.ok().flatten() {
+                Some(request) => Some(request.await),
+                None => None,
+            };
+            this.update(cx, |this, cx| {
+                this.lenses_task = None;
+                match lenses {
+                    Some(lenses) if this.buf.version() == version => {
+                        this.set_lenses(lenses.iter().map(|(_, lens)| lens));
+                        cx.notify();
+                    }
+                    // The text changed under them, or there is no server
+                    // to ask yet: ask again later.
+                    _ => this.lenses_asked = None,
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Keep what `lenses`, in the order of their lines, are called, to
+    /// show after the lines they are at: those of a line together.
+    pub(crate) fn set_lenses<'a>(&mut self, lenses: impl Iterator<Item = &'a lsp::CodeLens>) {
+        let lines = self.buf.line_count();
+        let mut shown: Vec<(usize, String)> = Vec::new();
+        for lens in lenses {
+            let line = lens.range.start.line as usize;
+            let title = lens.command.as_ref().map(|command| command.title.trim());
+            let Some(title) = title.filter(|title| !title.is_empty() && line < lines) else {
+                continue;
+            };
+            let title: String = title.chars().filter(|c| !c.is_control()).collect();
+            let start = self.buf.line_start(line);
+            match shown.last_mut() {
+                Some((at, titles)) if *at == start => {
+                    titles.push_str(" | ");
+                    titles.push_str(&title);
+                }
+                _ => shown.push((start, format!("{LENS_GAP}{title}"))),
+            }
+        }
+        for (_, titles) in &mut shown {
+            if let Some((cut, _)) = titles.char_indices().nth(LENS_CHARS) {
+                titles.truncate(cut);
+                titles.push('…');
+            }
+        }
+        self.lenses = shown;
+    }
+
+    /// The lenses shown, each as the line it is after and what it says.
+    pub fn lens_texts(&self) -> Vec<(usize, String)> {
+        let line = |&(at, ref titles): &(usize, String)| {
+            (self.buf.line_of(at), titles.trim_start().to_string())
+        };
+        self.lenses.iter().map(line).collect()
+    }
+
+    /// What is drawn after `line` of its lenses.
+    pub(crate) fn lens_after(&self, line: usize) -> Option<&str> {
+        if !self.show_lenses {
+            return None;
+        }
+        let (from, until) = (self.buf.line_start(line), self.buf.line_end(line));
+        let at = self.lenses.partition_point(|(start, _)| *start < from);
+        let (start, titles) = self.lenses.get(at)?;
+        (*start <= until).then_some(titles.as_str())
+    }
+
     /// Ask the server what it says inline, once the text has been still a
     /// moment, if it is not known for this version of it. Drawing asks;
     /// so can whatever has an editor that is not drawn.
@@ -2026,12 +2238,98 @@ impl Editor {
             .map(|hint| InlayHint {
                 offset: self.offset_from_lsp(hint.position),
                 text: hint_text(hint),
+                said: Some(Box::new(hint.clone())),
             })
             .filter(|hint| !hint.text.is_empty())
             .collect();
         hints.sort_by_key(|hint| hint.offset);
         self.inlay_hints = hints;
+        self.hints_of = Some(version);
         true
+    }
+
+    /// Use the hint nearest the cursor on its line: see [`HintUse`]. What
+    /// that needs of the hint is asked of its server if it came without.
+    fn use_hint(&mut self, to: HintUse, cx: &mut Context<Self>) {
+        if !self.inlay_hints_on(cx) {
+            cx.emit(EditorEvent::Message("The hints are not shown".into()));
+            return;
+        }
+        let cursor = self.vim.cursor;
+        let line = self.buf.line_of(cursor);
+        let (from, until) = (self.buf.line_start(line), self.buf.line_end(line));
+        let on_line = self
+            .inlay_hints
+            .iter()
+            .filter(|hint| (from..=until).contains(&hint.offset));
+        let nearest = on_line.min_by_key(|hint| hint.offset.abs_diff(cursor));
+        let Some(hint) = nearest.and_then(|hint| hint.said.as_deref()).cloned() else {
+            cx.emit(EditorEvent::Message("No hint on this line".into()));
+            return;
+        };
+        // What it says is of the text as it was when it was given.
+        let version = self.buf.version();
+        if self.hints_of != Some(version) {
+            let stale = "The hints are of the text as it was: try again in a moment";
+            cx.emit(EditorEvent::Message(stale.into()));
+            return;
+        }
+        let resolve = match (&self.lsp, &self.path) {
+            (Some(lsp), Some(path)) if !to.has(&hint) => {
+                lsp.read(cx).resolve_inlay_hint(path, hint.clone())
+            }
+            _ => None,
+        };
+        let Some(resolve) = resolve else {
+            self.finish_hint(hint, to, cx);
+            return;
+        };
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            // A server that fails to say more has said all there is.
+            let whole = resolve.await.unwrap_or(hint);
+            this.update(cx, |this, cx| {
+                if this.buf.version() == version {
+                    this.finish_hint(whole, to, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn finish_hint(&mut self, hint: lsp::InlayHint, to: HintUse, cx: &mut Context<Self>) {
+        match to {
+            HintUse::Insert => {
+                let edits = hint.text_edits.unwrap_or_default();
+                if self.apply_text_edits(&edits, cx) == 0 {
+                    let none = "The hint has nothing to write into the text";
+                    cx.emit(EditorEvent::Message(none.into()));
+                }
+            }
+            HintUse::Goto => {
+                let parts = match hint.label {
+                    lsp::InlayHintLabel::LabelParts(parts) => parts,
+                    lsp::InlayHintLabel::String(_) => Vec::new(),
+                };
+                let places: Vec<Place> = parts
+                    .into_iter()
+                    .filter_map(|part| {
+                        let label = part.value.trim().to_string();
+                        Some(Place {
+                            location: part.location?,
+                            label: (!label.is_empty()).then_some(label),
+                        })
+                    })
+                    .collect();
+                if places.is_empty() {
+                    cx.emit(EditorEvent::Message("The hint names no place".into()));
+                    return;
+                }
+                cx.emit(EditorEvent::Locations {
+                    what: "places the hint names",
+                    places,
+                });
+            }
+        }
     }
 
     #[cfg(test)]
@@ -2041,6 +2339,7 @@ impl Editor {
             .map(|&(offset, text)| InlayHint {
                 offset,
                 text: text.to_string(),
+                said: None,
             })
             .collect();
         self.hints_asked = Some(self.buf.version());
@@ -2354,6 +2653,7 @@ impl Editor {
         self.apply_effects(effects, cx);
         self.after_change(cx);
         self.refresh_completion();
+        self.want_completion_doc(cx);
         self.arm_key_timeout(cx);
     }
 
@@ -2396,6 +2696,7 @@ impl Editor {
                 this.apply_effects(effects, cx);
                 this.after_change(cx);
                 this.refresh_completion();
+                this.want_completion_doc(cx);
             })
             .ok();
         }));
@@ -2427,13 +2728,20 @@ impl Editor {
             (Some(lsp), Some(path)) => lsp.read(cx).triggers_completion(path, last),
             _ => false,
         };
+        let shown = self.signature.is_some();
         let has_signature = match (&self.lsp, &self.path) {
-            (Some(lsp), Some(path)) => lsp.read(cx).signature_triggers(path).contains(&last),
+            (Some(lsp), Some(path)) => {
+                let lsp = lsp.read(cx);
+                lsp.signature_triggers(path).contains(&last)
+                    || (shown && lsp.signature_retriggers(path).contains(&last))
+            }
             _ => false,
         };
         // Once it is up it follows the cursor from argument to argument.
-        if has_signature || self.signature.is_some() {
-            self.request_signature(cx);
+        if has_signature {
+            self.request_signature(SignatureFor::Typed(last), cx);
+        } else if shown {
+            self.request_signature(SignatureFor::Changed, cx);
         }
         if is_trigger {
             // What was on offer before it is for another place.
@@ -2873,6 +3181,10 @@ impl Editor {
                 for hint in &mut self.inlay_hints {
                     let mut end = hint.offset;
                     shift_range(&mut hint.offset, &mut end, edit);
+                }
+                for (start, _) in &mut self.lenses {
+                    let mut end = *start;
+                    shift_range(start, &mut end, edit);
                 }
                 for (_, group) in &mut self.decorations {
                     for d in group {
@@ -3382,11 +3694,64 @@ impl Editor {
         applied
     }
 
+    /// Start renaming what is under the cursor: ask its server what
+    /// would be renamed, and open the `:` line with `rename` and the name
+    /// it has now, to be changed there.
+    fn rename_from(&mut self, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let cursor = self.vim.cursor;
+        let Some(request) = lsp.read(cx).prepare_rename(path, self.lsp_position(cursor)) else {
+            cx.emit(EditorEvent::Message("No language server".into()));
+            return;
+        };
+        let version = self.buf.version();
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |this, cx| {
+                let moved = this.buf.version() != version || this.vim.cursor != cursor;
+                if moved || this.vim.mode != Mode::Normal {
+                    return;
+                }
+                use lsp::PrepareRenameResponse as Prepared;
+                let name = match answer {
+                    Ok(Some(Prepared::Range(range))) => {
+                        let (start, end) = (range.start, range.end);
+                        let range = this.offset_from_lsp(start)..this.offset_from_lsp(end);
+                        Some(this.buf.slice_string(range))
+                    }
+                    Ok(Some(Prepared::RangeWithPlaceholder { placeholder, .. })) => {
+                        Some(placeholder)
+                    }
+                    Ok(Some(Prepared::DefaultBehavior { .. })) => {
+                        med_vim::motion::word_under_cursor(&this.buf, cursor)
+                            .map(|(start, end)| this.buf.slice_string(start..end))
+                    }
+                    Ok(None) => None,
+                    Err(error) => {
+                        cx.emit(EditorEvent::Message(format!("{error:#}")));
+                        return;
+                    }
+                };
+                // A name is one line: more could not be typed here.
+                let name = name.filter(|name| !name.is_empty() && !name.contains('\n'));
+                let Some(name) = name else {
+                    cx.emit(EditorEvent::Message("Nothing to rename here".into()));
+                    return;
+                };
+                this.feed_keys([Key::Char(':'), Key::Text(format!("rename {name}"))], cx);
+            })
+            .ok();
+        }));
+    }
+
     /// Give what is under the cursor another name, wherever it is used.
+    /// With no name given, the name is asked for: see [`Self::rename_from`].
     fn rename(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
         if name.is_empty() {
-            cx.emit(EditorEvent::Message("Rename to what? :rename name".into()));
+            self.rename_from(cx);
             return;
         }
         let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
@@ -3732,8 +4097,28 @@ impl Editor {
         let Some(command) = command else {
             return;
         };
+        self.run_server_command(server, command, cx);
+    }
+
+    /// Run a command a server gave, with a code action, a lens or a
+    /// completion: med runs the ones it knows itself, and `server`, or
+    /// else the first that runs commands, is asked to run the rest.
+    fn run_server_command(
+        &mut self,
+        server: Option<ServerName>,
+        command: lsp::Command,
+        cx: &mut Context<Self>,
+    ) {
         // One med runs itself.
         match crate::lsp::client_command(&command) {
+            Some(Ok(crate::lsp::ClientCommand::Complete)) => {
+                self.request_completion(None, cx);
+                return;
+            }
+            Some(Ok(crate::lsp::ClientCommand::Signature)) => {
+                self.request_signature(SignatureFor::Asked, cx);
+                return;
+            }
             Some(Ok(crate::lsp::ClientCommand::Locations(locations))) => {
                 cx.emit(EditorEvent::Locations {
                     what: "references",
@@ -3811,13 +4196,30 @@ impl Editor {
         }));
     }
 
-    /// Ask for the signature of what is being called at the cursor.
-    fn request_signature(&mut self, cx: &mut Context<Self>) {
+    /// Ask for the signature of what is being called at the cursor. The
+    /// server is told why, and what it said last if that is still shown:
+    /// it may keep to the signature chosen then.
+    fn request_signature(&mut self, why: SignatureFor, cx: &mut Context<Self>) {
         let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
             return;
         };
         let position = self.lsp_position(self.vim.cursor);
-        let Some(request) = lsp.read(cx).signature_help(path, position) else {
+        let (trigger_kind, trigger_character) = match why {
+            SignatureFor::Asked => (lsp::SignatureHelpTriggerKind::INVOKED, None),
+            SignatureFor::Typed(c) => (
+                lsp::SignatureHelpTriggerKind::TRIGGER_CHARACTER,
+                Some(c.to_string()),
+            ),
+            SignatureFor::Changed => (lsp::SignatureHelpTriggerKind::CONTENT_CHANGE, None),
+        };
+        let shown = self.signature.as_ref().and(self.signature_said.clone());
+        let context = lsp::SignatureHelpContext {
+            trigger_kind,
+            trigger_character,
+            is_retrigger: shown.is_some(),
+            active_signature_help: shown,
+        };
+        let Some(request) = lsp.read(cx).signature_help(path, position, context) else {
             return;
         };
         let version = self.buf.version();
@@ -3825,7 +4227,8 @@ impl Editor {
             let help = request.await.ok().flatten();
             this.update(cx, |this, cx| {
                 if this.buf.version() == version && this.vim.mode == Mode::Insert {
-                    this.signature = help.and_then(signature_of);
+                    this.signature = help.clone().and_then(signature_of);
+                    this.signature_said = help;
                     cx.notify();
                 }
             })
@@ -3903,8 +4306,11 @@ impl Editor {
                     filtered: Vec::new(),
                     selected: 0,
                     start,
+                    docs: HashMap::new(),
+                    doc_asked: None,
                 });
                 this.refresh_completion();
+                this.want_completion_doc(cx);
                 cx.notify();
             })
             .ok();
@@ -3966,7 +4372,7 @@ impl Editor {
         self.after_change(cx);
         // What is being called follows the cursor to its next argument.
         if self.signature.is_some() {
-            self.request_signature(cx);
+            self.request_signature(SignatureFor::Changed, cx);
         }
     }
 
@@ -4030,8 +4436,62 @@ impl Editor {
             filtered: Vec::new(),
             selected: 0,
             start,
+            docs: HashMap::new(),
+            doc_asked: None,
         });
         self.refresh_completion();
+    }
+
+    /// What the item chosen in the completion menu says of itself at
+    /// length, as Markdown, if the menu is up and it says anything.
+    pub fn completion_doc_text(&self) -> Option<String> {
+        let menu = self.completion.as_ref()?;
+        let index = *menu.filtered.get(menu.selected)?;
+        let known = menu.docs.get(&index).cloned().flatten();
+        known.or_else(|| completion_doc(&menu.items[index]))
+    }
+
+    /// Ask the server of the item chosen in the completion menu what it
+    /// says of it at length, once it has been the one chosen for a
+    /// moment, if the item came without that and was not asked about.
+    fn want_completion_doc(&mut self, cx: &mut Context<Self>) {
+        let (Some(menu), Some(lsp)) = (&mut self.completion, &self.lsp) else {
+            return;
+        };
+        let Some(&index) = menu.filtered.get(menu.selected) else {
+            return;
+        };
+        let item = &menu.items[index];
+        let known = item.documentation.is_some() || menu.docs.contains_key(&index);
+        if known || menu.doc_asked == Some(index) {
+            return;
+        }
+        let Some(server) = menu.servers.get(menu.ranks[index]) else {
+            return;
+        };
+        let Some(request) = lsp.read(cx).resolve_completion(server, item.clone()) else {
+            return;
+        };
+        menu.doc_asked = Some(index);
+        // One asked about before is not waited for: its task is dropped,
+        // and so its request is taken back.
+        self.doc_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COMPLETION_DOC_DELAY).await;
+            let whole = request.await;
+            this.update(cx, |this, cx| {
+                let Some(menu) = &mut this.completion else {
+                    return;
+                };
+                if menu.doc_asked != Some(index) {
+                    return;
+                }
+                menu.doc_asked = None;
+                menu.docs
+                    .insert(index, whole.as_ref().and_then(completion_doc));
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Re-filter the open menu against what is typed now; close it when the
@@ -4102,6 +4562,7 @@ impl Editor {
             Key::Ctrl('e') => self.completion = None,
             _ => return false,
         }
+        self.want_completion_doc(cx);
         cx.notify();
         true
     }
@@ -4123,6 +4584,9 @@ impl Editor {
             }
             _ => None,
         };
+        // What it is to have run once it is in, by the server it is from.
+        let then = item.command.clone();
+        let from = menu.servers.get(menu.ranks[index]).cloned();
         let cursor = self.vim.cursor;
         let (start, text) = match &item.text_edit {
             Some(lsp::CompletionTextEdit::Edit(edit)) => (
@@ -4223,12 +4687,19 @@ impl Editor {
         }
         // A call put in with the cursor in its parentheses: what it takes.
         let before = new_cursor.checked_sub(1).map(|at| self.buf.char_at(at));
-        let has_signature = match (&self.lsp, &self.path, before) {
-            (Some(lsp), Some(path), Some(c)) => lsp.read(cx).signature_triggers(path).contains(&c),
-            _ => false,
+        let typed = match (&self.lsp, &self.path, before) {
+            (Some(lsp), Some(path), Some(c)) => lsp
+                .read(cx)
+                .signature_triggers(path)
+                .contains(&c)
+                .then_some(c),
+            _ => None,
         };
-        if has_signature {
-            self.request_signature(cx);
+        if let Some(typed) = typed {
+            self.request_signature(SignatureFor::Typed(typed), cx);
+        }
+        if let Some(command) = then {
+            self.run_server_command(from, command, cx);
         }
     }
 
@@ -4608,6 +5079,7 @@ impl Editor {
         self.wrap_cells = wrap_cells;
         // Not where lines wrap: rows are as wide as their text.
         self.show_hints = self.inlay_hints_on(cx) && wrap_cells.is_none();
+        self.show_lenses = self.code_lens_on(cx) && wrap_cells.is_none();
         self.metrics = Some(Metrics {
             text_origin,
             text_width,
@@ -5009,6 +5481,12 @@ impl Editor {
             }
             if label_bytes[nchars] > 0 {
                 runs.push(label_run(label_bytes[nchars]));
+            }
+            // Its lenses, after all that is the line's own: the cursor
+            // at the end of the line is before them.
+            if let Some(lens) = self.lens_after(line) {
+                runs.push(plain(lens.len(), muted));
+                display.push_str(lens);
             }
             let shaped = text_system.shape_line(display.into(), font_size, &runs, None);
             let x_of = |col: usize| shaped.x_for_index(offsets[col.min(nchars)] as usize);
@@ -5472,29 +5950,67 @@ impl Editor {
                         div()
                             .flex()
                             .min_w_0()
-                            .child(div().flex_shrink_0().child(item.label.clone()))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .when(completion_deprecated(item), |el| {
+                                        el.line_through().text_color(theme.muted_foreground)
+                                    })
+                                    .child(item.label.clone()),
+                            )
                             .child(note(after)),
                     )
                     .child(note(aside).flex_1())
             })
             .collect::<Vec<_>>();
+        let shown = rows.len().max(4) as f32;
+        // What the one chosen says of itself at length, beside the list.
+        let doc = self.completion_doc_text().map(|text| {
+            div()
+                .id("completion-doc")
+                .occlude()
+                .w(popup_size(380., cx))
+                .max_h(popup_size(22. * shown + 10., cx))
+                .overflow_y_scroll()
+                .p_2()
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .border_1()
+                .border_color(theme.border)
+                .rounded_md()
+                .shadow_md()
+                .text_size(popup_size(12., cx))
+                .child(in_editor_font(
+                    TextView::markdown("completion-doc-text", text),
+                    popup_size(12., cx),
+                    cx,
+                ))
+        });
         Some(
             deferred(
                 anchored().position(origin).snap_to_window().child(
                     div()
-                        .occlude()
-                        .w(popup_size(420., cx))
-                        .py_1()
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .border_1()
-                        .border_color(theme.border)
-                        .rounded_md()
-                        .shadow_md()
-                        .text_size(popup_size(12., cx))
-                        .font(crate::mono_font(cx))
-                        .overflow_hidden()
-                        .children(rows),
+                        .flex()
+                        .items_start()
+                        .gap_1()
+                        .child(
+                            div()
+                                .occlude()
+                                .flex_shrink_0()
+                                .w(popup_size(420., cx))
+                                .py_1()
+                                .bg(theme.popover)
+                                .text_color(theme.popover_foreground)
+                                .border_1()
+                                .border_color(theme.border)
+                                .rounded_md()
+                                .shadow_md()
+                                .text_size(popup_size(12., cx))
+                                .font(crate::mono_font(cx))
+                                .overflow_hidden()
+                                .children(rows),
+                        )
+                        .children(doc),
                 ),
             )
             .with_priority(1),
@@ -5775,6 +6291,7 @@ impl Render for Editor {
         self.vim_lang.tab_width = self.tab_width(cx);
         self.vim_lang.wrap = self.wrap_cells;
         self.request_hints(cx);
+        self.request_lenses(cx);
         self.request_tokens(cx);
         self.request_highlights(cx);
         self.request_git_diff(cx);
@@ -6212,7 +6729,7 @@ pub(crate) fn register(commands: &mut Commands) {
     );
     commands.register(
         "editor.rename",
-        "Rename the symbol under the cursor to the name given",
+        "Rename the symbol under the cursor to the name given, or start from the name it has",
         E(|editor, args, cx| editor.rename(&args.arg, cx)),
     );
     commands.register(
@@ -6231,9 +6748,19 @@ pub(crate) fn register(commands: &mut Commands) {
         E(|editor, _, cx| editor.format(cx)),
     );
     commands.register(
+        "editor.inlay_hint_insert",
+        "Write into the text what the hint nearest the cursor on its line shows",
+        E(|editor, _, cx| editor.use_hint(HintUse::Insert, cx)),
+    );
+    commands.register(
+        "editor.inlay_hint_goto",
+        "Go to what the hint nearest the cursor on its line names",
+        E(|editor, _, cx| editor.use_hint(HintUse::Goto, cx)),
+    );
+    commands.register(
         "editor.signature_help",
         "Show the signature of what is being called",
-        E(|editor, _, cx| editor.request_signature(cx)),
+        E(|editor, _, cx| editor.request_signature(SignatureFor::Asked, cx)),
     );
     commands.register(
         "editor.paste",
@@ -6249,13 +6776,41 @@ pub(crate) fn register(commands: &mut Commands) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Diag, Fold, Related, expand_tabs, hovers_markdown, insert_labels, insert_texts};
+    use super::{
+        Diag, Fold, Related, completion_deprecated, completion_doc, expand_tabs, hovers_markdown,
+        insert_labels, insert_texts,
+    };
     use gpui::{point, px};
     use lsp_types as lsp;
     use std::path::Path;
 
     /// A diagnostic says where it is from after its first line, and with
     /// all of it where to read of it and the other places it is about.
+    #[test]
+    fn all_a_completion_says() {
+        let item = |value: serde_json::Value| -> lsp::CompletionItem {
+            serde_json::from_value(value).unwrap()
+        };
+        // What it is on one line is in the list already: alone it is
+        // not said again.
+        let plain = item(serde_json::json!({ "label": "f", "detail": "fn f()" }));
+        assert_eq!(completion_doc(&plain), None);
+        assert!(!completion_deprecated(&plain));
+        let whole = item(serde_json::json!({
+            "label": "f",
+            "detail": "fn f()",
+            "documentation": { "kind": "markdown", "value": "Does *f*.\n" },
+            "tags": [1],
+        }));
+        let said = "```\nfn f()\n```\n\nDoes *f*.";
+        assert_eq!(completion_doc(&whole).as_deref(), Some(said));
+        assert!(completion_deprecated(&whole));
+        let old = item(serde_json::json!({ "label": "f", "deprecated": true }));
+        assert!(completion_deprecated(&old));
+        let text = item(serde_json::json!({ "label": "f", "documentation": "plain" }));
+        assert_eq!(completion_doc(&text).as_deref(), Some("plain"));
+    }
+
     #[test]
     fn all_a_diagnostic_says() {
         let location = |uri: &str| lsp::Location {

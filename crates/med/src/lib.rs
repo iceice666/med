@@ -110,6 +110,9 @@ pub struct Settings {
     /// Show what the language server says inline of the text, a type or
     /// a parameter's name, where lines do not wrap.
     pub inlay_hints: bool,
+    /// Show after a line what the language server has to run or to list
+    /// there, its code lenses, where lines do not wrap.
+    pub code_lens: bool,
     /// Draw each token as the language server tells what it is, over what
     /// the syntax tree makes of it.
     pub semantic_tokens: bool,
@@ -319,6 +322,7 @@ pub fn init(cx: &mut App) {
         color_columns: Vec::new(),
         wrap: false,
         inlay_hints: false,
+        code_lens: false,
         semantic_tokens: true,
         indent_guides: false,
         sticky_scroll: false,

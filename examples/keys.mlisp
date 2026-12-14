@@ -140,8 +140,8 @@
 ; A Markdown file rendered, in a pane to the right; again, to it and back.
 (bind 'normal "<Space>m" "workspace.markdown_preview")
 (bind 'normal "<Space>t" "workspace.terminal")
-; The new name is typed on the command line.
-(bind-keys 'normal "<Space>r" ":rename<Space>")
+; The name it has is put on the command line, to be changed there.
+(bind 'normal "<Space>r" "editor.rename")
 
 ; Shortcuts of the window's, wherever the keyboard is.
 (bind 'app "cmd-q" "workspace.quit_all")
