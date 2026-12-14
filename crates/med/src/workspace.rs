@@ -424,6 +424,12 @@ impl Workspace {
                         let path = med_lisp::Value::from(path.display().to_string());
                         script::run_hook("diagnostics-changed", vec![path], window, cx);
                     }
+                    LspEvent::Message(message) => this.set_message(message.clone(), cx),
+                    LspEvent::ShowDocument {
+                        uri,
+                        external,
+                        selection,
+                    } => this.show_document(uri, *external, *selection, window, cx),
                 },
             ),
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -932,6 +938,36 @@ impl Workspace {
             },
             cx,
         );
+    }
+
+    /// Show what a language server asked to have shown: a file in a tab,
+    /// at what it selected of it, or else what the system opens `uri` with.
+    fn show_document(
+        &mut self,
+        uri: &lsp::Uri,
+        external: bool,
+        selection: Option<lsp::Range>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match uri_to_path(uri).filter(|_| !external) {
+            Some(path) => match selection {
+                Some(range) => self.open_location(&path, range.start, window, cx),
+                None => {
+                    self.open_path(&path, window, cx);
+                }
+            },
+            None => cx.open_url(uri.as_str()),
+        }
+    }
+
+    /// A tab with what the language servers said: see `LspStore::log_text`.
+    fn lsp_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut text = self.lsp.read(cx).log_text();
+        if text.is_empty() {
+            text = "The language servers have said nothing.\n".to_string();
+        }
+        self.open_scratch(LSP_LOG, Some(&text), None, window, cx);
     }
 
     pub(crate) fn set_message(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -4157,6 +4193,11 @@ pub(crate) fn register(commands: &mut Commands) {
         W(|ws, _, window, cx| ws.sync_with_disk(window, cx)),
     );
     commands.register(
+        "workspace.lsp_log",
+        "Show what the language servers said: their messages and their stderr",
+        W(|ws, _, window, cx| ws.lsp_log(window, cx)),
+    );
+    commands.register(
         "workspace.focus_editor",
         "Go back to the file being edited",
         W(|ws, _, window, cx| ws.focus_editor(window, cx)),
@@ -4320,6 +4361,9 @@ fn line_handle(drag: LineDrag, row: bool) -> impl IntoElement {
             cx.new(|_| drag.clone())
         })
 }
+
+/// The tab `workspace.lsp_log` puts what the language servers said in.
+pub(crate) const LSP_LOG: &str = "language servers";
 
 /// The tab `:!` puts what its command printed in.
 pub(crate) const SHELL_OUTPUT: &str = "shell output";

@@ -6,15 +6,19 @@ started with, what it was answered when it asked for its configuration, what
 it was sent with didChangeConfiguration, and the commands it was asked to
 run. Its one code action is called after it, and runs a command of its own.
 Its one completion is its name as a word; asked what else goes with it, it
-says a first line that imports the word.
+says a first line that imports the word. It asks to be told of the `.seen`
+files that are made or deleted, and tells which it was told of. Once it has
+its configuration it has a message shown, and writes a line to its stderr.
 """
 
 import json
+import os
 import sys
 
 NAME = sys.argv[1]
 WORD = NAME.replace("-", "_")
-seen = {"name": NAME, "init": None, "asked": None, "pushed": None, "ran": []}
+seen = {"name": NAME, "init": None, "asked": None, "pushed": None, "ran": [],
+        "watched": []}
 files = []
 
 
@@ -70,8 +74,25 @@ while True:
     elif method == "initialized":
         send({"jsonrpc": "2.0", "id": "config", "method": "workspace/configuration",
               "params": {"items": [{"section": "fake.sub"}, {"scopeUri": "file:///"}]}})
+        # Made or deleted (1 | 4), not changed.
+        send({"jsonrpc": "2.0", "id": "watch", "method": "client/registerCapability",
+              "params": {"registrations": [{
+                  "id": "seen-files", "method": "workspace/didChangeWatchedFiles",
+                  "registerOptions": {"watchers": [
+                      {"globPattern": "**/*.seen", "kind": 5}]},
+              }]}})
     elif method is None and message.get("id") == "config":
         seen["asked"] = message.get("result")
+        sys.stderr.write("%s is up\n" % NAME)
+        sys.stderr.flush()
+        send({"jsonrpc": "2.0", "method": "window/showMessage",
+              "params": {"type": 2, "message": "hello from %s\nand more" % NAME}})
+        send({"jsonrpc": "2.0", "method": "window/logMessage",
+              "params": {"type": 4, "message": "%s logs" % NAME}})
+        publish()
+    elif method == "workspace/didChangeWatchedFiles":
+        for change in params["changes"]:
+            seen["watched"].append([os.path.basename(change["uri"]), change["type"]])
         publish()
     elif method == "workspace/didChangeConfiguration":
         seen["pushed"] = params.get("settings")

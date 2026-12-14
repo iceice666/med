@@ -1,8 +1,9 @@
 //! Language servers as the init file sets them up, against `fake_lsp.py`:
 //! a language med knows only by name, two servers for it, what each is
 //! told (init options, its configuration, the settings sent to it), their
-//! diagnostics together, a code action run by the server it came from, and
-//! a completion whose server is asked what else goes with it.
+//! diagnostics together, a code action run by the server it came from, a
+//! completion whose server is asked what else goes with it, what they say
+//! and write to stderr, and the files they asked to be told of.
 //!
 //! Its own binary with `harness = false`, as `tests/lsp.rs` is: the servers
 //! talk from other threads.
@@ -10,7 +11,7 @@
 use gpui::{AppContext as _, AsyncApp, Entity};
 use med::commands::{Commands, Handler};
 use med::editor::Editor;
-use med::lsp::LspStore;
+use med::lsp::{LspEvent, LspStore};
 use med_vim::Key;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -66,7 +67,16 @@ async fn wait_for(
     ))
 }
 
-async fn scenario(editor: Entity<Editor>, cx: &mut AsyncApp) -> Result<(), String> {
+/// What the servers asked to have shown, as it came.
+type Shown = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+async fn scenario(
+    editor: Entity<Editor>,
+    store: Entity<LspStore>,
+    shown: Shown,
+    dir: std::path::PathBuf,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
     // 1. Each server is told what it was set up with.
     wait_for("both servers to be told everything", &editor, cx, |e| {
         let told = told(e);
@@ -83,6 +93,7 @@ async fn scenario(editor: Entity<Editor>, cx: &mut AsyncApp) -> Result<(), Strin
         "asked": [{ "level": 3 }, a],
         "pushed": a,
         "ran": [],
+        "watched": [],
     });
     if seen[0] != expected_a {
         return Err(format!("fake-a was told {}, not {expected_a}", seen[0]));
@@ -91,6 +102,7 @@ async fn scenario(editor: Entity<Editor>, cx: &mut AsyncApp) -> Result<(), Strin
     // no init options.
     let expected_b = json!({
         "name": "fake-b", "init": null, "asked": [null, null], "pushed": null, "ran": [],
+        "watched": [],
     });
     if seen[1] != expected_b {
         return Err(format!("fake-b was told {}, not {expected_b}", seen[1]));
@@ -157,6 +169,55 @@ async fn scenario(editor: Entity<Editor>, cx: &mut AsyncApp) -> Result<(), Strin
         return Err(format!("the cursor is at {cursor} after the import"));
     }
     println!("ok  a completion, and what its server said goes with it");
+
+    // 4. What a server asks to have shown is shown, its first line; that,
+    //    what it logs and what it writes to stderr are kept.
+    let mut said = shown.borrow().clone();
+    said.sort();
+    if said != ["fake-a: hello from fake-a", "fake-b: hello from fake-b"] {
+        return Err(format!("the servers had {said:?} shown"));
+    }
+    let log = store.read_with(cx, |store, _| store.log_text());
+    for line in [
+        "fake-a [warning] hello from fake-a",
+        "fake-a [warning] and more",
+        "fake-a [log] fake-a logs",
+        "fake-b [stderr] fake-b is up",
+    ] {
+        if !log.lines().any(|l| l == line) {
+            return Err(format!("{line:?} is not in the log:\n{log}"));
+        }
+    }
+    println!("ok  messages shown, and kept with what was written to stderr");
+
+    // 5. Each server is told of the files it asked about: the `.seen`
+    //    ones that are made (1) or deleted (3), not the others.
+    std::fs::write(dir.join("other.txt"), "x").map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("new.seen"), "x").map_err(|e| e.to_string())?;
+    wait_for("the servers to hear of new.seen", &editor, cx, |e| {
+        let told = told(e);
+        told.len() == 2
+            && told
+                .iter()
+                .all(|t| t["watched"] == json!([["new.seen", 1]]))
+    })
+    .await?;
+    std::fs::write(dir.join("new.seen"), "xy").map_err(|e| e.to_string())?;
+    std::fs::remove_file(dir.join("new.seen")).map_err(|e| e.to_string())?;
+    // Written and then deleted is deleted, said once or, on a system
+    // that says each thing as it happens, more than once; never changed.
+    wait_for("the servers to hear new.seen is gone", &editor, cx, |e| {
+        let told = told(e);
+        told.len() == 2
+            && told.iter().all(|t| {
+                let watched = t["watched"].as_array().map_or(&[][..], Vec::as_slice);
+                watched.len() >= 2
+                    && watched[0] == json!(["new.seen", 1])
+                    && watched[1..].iter().all(|w| *w == json!(["new.seen", 3]))
+            })
+    })
+    .await?;
+    println!("ok  told of the files asked about, as they are made and deleted");
     Ok(())
 }
 
@@ -196,10 +257,20 @@ fn main() {
             med::script::eval(program, cx).unwrap();
         }
         let store = cx.new(|_| LspStore::new(dir.clone(), true));
-        let editor = cx.new(|cx| Editor::new(Some(file.clone()), source, Some(store), cx));
+        let shown = Shown::default();
+        cx.subscribe(&store, {
+            let shown = shown.clone();
+            move |_, event: &LspEvent, _| {
+                if let LspEvent::Message(message) = event {
+                    shown.borrow_mut().push(message.clone());
+                }
+            }
+        })
+        .detach();
+        let editor = cx.new(|cx| Editor::new(Some(file.clone()), source, Some(store.clone()), cx));
 
         cx.spawn(async move |cx| {
-            let result = scenario(editor, cx).await;
+            let result = scenario(editor, store, shown, dir, cx).await;
             let _ = std::fs::remove_dir_all(&cleanup);
             match result {
                 Ok(()) => {

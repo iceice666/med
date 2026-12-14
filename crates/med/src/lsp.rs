@@ -9,15 +9,17 @@
 
 use crate::env::{EnvCell, ProjectEnv};
 use crate::lsp_config::{self, ServerConfig};
+use crate::lsp_watch::{self, Change, Watched};
 use crate::syntax::LangInfo;
 use futures::StreamExt;
-use gpui::{Context, EventEmitter, Task};
+use gpui::{AppContext as _, Context, EventEmitter, Subscription, Task};
 use lsp_types as lsp;
 use med_lsp::{Client, Incoming, RpcError};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A server, by the name it is configured under.
 pub type ServerName = Arc<str>;
@@ -78,6 +80,8 @@ struct Server {
     /// What it calls the kinds of token it can tell apart, and whether it
     /// can say only what changed of them, when it can tell them at all.
     semantic: Option<(Arc<lsp::SemanticTokensLegend>, bool)>,
+    /// The files it asked to be told of when they change on disk.
+    watched: Vec<Watched>,
     status: Option<String>,
     _reader: Task<()>,
 }
@@ -94,7 +98,26 @@ pub enum LspEvent {
     InlayHintsRefresh,
     /// A server sees the tokens of its files otherwise now.
     SemanticTokensRefresh,
+    /// A server has something to say to who is at the keys.
+    Message(String),
+    /// A server wants a file shown, at `selection` when it gives one, or
+    /// with `external` something opened by another program.
+    ShowDocument {
+        uri: lsp::Uri,
+        external: bool,
+        selection: Option<lsp::Range>,
+    },
 }
+
+/// How many lines of what the servers said are kept.
+const LOG_LINES: usize = 2000;
+
+/// How long changes on disk are gathered before servers are told of them.
+const WATCH_DELAY: Duration = Duration::from_millis(100);
+
+/// How long med waits, when it quits, for its servers to end as the
+/// protocol says. GPUI gives less: what is left of them ends with med.
+const QUIT_WAIT: Duration = Duration::from_secs(1);
 
 pub struct LspStore {
     root: PathBuf,
@@ -114,6 +137,14 @@ pub struct LspStore {
     published: HashMap<PathBuf, Vec<(ServerName, Vec<lsp::Diagnostic>)>>,
     /// All of those, file by file.
     diagnostics: HashMap<PathBuf, Vec<lsp::Diagnostic>>,
+    /// What the servers said: their messages, and what they wrote to
+    /// stderr, the oldest line first.
+    log: VecDeque<String>,
+    /// The watch on the project's files, once a server asked for one.
+    watcher: Option<lsp_watch::Watcher>,
+    _watch_task: Option<Task<()>>,
+    /// Stops the servers when med quits, once one was started.
+    _quit: Option<Subscription>,
 }
 
 /// Whether a server offers something it may also have turned off.
@@ -136,9 +167,18 @@ fn client_capabilities() -> lsp::ClientCapabilities {
         // The commands of lenses med runs itself; rust-analyzer offers
         // those lenses only to a client that says so.
         "experimental": { "commands": { "commands": CLIENT_COMMANDS } },
-        "window": { "workDoneProgress": true },
+        "window": {
+            "workDoneProgress": true,
+            "showMessage": {},
+            "showDocument": { "support": true },
+        },
         "workspace": {
             "configuration": true,
+            // Asked for by a server once it runs; see `lsp_watch.rs`.
+            "didChangeWatchedFiles": {
+                "dynamicRegistration": true,
+                "relativePatternSupport": true,
+            },
             "workspaceFolders": true,
             "applyEdit": true,
             "workspaceEdit": { "documentChanges": true },
@@ -235,7 +275,32 @@ impl LspStore {
             docs: HashMap::new(),
             published: HashMap::new(),
             diagnostics: HashMap::new(),
+            log: VecDeque::new(),
+            watcher: None,
+            _watch_task: None,
+            _quit: None,
         }
+    }
+
+    /// Keep what a server said, a line of the log for each line of it.
+    fn log(&mut self, server: &str, kind: &str, text: &str) {
+        for line in text.lines() {
+            if self.log.len() == LOG_LINES {
+                self.log.pop_front();
+            }
+            self.log.push_back(format!("{server} [{kind}] {line}"));
+        }
+    }
+
+    /// What the servers said since med started: what they asked to have
+    /// shown or logged, and what they wrote to stderr.
+    pub fn log_text(&self) -> String {
+        let mut text = String::new();
+        for line in &self.log {
+            text.push_str(line);
+            text.push('\n');
+        }
+        text
     }
 
     /// The environment is there: open the files that waited for it.
@@ -264,10 +329,23 @@ impl LspStore {
         let program: ServerName = config.name.clone();
         let mut command = env.command(&config.command);
         command.args(&config.args).current_dir(&self.root);
-        let Ok((client, mut incoming)) = Client::spawn_command(&program, command) else {
-            self.failed.insert(program);
-            return false;
+        let (client, mut incoming) = match Client::spawn_command(&program, command) {
+            Ok(started) => started,
+            Err(error) => {
+                self.log(&program, "med", &format!("cannot be started: {error}"));
+                self.failed.insert(program);
+                return false;
+            }
         };
+        // Servers are told to end before med does.
+        if self._quit.is_none() {
+            self._quit = Some(cx.on_app_quit(|this, cx| {
+                this.servers.clear();
+                cx.background_spawn(async {
+                    med_lsp::wait_for_stops(QUIT_WAIT);
+                })
+            }));
+        }
         let client = Arc::new(client);
         let root_uri = path_to_uri(&self.root);
         let folder_name = self
@@ -293,7 +371,8 @@ impl LspStore {
             initialization_options: config.init_options.clone(),
             ..Default::default()
         };
-        let init = client.request::<lsp::request::Initialize>(params);
+        // Never taken back: nothing else may be sent before its answer.
+        let init = client.request_kept::<lsp::request::Initialize>(params);
         let name = program.clone();
         let reader = cx.spawn(async move |this, cx| {
             let program = name;
@@ -303,6 +382,9 @@ impl LspStore {
             }
             let ok = this
                 .update(cx, |this, cx| {
+                    if let Err(error) = &result {
+                        this.log(&program, "med", &format!("failed to initialize: {error:#}"));
+                    }
                     this.on_initialized(&program, result.ok(), cx)
                 })
                 .unwrap_or(false);
@@ -333,6 +415,7 @@ impl LspStore {
                 signature_triggers: Vec::new(),
                 inlay_hints: false,
                 semantic: None,
+                watched: Vec::new(),
                 status: Some("starting".into()),
                 _reader: reader,
             },
@@ -447,51 +530,238 @@ impl LspStore {
                         }
                     }
                 }
+                // Logged, and shown too unless it is only for the log.
+                "window/showMessage" => self.said(program, &params, true, cx),
+                "window/logMessage" => self.said(program, &params, false, cx),
                 _ => {}
             },
             Incoming::Request { id, method, params } => {
-                let Some(server) = self.servers.get(program) else {
+                if !self.servers.contains_key(program) {
                     return;
-                };
-                let result = match method.as_str() {
-                    "workspace/configuration" => {
-                        Ok(configuration(&server.config.settings, &params))
-                    }
-                    "client/registerCapability"
-                    | "client/unregisterCapability"
-                    | "window/workDoneProgress/create" => Ok(Value::Null),
-                    "workspace/applyEdit" => {
-                        let params =
-                            serde_json::from_value::<lsp::ApplyWorkspaceEditParams>(params);
-                        let applied = params.is_ok();
-                        if let Ok(params) = params {
-                            cx.emit(LspEvent::ApplyEdit(params.edit));
-                        }
-                        Ok(json!({ "applied": applied }))
-                    }
-                    "workspace/inlayHint/refresh" => {
-                        cx.emit(LspEvent::InlayHintsRefresh);
-                        Ok(Value::Null)
-                    }
-                    "workspace/semanticTokens/refresh" => {
-                        cx.emit(LspEvent::SemanticTokensRefresh);
-                        Ok(Value::Null)
-                    }
-                    "workspace/workspaceFolders" => Ok(json!([{
-                        "uri": path_to_uri(&self.root).map(|u| u.as_str().to_string()),
-                        "name": self.root.file_name().map(|n| n.to_string_lossy().into_owned()),
-                    }])),
-                    _ => Err(RpcError {
-                        code: -32601,
-                        message: format!("unsupported request {method}"),
-                    }),
-                };
-                server.client.respond(id, result);
+                }
+                let result = self.answer(program, &method, params, cx);
+                if let Some(server) = self.servers.get(program) {
+                    server.client.respond(id, result);
+                }
             }
+            Incoming::Stderr(line) => self.log(program, "stderr", &line),
             Incoming::Exited => {
+                self.log(program, "med", "ended by itself, and is not started again");
                 self.servers.remove(program);
                 self.failed.insert(program.into());
                 cx.emit(LspEvent::Status);
+            }
+        }
+    }
+
+    /// A server's message (`window/showMessage`, `window/logMessage`):
+    /// kept in the log, and shown when `show` and it is not, by its type,
+    /// one for the log only.
+    fn said(&mut self, program: &str, params: &Value, show: bool, cx: &mut Context<Self>) {
+        let Some(message) = params["message"].as_str() else {
+            return;
+        };
+        let (kind, shown) = match params["type"].as_u64() {
+            Some(1) => ("error", true),
+            Some(2) => ("warning", true),
+            Some(3) => ("info", true),
+            Some(5) => ("debug", false),
+            _ => ("log", false),
+        };
+        self.log(program, kind, message);
+        if show && shown {
+            let line = message.lines().next().unwrap_or_default();
+            cx.emit(LspEvent::Message(format!("{program}: {line}")));
+        }
+    }
+
+    /// The answer to what a server asked of med.
+    fn answer(
+        &mut self,
+        program: &str,
+        method: &str,
+        params: Value,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, RpcError> {
+        match method {
+            "workspace/configuration" => {
+                let settings = self.servers.get(program).map(|s| &s.config.settings);
+                Ok(configuration(settings.unwrap_or(&Value::Null), &params))
+            }
+            "window/workDoneProgress/create" => Ok(Value::Null),
+            "client/registerCapability" => {
+                let registrations = serde_json::from_value::<lsp::RegistrationParams>(params)
+                    .map(|params| params.registrations)
+                    .unwrap_or_default();
+                self.register(program, registrations, cx)
+            }
+            "client/unregisterCapability" => {
+                let gone = serde_json::from_value::<lsp::UnregistrationParams>(params)
+                    .map(|params| params.unregisterations)
+                    .unwrap_or_default();
+                if let Some(server) = self.servers.get_mut(program) {
+                    server
+                        .watched
+                        .retain(|watched| !gone.iter().any(|g| g.id == watched.id));
+                }
+                Ok(Value::Null)
+            }
+            "workspace/applyEdit" => {
+                let params = serde_json::from_value::<lsp::ApplyWorkspaceEditParams>(params);
+                let applied = params.is_ok();
+                if let Ok(params) = params {
+                    cx.emit(LspEvent::ApplyEdit(params.edit));
+                }
+                Ok(json!({ "applied": applied }))
+            }
+            "workspace/inlayHint/refresh" => {
+                cx.emit(LspEvent::InlayHintsRefresh);
+                Ok(Value::Null)
+            }
+            "workspace/semanticTokens/refresh" => {
+                cx.emit(LspEvent::SemanticTokensRefresh);
+                Ok(Value::Null)
+            }
+            "workspace/workspaceFolders" => Ok(json!([{
+                "uri": path_to_uri(&self.root).map(|u| u.as_str().to_string()),
+                "name": self.root.file_name().map(|n| n.to_string_lossy().into_owned()),
+            }])),
+            // Shown, with what it offers to do about it: there is nothing
+            // to choose one with, so none is chosen.
+            "window/showMessageRequest" => {
+                self.said(program, &params, true, cx);
+                let offered: Vec<&str> = params["actions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|action| action["title"].as_str())
+                    .collect();
+                if !offered.is_empty() {
+                    let offered = format!("offered: {}; none was chosen", offered.join(", "));
+                    self.log(program, "med", &offered);
+                }
+                Ok(Value::Null)
+            }
+            "window/showDocument" => {
+                let Ok(params) = serde_json::from_value::<lsp::ShowDocumentParams>(params) else {
+                    return Ok(json!({ "success": false }));
+                };
+                let external = params.external == Some(true);
+                let success = shows(&params.uri, external);
+                if success {
+                    cx.emit(LspEvent::ShowDocument {
+                        uri: params.uri,
+                        external,
+                        selection: params.selection,
+                    });
+                }
+                Ok(json!({ "success": success }))
+            }
+            _ => Err(RpcError {
+                code: -32601,
+                message: format!("unsupported request {method}"),
+            }),
+        }
+    }
+
+    /// What a server asks to do from now on. Of that, med knows the files
+    /// to tell it of when they change on disk; the rest is taken as said.
+    fn register(
+        &mut self,
+        program: &str,
+        registrations: Vec<lsp::Registration>,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, RpcError> {
+        for registration in registrations {
+            if registration.method != "workspace/didChangeWatchedFiles" {
+                continue;
+            }
+            let options = registration.register_options.and_then(|options| {
+                serde_json::from_value::<lsp::DidChangeWatchedFilesRegistrationOptions>(options)
+                    .ok()
+            });
+            let Some(options) = options else {
+                continue;
+            };
+            if let Err(problem) = self.watch_files(cx) {
+                let message = format!("cannot watch {}: {problem}", self.root.display());
+                self.log(program, "med", &message);
+                return Err(RpcError {
+                    code: -32603,
+                    message,
+                });
+            }
+            if let Some(server) = self.servers.get_mut(program) {
+                server.watched.retain(|w| w.id != registration.id);
+                server.watched.push(Watched::new(registration.id, options));
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    /// Start to watch the project's files, if that is not done yet.
+    fn watch_files(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.watcher.is_some() {
+            return Ok(());
+        }
+        let (watcher, mut changes) = lsp_watch::watch(&self.root)?;
+        self.watcher = Some(watcher);
+        self._watch_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(first) = changes.next().await {
+                // What else happens in a moment goes with it.
+                cx.background_executor().timer(WATCH_DELAY).await;
+                let mut batch = vec![first];
+                while let Ok(more) = changes.try_recv() {
+                    batch.push(more);
+                }
+                if this
+                    .update(cx, |this, _| this.files_changed(batch))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        Ok(())
+    }
+
+    /// Files changed on disk: each server that asked is told of the ones
+    /// it asked about, once for a file, in the order they changed first.
+    pub fn files_changed(&mut self, changes: Vec<(PathBuf, Change)>) {
+        let mut files: Vec<(PathBuf, Change)> = Vec::new();
+        let mut places: HashMap<PathBuf, usize> = HashMap::new();
+        for (path, change) in changes {
+            match places.get(&path) {
+                Some(&at) => files[at].1 = files[at].1.then(change),
+                None => {
+                    places.insert(path.clone(), files.len());
+                    files.push((path, change));
+                }
+            }
+        }
+        for server in self.servers.values() {
+            if !server.ready || server.watched.is_empty() {
+                continue;
+            }
+            let changes: Vec<lsp::FileEvent> = files
+                .iter()
+                .filter(|(path, change)| {
+                    let wants = |w: &Watched| w.wants(&self.root, path, *change);
+                    server.watched.iter().any(wants)
+                })
+                .filter_map(|(path, change)| {
+                    Some(lsp::FileEvent {
+                        uri: path_to_uri(path)?,
+                        typ: change.file_change_type(),
+                    })
+                })
+                .collect();
+            if !changes.is_empty() {
+                server
+                    .client
+                    .notify::<lsp::notification::DidChangeWatchedFiles>(
+                        lsp::DidChangeWatchedFilesParams { changes },
+                    );
             }
         }
     }
@@ -1342,7 +1612,7 @@ impl LspStore {
         let request =
             server
                 .client
-                .request::<lsp::request::ExecuteCommand>(lsp::ExecuteCommandParams {
+                .request_kept::<lsp::request::ExecuteCommand>(lsp::ExecuteCommandParams {
                     command: command.command,
                     arguments: command.arguments.unwrap_or_default(),
                     work_done_progress_params: Default::default(),
@@ -1509,6 +1779,19 @@ impl LspStore {
                     work_done_progress_params: Default::default(),
                 }),
         )
+    }
+}
+
+/// Whether med can show what a server asks to have shown: a file of this
+/// machine in a tab, or a page of the web in the browser.
+fn shows(uri: &lsp::Uri, external: bool) -> bool {
+    let scheme = uri
+        .scheme()
+        .map(|scheme| scheme.as_str().to_ascii_lowercase());
+    match scheme.as_deref() {
+        Some("file") => !external && uri_to_path(uri).is_some_and(|path| path.is_file()),
+        Some("http" | "https") => true,
+        _ => false,
     }
 }
 

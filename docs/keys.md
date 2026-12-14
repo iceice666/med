@@ -491,3 +491,23 @@ says it can do it.
 A server keeps what it was started with: after the init file is changed
 and run again (`:workspace.reload_init`), `:workspace.reload_env` starts
 the servers again with what it now says.
+
+What a server asks to have shown (`window/showMessage`) is shown in the
+status line, its first line. `:workspace.lsp_log` opens a tab with all
+that the servers said since med started: those messages, what they only
+log, and what they write to stderr, each line after the name of its
+server. A server that does not start, or ends by itself, is named there
+too. The tab has what was said when it was opened; run the command again
+for what came after.
+
+A server can ask to be told of files that change on disk
+(`workspace/didChangeWatchedFiles`), as gopls does for the files of a
+module. med then watches the project's directory, all but `.git`, and
+tells each server of the files it asked about, whatever changed them: a
+`git checkout`, a program that writes code. The watch starts when the
+first server asks.
+
+A request whose answer is no longer waited for, as the completions for
+what was typed a moment ago, is taken back (`$/cancelRequest`). When med
+quits, or the servers are started again, each is told to end
+(`shutdown`, then `exit`) and is killed only if it does not.

@@ -16,6 +16,7 @@ pub mod instance;
 pub mod keymap;
 pub mod lsp;
 pub mod lsp_config;
+pub mod lsp_watch;
 mod pane;
 pub mod panel;
 mod plugins;

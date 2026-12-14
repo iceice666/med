@@ -32,6 +32,10 @@ percent-encoding = "2"
 libc = "0.2"
 futures.workspace = true
 lsp-types.workspace = true
+# The files a language server asks to be told of when they change on disk
+# (`lsp_watch.rs`): the watch, and the patterns servers name them with.
+notify = "8"
+globset = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 ropey = "1.6"
