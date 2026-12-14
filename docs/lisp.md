@@ -514,8 +514,8 @@ the place just past it.
 | `(insert text)` | text at the cursor |
 | `(edit start end text)` | text in place of what is between two places: one step to undo |
 | `(feed-keys keys)` | types keys, as the keyboard would: `"ciwfoo<Esc>"` |
-| `(diagnostics)` | the file's: `((:line :col :end-line :end-col :severity :message)...)` |
-| `(all-diagnostics)` | every file's, as places: `((:path :file :line :col :text :severity)...)` |
+| `(diagnostics)` | the file's: `((:line :col :end-line :end-col :severity :message :source :code :href :tags :related)...)`. `:source` and `:code` are where it is from and what it is called there (`"rustc"`, `"E0308"`), `:href` a page that tells of it, each nil without; `:tags` has `unnecessary` and `deprecated`, where the server says so; `:related` is the other places it is about, each `(:path :line :col :text)` |
+| `(all-diagnostics)` | every file's, as places: `((:path :file :line :col :text :severity :source :code)...)` |
 | `(decorate group decorations)` | the group's marks on the file, in place of the ones it had |
 
 A decoration is a list of names and values. With `:line` it is a line's:

@@ -47,11 +47,14 @@ any case.
 | `space c i` / `space c o` | what calls the function under the cursor / what it calls |
 | `space l` | the lenses of the file (run a test, its references…), to run one |
 | `]d` / `[d` | next / previous diagnostic |
+| `:editor.diagnostic_related` | the other places the diagnostic under the cursor is about, to go to one |
+| `:editor.diagnostic_help` | open the page that tells of the diagnostic under the cursor |
 | `]h` / `[h` | next / previous change from HEAD that the gutter marks |
 | `za` / `zo` / `zc` | toggle / open / close the fold on the cursor's line |
 | `zR` / `zM` | open / close every fold |
 | `space r` | rename: the new name is typed after `:rename` |
 | `space a` | code actions, for the cursor or the selection: `j` `k`, `enter` or a number |
+| `space .` | fix what is under the cursor, or selected: the fix its server prefers, or the only one there is, is made at once; otherwise the fixes are listed |
 | `space =`, `:format` | format the file |
 | `ctrl-s` (insert) | the signature of what is being called; it comes up by itself after `(` |
 | `ctrl-n` `ctrl-p` `tab` | completion menu: next, previous, accept |
@@ -294,7 +297,8 @@ run at startup, or from the command line with `:eval`:
 (unbind 'normal "gt")
 (set-option 'font-size 16)                    ; also font-family, the font settings
                                               ; below, terminal-split, lsp, key-timeout,
-                                              ; auto-pairs, format-on-save, tab-width,
+                                              ; auto-pairs, format-on-save,
+                                              ; code-actions-on-save, tab-width,
                                               ; relative-number, scroll-off, cursor-line,
                                               ; color-column, wrap, inlay-hints,
                                               ; semantic-tokens, indent-guides,
@@ -360,7 +364,7 @@ program made keeps what the program gave it (its tables of keys, what
 file defines it again.
 
 A tab can have options of its own as well: `tab-width`,
-`relative-number`, `format-on-save`, `auto-pairs`, `scroll-off`,
+`relative-number`, `format-on-save`, `code-actions-on-save`, `auto-pairs`, `scroll-off`,
 `cursor-line`, `color-column`, `wrap`, `inlay-hints`, `semantic-tokens`,
 `indent-guides`, `sticky-scroll`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
 every tab, until it is reset. With
@@ -491,6 +495,27 @@ says it can do it.
 A server keeps what it was started with: after the init file is changed
 and run again (`:workspace.reload_init`), `:workspace.reload_env` starts
 the servers again with what it now says.
+
+A diagnostic is underlined in the color of how severe it is, and its
+first line is said after the end of the line. With the cursor on its
+line the status line says that too, and after it where it is from, as
+`rustc(E0308)`. `K` shows all of it: the whole message, a link to the
+page that tells of its code when the server names one, and the other
+places it is about, as where a name was first defined. Text a server
+says is of no use, as a variable never read, is dimmed, and text that
+names what is not to be used any more is struck out. A hint that says
+only one of those two things is not underlined.
+
+Code actions are listed with the ones their servers prefer first. A
+server may offer an action without the edit it makes; it is asked for
+that when the action is chosen, and the action is not run if the text
+changed meanwhile. `(set-option 'code-actions-on-save
+'("source.organizeImports" "source.fixAll"))` has the actions of those
+kinds made of a file before it is written, and before it is formatted
+if `format-on-save` is on: of each kind, in the order given, the first
+action the file's servers have. Only what it edits of that file is done,
+and a server that takes more than a moment is not waited for. A tab can
+have its own, with `set-buffer-option`.
 
 What a server asks to have shown (`window/showMessage`) is shown in the
 status line, its first line. `:workspace.lsp_log` opens a tab with all

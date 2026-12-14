@@ -4,7 +4,12 @@ It is started as `python3 fake_lsp.py NAME`. Each open file gets one
 diagnostic from it, whose message is JSON: its name, the init options it was
 started with, what it was answered when it asked for its configuration, what
 it was sent with didChangeConfiguration, and the commands it was asked to
-run. Its one code action is called after it, and runs a command of its own.
+run, and a second diagnostic, "old name", with all a diagnostic can have: a
+source and a code, a page to read, tags, and another place it is about. It
+has a code action called after it, which runs a command of its own; a fix,
+which fake-b says is the one to prefer; and, when asked for it by its kind,
+one that organizes imports. The last two come without their edit, which is
+a first line that it says when asked for the whole action.
 Its one completion is its name as a word; asked what else goes with it, it
 says a first line that imports the word. It asks to be told of the `.seen`
 files that are made or deleted, and tells which it was told of. Once it has
@@ -53,6 +58,21 @@ def publish():
                           "end": {"line": 0, "character": 1}},
                 "severity": 2,
                 "message": json.dumps(seen, sort_keys=True),
+            }, {
+                "range": {"start": {"line": 0, "character": 0},
+                          "end": {"line": 0, "character": 3}},
+                "severity": 4,
+                "message": "old name\nuse the new one",
+                "source": NAME,
+                "code": 7,
+                "codeDescription": {"href": "https://example.com/" + NAME},
+                "tags": [1, 2],
+                "relatedInformation": [{
+                    "location": {"uri": uri, "range": {
+                        "start": {"line": 0, "character": 1},
+                        "end": {"line": 0, "character": 2}}},
+                    "message": "named here by " + NAME,
+                }],
             }]},
         })
 
@@ -67,7 +87,7 @@ while True:
         seen["init"] = params.get("initializationOptions")
         send({"jsonrpc": "2.0", "id": message["id"], "result": {"capabilities": {
             "textDocumentSync": 1,
-            "codeActionProvider": True,
+            "codeActionProvider": {"resolveProvider": True},
             "completionProvider": {"resolveProvider": True},
             "executeCommandProvider": {"commands": ["fake.run"]},
         }}})
@@ -101,11 +121,34 @@ while True:
         files.append(params["textDocument"]["uri"])
         publish()
     elif method == "textDocument/codeAction":
-        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
-            "title": "from " + NAME,
-            "command": {"title": "from " + NAME, "command": "fake.run",
-                        "arguments": [NAME]},
-        }]})
+        only = params["context"].get("only")
+        actions = [{
+            "title": "fix by " + NAME, "kind": "quickfix.fake",
+            "isPreferred": NAME == "fake-b", "data": NAME,
+        }]
+        if only is None:
+            actions.insert(0, {
+                "title": "from " + NAME,
+                "command": {"title": "from " + NAME, "command": "fake.run",
+                            "arguments": [NAME]},
+            })
+        elif "source.organizeImports" in only:
+            # With one of a kind that was not asked for.
+            actions.append({
+                "title": "organize by " + NAME, "kind": "source.organizeImports",
+                "data": NAME,
+            })
+        send({"jsonrpc": "2.0", "id": message["id"], "result": actions})
+    elif method == "codeAction/resolve":
+        start = {"line": 0, "character": 0}
+        did = "organized" if params["kind"].startswith("source") else "fixed"
+        send({"jsonrpc": "2.0", "id": message["id"], "result": dict(
+            params,
+            edit={"changes": {files[0]: [{
+                "range": {"start": start, "end": start},
+                "newText": "%s by %s\n" % (did, params["data"]),
+            }]}},
+        )})
     elif method == "textDocument/completion":
         send({"jsonrpc": "2.0", "id": message["id"], "result": [
             {"label": WORD, "data": NAME},

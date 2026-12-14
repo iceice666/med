@@ -24,11 +24,14 @@ med 本身不綁定任何按鍵：沒有初始化檔時，除了 `:` 之外沒�
 | `space c i` / `space c o` | 呼叫游標下函式的地方 / 它呼叫的函式 |
 | `space l` | 列出檔案中的 lens（執行測試、它的參照等），選一個執行 |
 | `]d` / `[d` | 下一個 / 上一個診斷 |
+| `:editor.diagnostic_related` | 列出游標下的診斷提到的其他位置，選一個前往 |
+| `:editor.diagnostic_help` | 開啟說明游標下診斷的網頁 |
 | `]h` / `[h` | gutter 標出的下一個 / 上一個相對於 HEAD 的變更 |
 | `za` / `zo` / `zc` | 切換 / 打開 / 摺起游標所在行的摺疊 |
 | `zR` / `zM` | 打開 / 摺起所有摺疊 |
 | `space r` | 重新命名：在 `:rename` 之後輸入新名稱 |
 | `space a` | 針對游標或選取範圍的程式碼動作：`j` `k`、`enter` 或數字 |
+| `space .` | 修正游標下或選取範圍的問題：伺服器標為首選的修正，或唯一的修正，會直接套用；否則列出所有修正 |
 | `space =`、`:format` | 格式化檔案 |
 | `ctrl-s`（insert） | 目前呼叫對象的簽章；輸入 `(` 之後會自動出現 |
 | `ctrl-n` `ctrl-p` `tab` | 自動完成選單：下一個、上一個、接受 |
@@ -138,7 +141,8 @@ flash.nvim 的其他功能也使用同樣的標記：
 (unbind 'normal "gt")
 (set-option 'font-size 16)                    ; 另有 font-family、下方的字型設定、
                                               ; terminal-split、lsp、key-timeout、
-                                              ; auto-pairs、format-on-save、tab-width、
+                                              ; auto-pairs、format-on-save、
+                                              ; code-actions-on-save、tab-width、
                                               ; relative-number、scroll-off、cursor-line、
                                               ; color-column、wrap、inlay-hints、
                                               ; semantic-tokens、indent-guides、
@@ -181,7 +185,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 分頁的表所綁定的鍵會立即執行，即使模式的表中有以它開頭的較長綁定。`:workspace.reload_init` 會重新執行該檔案；檔案中的錯誤會連同行號顯示在狀態列。重新執行之前，會先忘掉程式做過的一切：定義的名稱、指令、綁定的所有鍵、panel、hook、計時器、顏色和語言伺服器；選項也會回到程式設定之前的值。所以從檔案裡刪掉的一行，效果也會跟著消失。程式開出來的分頁會保留程式給它的東西（鍵表、`:w` 要做的事、自己的選項和標記），而且用到的是檔案重新定義之後的程式。
 
-分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`semantic-tokens`、`indent-guides`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
+分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`semantic-tokens`、`indent-guides`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
 
 ```lisp
 (set-buffer-option 'tab-width 8)            ; 目前顯示的分頁自己的值
@@ -262,6 +266,10 @@ med 不認得的語言用 `deflanguage` 命名，讓這些檔案在 `buffer-lang
 檔案語言的每個伺服器都會負責它，順序依設定的先後；但 med 內建、彼此可替代的伺服器（例如 Python 的三個）只取第一個找到的。所有伺服器都會收到檔案的內容，所有伺服器的診斷、code action、補全與 hover 都會顯示，hover 依伺服器順序上下分開列出；code action 由提供它的伺服器執行。補全會問每個提供補全的伺服器，但打出觸發字元時只問登記了該字元的伺服器；比對分數相同時，排在前面的伺服器的項目先列出。其他功能（定義、參照、重新命名、signature help、inlay hint、格式化）交給第一個表示能做的伺服器。
 
 伺服器會沿用啟動時的設定：修改 init 檔並重新執行（`:workspace.reload_init`）之後，`:workspace.reload_env` 會以新的設定重新啟動伺服器。
+
+診斷會以對應嚴重程度的顏色加上底線，第一行訊息顯示在該行行尾。游標在那一行時，狀態列也會顯示它，後面接著來源，例如 `rustc(E0308)`。`K` 會顯示全部內容：完整訊息、說明該代碼的網頁連結（伺服器有提供時），以及它提到的其他位置，例如某個名稱最初定義的地方。伺服器標為沒有用處的文字（例如沒被讀取的變數）會變淡，標為不該再使用的名稱會加上刪除線。只表達這兩件事的 hint 不會加底線。
+
+程式碼動作的清單裡，伺服器標為首選的排在最前面。伺服器可能先給動作而不給它的編輯內容；選定動作時才向伺服器要，如果這期間文字變了，動作就不會執行。`(set-option 'code-actions-on-save '("source.organizeImports" "source.fixAll"))` 會在寫入檔案之前先套用這些種類的動作（`format-on-save` 開啟時，在格式化之前）：依照列出的順序，每個種類取檔案的伺服器提供的第一個動作。只會套用它對這個檔案的編輯，伺服器超過片刻沒回應就不等了。分頁可以用 `set-buffer-option` 設定自己的值。
 
 伺服器要求顯示的訊息（`window/showMessage`）會顯示在狀態列，只顯示第一行。`:workspace.lsp_log` 會開一個分頁，列出 med 啟動以來伺服器說過的一切：這些訊息、只寫進 log 的訊息，以及寫到 stderr 的內容，每一行前面是伺服器的名稱。啟動失敗或自己結束的伺服器也會記在裡面。分頁的內容是開啟當下的內容；要看之後的內容，再執行一次指令。
 

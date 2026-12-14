@@ -128,7 +128,7 @@ pub(crate) fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
     )
 }
 
-fn text_or_nil(text: Option<&str>) -> Value {
+pub(crate) fn text_or_nil(text: Option<&str>) -> Value {
     text.map_or(Value::Nil, Value::from)
 }
 

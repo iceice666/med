@@ -17,9 +17,11 @@
 //! (feed-keys "ciwfoo<Esc>")       ; type keys, as the keyboard would
 //!
 //! (diagnostics)                   ; ((:line :col :end-line :end-col
-//!                                 ;   :severity :message)...) of the file
+//!                                 ;   :severity :message :source :code
+//!                                 ;   :href :tags :related)...) of the file
 //! (all-diagnostics)               ; of every file: (:path :file :line :col
-//!                                 ;   :text :severity), as `locations` has them
+//!                                 ;   :text :severity :source :code), as
+//!                                 ;   `locations` has them
 //!
 //! (decorate 'todo                 ; marks of a program's own on the file:
 //!   (list (list :line 3 :sign "!" :color 'warning)
@@ -43,7 +45,7 @@
 //! text as lines come and go around it.
 
 use crate::editor::{Decoration, Editor};
-use crate::host::record;
+use crate::host::{record, text_or_nil};
 use crate::panel::{color, is_function, word, wrong};
 use crate::script;
 use gpui::{App, Entity, SharedString};
@@ -325,6 +327,37 @@ pub(crate) fn define_functions(interp: &mut Interp) {
                     Value::symbol(severity_name(diagnostic.severity)),
                 ),
                 ("message", Value::from(diagnostic.message.as_str())),
+                // What it is from and what it is called there, as "rustc"
+                // and "E0308", and where to read of it; nil without.
+                ("source", text_or_nil(diagnostic.source.as_deref())),
+                ("code", text_or_nil(diagnostic.code.as_deref())),
+                ("href", text_or_nil(diagnostic.href.as_deref())),
+                // 'unnecessary, 'deprecated, both or neither.
+                (
+                    "tags",
+                    Value::list(
+                        [
+                            diagnostic.unnecessary.then(|| Value::symbol("unnecessary")),
+                            diagnostic.deprecated.then(|| Value::symbol("deprecated")),
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    ),
+                ),
+                // The other places it is about: (:path :line :col :text).
+                (
+                    "related",
+                    Value::list(diagnostic.related.iter().filter_map(|related| {
+                        let path = crate::lsp::uri_to_path(&related.location.uri)?;
+                        let start = related.location.range.start;
+                        Some(record([
+                            ("path", Value::from(path.display().to_string())),
+                            ("line", Value::Int(start.line as i64 + 1)),
+                            ("col", Value::Int(start.character as i64 + 1)),
+                            ("text", Value::from(related.message.as_str())),
+                        ]))
+                    })),
+                ),
             ])
         });
         Ok(Value::list(diagnostics.collect::<Vec<_>>()))
@@ -349,6 +382,8 @@ pub(crate) fn define_functions(interp: &mut Interp) {
                     "severity",
                     Value::symbol(severity_name(diagnostic.severity)),
                 ),
+                ("source", text_or_nil(diagnostic.source.as_deref())),
+                ("code", text_or_nil(diagnostic.code.as_deref())),
             ])
         })))
     });

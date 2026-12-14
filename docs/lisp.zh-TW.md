@@ -285,8 +285,8 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | `(insert text)` | 在游標處插入文字 |
 | `(edit start end text)` | 以文字取代兩個位置之間的內容：一次復原即可撤銷 |
 | `(feed-keys keys)` | 如同鍵盤一般輸入按鍵：`"ciwfoo<Esc>"` |
-| `(diagnostics)` | 此檔案的診斷：`((:line :col :end-line :end-col :severity :message)...)` |
-| `(all-diagnostics)` | 所有檔案的診斷，以位置表示：`((:path :file :line :col :text :severity)...)` |
+| `(diagnostics)` | 此檔案的診斷：`((:line :col :end-line :end-col :severity :message :source :code :href :tags :related)...)`。`:source` 與 `:code` 是來源和它在那裡的代碼（`"rustc"`、`"E0308"`），`:href` 是說明它的網頁，沒有時為 nil；`:tags` 在伺服器有標示時含有 `unnecessary` 與 `deprecated`；`:related` 是它提到的其他位置，每個是 `(:path :line :col :text)` |
+| `(all-diagnostics)` | 所有檔案的診斷，以位置表示：`((:path :file :line :col :text :severity :source :code)...)` |
 | `(decorate group decorations)` | 以新的裝飾取代該群組在檔案上原有的裝飾 |
 
 裝飾是一份名稱與值的清單。帶有 `:line` 時是針對某一行的裝飾：`:sign` 在行號旁放一個字元，`:text` 在行尾之後加上文字，`:bg` 是整行的背景色。帶有 `:start` 與 `:end` 時是針對該段文字的裝飾，可使用 `:bg` 和 `:color`。`:color` 也是標示或文字的顏色。周圍的行增減時，裝飾會留在它們的文字上。

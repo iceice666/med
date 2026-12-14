@@ -195,9 +195,15 @@ fn client_capabilities() -> lsp::ClientCapabilities {
                     "codeActionKind": { "valueSet": [
                         "", "quickfix", "refactor", "refactor.extract",
                         "refactor.inline", "refactor.rewrite", "source",
-                        "source.organizeImports",
+                        "source.organizeImports", "source.fixAll",
                     ] },
                 },
+                "isPreferredSupport": true,
+                // An action may come without its edit, which is asked for
+                // when the action is chosen, with what the server put in
+                // the action to know it by.
+                "dataSupport": true,
+                "resolveSupport": { "properties": ["edit"] },
             },
             "signatureHelp": {
                 "signatureInformation": {
@@ -207,7 +213,12 @@ fn client_capabilities() -> lsp::ClientCapabilities {
                 },
             },
             "synchronization": { "didSave": true },
-            "publishDiagnostics": { "relatedInformation": true },
+            "publishDiagnostics": {
+                "relatedInformation": true,
+                "tagSupport": { "valueSet": [1, 2] },
+                "codeDescriptionSupport": true,
+                "dataSupport": true,
+            },
             "hover": { "contentFormat": ["markdown", "plaintext"] },
             "definition": { "linkSupport": false },
             "declaration": { "linkSupport": false },
@@ -1476,11 +1487,13 @@ impl LspStore {
 
     /// What can be done about `range`: fixes for the diagnostics in it,
     /// and refactorings, from every server of the file that has any, each
-    /// with the server it came from.
+    /// with the server it came from. With `only`, the actions of those
+    /// kinds and no others, as `quickfix`, or `source.organizeImports`.
     pub fn code_actions(
         &self,
         path: &Path,
         range: lsp::Range,
+        only: Option<Vec<lsp::CodeActionKind>>,
     ) -> Option<impl Future<Output = Vec<(ServerName, lsp::CodeActionOrCommand)>> + use<>> {
         let uri = path_to_uri(path)?;
         let servers = self.offering_servers(path, |c| {
@@ -1510,16 +1523,23 @@ impl LspStore {
                         range,
                         context: lsp::CodeActionContext {
                             diagnostics,
-                            only: None,
+                            only: only.clone(),
                             trigger_kind: Some(lsp::CodeActionTriggerKind::INVOKED),
                         },
                         work_done_progress_params: Default::default(),
                         partial_result_params: Default::default(),
                     },
                 );
+                let only = only.clone();
                 async move {
                     let actions = request.await.ok().flatten().unwrap_or_default();
-                    actions.into_iter().map(move |a| (name.clone(), a))
+                    // A server may answer with more than it was asked for.
+                    let asked_for = move |action: &lsp::CodeActionOrCommand| match &only {
+                        Some(only) => of_kinds(action, only),
+                        None => true,
+                    };
+                    let actions = actions.into_iter().filter(asked_for);
+                    actions.map(move |a| (name.clone(), a))
                 }
             })
             .collect();
@@ -1530,6 +1550,28 @@ impl LspStore {
                 .flatten()
                 .collect()
         })
+    }
+
+    /// `action` with what `server`, which offered it, held back of it:
+    /// the edit it makes. Asked only of a server that says it holds some
+    /// of an action back.
+    pub fn resolve_code_action(
+        &self,
+        server: &str,
+        action: lsp::CodeAction,
+    ) -> Option<impl Future<Output = Option<lsp::CodeAction>> + use<>> {
+        let server = self.servers.get(server).filter(|server| server.ready)?;
+        let resolves = match server.caps.code_action_provider.as_ref()? {
+            lsp::CodeActionProviderCapability::Options(options) => options.resolve_provider,
+            lsp::CodeActionProviderCapability::Simple(_) => None,
+        };
+        if resolves != Some(true) {
+            return None;
+        }
+        let request = server
+            .client
+            .request::<lsp::request::CodeActionResolveRequest>(action);
+        Some(async move { request.await.ok() })
     }
 
     /// The lenses of `path`, from every server of it that has any, each
@@ -1780,6 +1822,25 @@ impl LspStore {
                 }),
         )
     }
+}
+
+/// Whether an action is of one of `kinds`, or of a kind under one: a
+/// `source.organizeImports.go` is a `source.organizeImports`. A bare
+/// command has no kind, and is of none.
+fn of_kinds(action: &lsp::CodeActionOrCommand, kinds: &[lsp::CodeActionKind]) -> bool {
+    let lsp::CodeActionOrCommand::CodeAction(action) = action else {
+        return false;
+    };
+    let Some(kind) = action.kind.as_ref().map(lsp::CodeActionKind::as_str) else {
+        return false;
+    };
+    kinds.iter().any(|wanted| {
+        let wanted = wanted.as_str();
+        wanted.is_empty()
+            || kind
+                .strip_prefix(wanted)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
 }
 
 /// Whether med can show what a server asks to have shown: a file of this
@@ -2743,6 +2804,33 @@ mod tests {
     }
 
     /// Each item asked for gets its section of the settings, or all of them.
+    #[test]
+    fn actions_of_the_kinds_asked_for() {
+        let action = |kind: Option<&str>| {
+            lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+                title: "x".into(),
+                kind: kind.map(|kind| lsp::CodeActionKind::from(kind.to_string())),
+                ..Default::default()
+            })
+        };
+        let kinds = |names: &[&str]| -> Vec<lsp::CodeActionKind> {
+            let kind = |name: &&str| lsp::CodeActionKind::from(name.to_string());
+            names.iter().map(kind).collect()
+        };
+        let fix = kinds(&["quickfix"]);
+        assert!(of_kinds(&action(Some("quickfix")), &fix));
+        assert!(of_kinds(&action(Some("quickfix.unused")), &fix));
+        // Not a kind under it: only a name that starts as it does.
+        assert!(!of_kinds(&action(Some("quickfixes")), &fix));
+        assert!(!of_kinds(&action(Some("refactor")), &fix));
+        assert!(!of_kinds(&action(None), &fix));
+        let command = lsp::CodeActionOrCommand::Command(lsp::Command::default());
+        assert!(!of_kinds(&command, &fix));
+        let source = kinds(&["source.organizeImports", "source.fixAll"]);
+        assert!(of_kinds(&action(Some("source.fixAll.eslint")), &source));
+        assert!(!of_kinds(&action(Some("source")), &source));
+    }
+
     #[test]
     fn answers_for_the_configuration() {
         let settings = json!({ "python": { "analysis": { "strict": true } }, "validate": "on" });

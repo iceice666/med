@@ -38,6 +38,31 @@ const STICKY_MAX: usize = 5;
 /// How long writing a file waits for the language server to format it.
 const FORMAT_TIMEOUT: Duration = Duration::from_millis(800);
 
+/// How much is left of the color of text a diagnostic says is of no use.
+const UNNECESSARY_OPACITY: f32 = 0.55;
+
+/// Whether a code action may have more to it than it came with: it has
+/// no edit, and either nothing else to do or what its server knows it by
+/// when asked for the rest. One that is a command alone is all there.
+fn held_back(action: &lsp::CodeAction) -> bool {
+    action.edit.is_none() && (action.command.is_none() || action.data.is_some())
+}
+
+/// Whether a server put `tag` on a diagnostic.
+fn tagged(diagnostic: &lsp::Diagnostic, tag: lsp::DiagnosticTag) -> bool {
+    diagnostic
+        .tags
+        .as_ref()
+        .is_some_and(|tags| tags.contains(&tag))
+}
+
+/// Another place a diagnostic is about, and what it says of it.
+#[derive(Clone, Debug)]
+pub struct Related {
+    pub location: lsp::Location,
+    pub message: String,
+}
+
 /// A diagnostic in buffer coordinates (char offsets).
 #[derive(Clone, Debug)]
 pub struct Diag {
@@ -46,6 +71,80 @@ pub struct Diag {
     /// 1 = error … 4 = hint, as in LSP.
     pub severity: u8,
     pub message: String,
+    /// What it is from, as `rustc`.
+    pub source: Option<String>,
+    /// What it is called there, as `E0308`.
+    pub code: Option<String>,
+    /// Where its code is told of at length.
+    pub href: Option<String>,
+    /// Its text is of no use, as a name never read: drawn dimmed.
+    pub unnecessary: bool,
+    /// Its text names what is not to be used any more: drawn struck out.
+    pub deprecated: bool,
+    /// The other places it is about.
+    pub related: Vec<Related>,
+}
+
+impl Diag {
+    /// Where it is from: `rustc(E0308)`, or the one of the two it has.
+    pub fn origin(&self) -> Option<String> {
+        match (&self.source, &self.code) {
+            (Some(source), Some(code)) => Some(format!("{source}({code})")),
+            (Some(one), None) | (None, Some(one)) => Some(one.clone()),
+            (None, None) => None,
+        }
+    }
+
+    /// Its first line, and where it is from.
+    pub fn headline(&self) -> String {
+        let first = self.message.lines().next().unwrap_or_default();
+        match self.origin() {
+            Some(origin) => format!("{first}  {origin}"),
+            None => first.to_string(),
+        }
+    }
+
+    /// Whether how its text is drawn says all of it: a hint that the text
+    /// is of no use, or not to be used. It is not underlined then, as the
+    /// whole of a block that is not compiled would be.
+    fn quiet(&self) -> bool {
+        self.severity == 4 && (self.unnecessary || self.deprecated)
+    }
+
+    /// All it says, as Markdown: its message, where it is from, where to
+    /// read of it, and the other places it is about, each with its path
+    /// from `root`.
+    fn detail(&self, root: Option<&Path>) -> String {
+        let mut text = self.message.clone();
+        let origin = match (self.origin(), &self.href) {
+            (Some(origin), Some(href)) => Some(format!("[{origin}]({href})")),
+            (Some(origin), None) => Some(origin),
+            (None, Some(href)) => Some(format!("<{href}>")),
+            (None, None) => None,
+        };
+        if let Some(origin) = origin {
+            text.push_str(&format!("\n\n{origin}"));
+        }
+        if !self.related.is_empty() {
+            text.push('\n');
+        }
+        for related in &self.related {
+            let path = uri_to_path(&related.location.uri);
+            let file = path.as_deref().map(|path| {
+                let under = root.and_then(|root| path.strip_prefix(root).ok());
+                under.unwrap_or(path).display().to_string()
+            });
+            let start = related.location.range.start;
+            let said = related.message.lines().next().unwrap_or_default();
+            text.push_str(&format!(
+                "\n- `{}:{}:{}` {said}",
+                file.unwrap_or_default(),
+                start.line + 1,
+                start.character + 1,
+            ));
+        }
+        text
+    }
 }
 
 /// A mark a program put on the text: see `buffer_api.rs`.
@@ -556,6 +655,7 @@ pub struct BufferOptions {
     pub tab_width: Option<usize>,
     pub relative_number: Option<bool>,
     pub format_on_save: Option<bool>,
+    pub code_actions_on_save: Option<Vec<String>>,
     pub scroll_off: Option<usize>,
     pub cursor_line: Option<bool>,
     pub color_columns: Option<Vec<usize>>,
@@ -1442,6 +1542,18 @@ impl Editor {
         (point.row + 1, point.col + 1)
     }
 
+    /// The diagnostics the cursor is in, or else the most severe of its
+    /// line: what a command about "the diagnostic here" is about.
+    fn diagnostics_here(&self) -> Vec<&Diag> {
+        let cursor = self.vim.cursor;
+        let on = |d: &&Diag| d.start <= cursor && cursor < d.end.max(d.start + 1);
+        let here: Vec<&Diag> = self.diagnostics.iter().filter(on).collect();
+        match here.is_empty() {
+            true => self.diagnostic_at_cursor().into_iter().collect(),
+            false => here,
+        }
+    }
+
     /// The most severe diagnostic on the cursor's line, if any.
     pub fn diagnostic_at_cursor(&self) -> Option<&Diag> {
         let line = self.buf.line_of(self.vim.cursor);
@@ -1520,6 +1632,18 @@ impl Editor {
             .unwrap_or(self.file_tab_width)
     }
 
+    /// The kinds of code action made before the file is written.
+    pub(crate) fn code_actions_on_save(&self, cx: &App) -> Vec<String> {
+        self.options
+            .code_actions_on_save
+            .clone()
+            .unwrap_or_else(|| {
+                cx.try_global::<Settings>()
+                    .map(|s| s.code_actions_on_save.clone())
+                    .unwrap_or_default()
+            })
+    }
+
     pub(crate) fn format_on_save(&self, cx: &App) -> bool {
         self.options.format_on_save.unwrap_or_else(|| {
             cx.try_global::<Settings>()
@@ -1582,6 +1706,10 @@ impl Editor {
 
     pub fn save(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let path = self.path.clone().context("No file name")?;
+        // First, so that what they leave is formatted too.
+        for kind in self.code_actions_on_save(cx) {
+            self.code_action_now(&kind, cx);
+        }
         if self.format_on_save(cx) {
             self.format_now(cx);
         }
@@ -2138,6 +2266,26 @@ impl Editor {
                     _ => 4,
                 },
                 message: d.message.clone(),
+                source: d.source.clone(),
+                code: d.code.as_ref().map(|code| match code {
+                    lsp::NumberOrString::Number(number) => number.to_string(),
+                    lsp::NumberOrString::String(name) => name.clone(),
+                }),
+                href: d
+                    .code_description
+                    .as_ref()
+                    .map(|description| description.href.as_str().to_string()),
+                unnecessary: tagged(d, lsp::DiagnosticTag::UNNECESSARY),
+                deprecated: tagged(d, lsp::DiagnosticTag::DEPRECATED),
+                related: d
+                    .related_information
+                    .iter()
+                    .flatten()
+                    .map(|related| Related {
+                        location: related.location.clone(),
+                        message: related.message.clone(),
+                    })
+                    .collect(),
             })
             .collect();
         self.diagnostics.sort_by_key(|d| d.start);
@@ -3020,7 +3168,7 @@ impl Editor {
             .diagnostics
             .iter()
             .filter(|d| d.start <= cursor && cursor < d.end.max(d.start + 1))
-            .map(|d| d.message.clone())
+            .map(|d| d.detail(self.root.as_deref()))
             .collect();
         let local = (!diagnostics.is_empty()).then(|| diagnostics.join("\n\n"));
         self.hover = local.clone().map(SharedString::from);
@@ -3063,13 +3211,51 @@ impl Editor {
                 .find(|d| d.start < cursor)
                 .or(self.diagnostics.last())
         };
-        match target.map(|d| (d.start, d.message.clone())) {
-            Some((start, message)) => {
+        match target.map(|d| (d.start, d.headline())) {
+            Some((start, headline)) => {
                 self.vim.set_cursor(start, &self.buf);
-                let first_line = message.lines().next().unwrap_or_default().to_string();
-                cx.emit(EditorEvent::Message(first_line));
+                cx.emit(EditorEvent::Message(headline));
             }
             None => cx.emit(EditorEvent::Message("No diagnostics".into())),
+        }
+    }
+
+    /// List the other places the diagnostics under the cursor are about,
+    /// to go to one: where a name was first defined, say, or where a
+    /// value was moved.
+    fn diagnostic_related(&mut self, cx: &mut Context<Self>) {
+        let places: Vec<Place> = self
+            .diagnostics_here()
+            .into_iter()
+            .flat_map(|d| &d.related)
+            .map(|related| Place {
+                location: related.location.clone(),
+                label: Some(related.message.lines().next().unwrap_or_default().into()),
+            })
+            .collect();
+        match places.is_empty() {
+            true => cx.emit(EditorEvent::Message(
+                "No diagnostic here is about another place".into(),
+            )),
+            false => cx.emit(EditorEvent::Locations {
+                what: "related places",
+                places,
+            }),
+        }
+    }
+
+    /// Open the page that tells of the diagnostic under the cursor, when
+    /// its server names one.
+    fn diagnostic_help(&mut self, cx: &mut Context<Self>) {
+        let href = self
+            .diagnostics_here()
+            .into_iter()
+            .find_map(|d| d.href.clone());
+        match href {
+            Some(href) => cx.open_url(&href),
+            None => cx.emit(EditorEvent::Message(
+                "No diagnostic here names a page to read".into(),
+            )),
         }
     }
 
@@ -3247,15 +3433,80 @@ impl Editor {
         }
     }
 
+    /// Make the first code action of `kind` the servers have for the
+    /// whole file, as `source.organizeImports`, before going on, for a
+    /// moment at most, as [`format_now`](Self::format_now) does. Only its
+    /// edits to this file are made: what a command of it would change, or
+    /// what it changes of other files, would come after the file is
+    /// written. Whether the file was changed.
+    pub fn code_action_now(&mut self, kind: &str, cx: &mut Context<Self>) -> bool {
+        let (Some(lsp), Some(path)) = (self.lsp.clone(), self.path.clone()) else {
+            return false;
+        };
+        let end = self.lsp_position(self.buf.max_offset());
+        let range = lsp::Range::new(lsp::Position::new(0, 0), end);
+        let only = vec![lsp::CodeActionKind::from(kind.to_string())];
+        let Some(request) = lsp.read(cx).code_actions(&path, range, Some(only)) else {
+            return false;
+        };
+        let executor = cx.foreground_executor().clone();
+        let Ok(actions) = executor.block_with_timeout(FORMAT_TIMEOUT, request) else {
+            return false;
+        };
+        let first = actions
+            .into_iter()
+            .find_map(|(server, action)| match action {
+                lsp::CodeActionOrCommand::CodeAction(action) if action.disabled.is_none() => {
+                    Some((server, action))
+                }
+                _ => None,
+            });
+        let Some((server, mut action)) = first else {
+            return false;
+        };
+        if held_back(&action)
+            && let Some(request) = lsp.read(cx).resolve_code_action(&server, action.clone())
+            && let Ok(Some(whole)) = executor.block_with_timeout(FORMAT_TIMEOUT, request)
+        {
+            action = whole;
+        }
+        let mut changed = false;
+        for (file, edits) in action
+            .edit
+            .map(crate::lsp::edits_by_file)
+            .unwrap_or_default()
+        {
+            if file == path {
+                changed |= self.apply_text_edits(&edits, cx) > 0;
+            }
+        }
+        changed
+    }
+
     /// Ask what can be done about what is under the cursor, or selected.
     fn code_action(&mut self, cx: &mut Context<Self>) {
+        self.ask_actions(false, cx);
+    }
+
+    /// Fix what is under the cursor, or selected, the way its server
+    /// would: the fix a server says is the one to prefer is made at once,
+    /// and so is the only fix there is. Otherwise the fixes are listed.
+    fn quick_fix(&mut self, cx: &mut Context<Self>) {
+        self.ask_actions(true, cx);
+    }
+
+    /// Ask for the code actions here, the ones a server prefers first, to
+    /// list them; or with `fix` for the fixes alone, to make one at once
+    /// when it is clear which.
+    fn ask_actions(&mut self, fix: bool, cx: &mut Context<Self>) {
         let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
             return;
         };
         let cursor = self.vim.cursor;
         let (start, end) = self.vim.selection(&self.buf).unwrap_or((cursor, cursor));
         let range = lsp::Range::new(self.lsp_position(start), self.lsp_position(end));
-        let Some(request) = lsp.read(cx).code_actions(path, range) else {
+        let only = fix.then(|| vec![lsp::CodeActionKind::QUICKFIX]);
+        let Some(request) = lsp.read(cx).code_actions(path, range, only) else {
             cx.emit(EditorEvent::Message("No language server".into()));
             return;
         };
@@ -3266,17 +3517,32 @@ impl Editor {
                 lsp::CodeActionOrCommand::CodeAction(action) => action.disabled.is_none(),
                 lsp::CodeActionOrCommand::Command(_) => true,
             };
-            let actions: Vec<_> = actions
+            let preferred = |action: &lsp::CodeActionOrCommand| match action {
+                lsp::CodeActionOrCommand::CodeAction(action) => action.is_preferred == Some(true),
+                lsp::CodeActionOrCommand::Command(_) => false,
+            };
+            let mut actions: Vec<_> = actions
                 .into_iter()
                 .filter(offered)
                 .map(|(server, action)| (Some(server), action))
                 .collect();
+            // Among themselves they stay in the order they came.
+            actions.sort_by_key(|(_, action)| !preferred(action));
             this.update(cx, |this, cx| {
                 if this.buf.version() != version {
                     return;
                 }
                 if actions.is_empty() {
-                    cx.emit(EditorEvent::Message("No code actions here".into()));
+                    let none = match fix {
+                        true => "No fix here",
+                        false => "No code actions here",
+                    };
+                    cx.emit(EditorEvent::Message(none.into()));
+                    return;
+                }
+                if fix && (actions.len() == 1 || preferred(&actions[0].1)) {
+                    let (server, action) = actions.swap_remove(0);
+                    this.run_action(server, action, cx);
                     return;
                 }
                 this.menu = Some(ActionMenu {
@@ -3332,6 +3598,55 @@ impl Editor {
             return;
         };
         let (server, action) = action;
+        self.run_action(server, action, cx);
+    }
+
+    /// Do what a code action is for. One that may have come without its
+    /// edit ([`held_back`]) is first asked whole of the server that
+    /// offered it, if that server holds edits back; it is not run if the
+    /// text changed meanwhile.
+    fn run_action(
+        &mut self,
+        server: Option<ServerName>,
+        action: lsp::CodeActionOrCommand,
+        cx: &mut Context<Self>,
+    ) {
+        let resolve = match (&action, &self.lsp, &server) {
+            (lsp::CodeActionOrCommand::CodeAction(action), Some(lsp), Some(server))
+                if held_back(action) =>
+            {
+                let request = lsp.read(cx).resolve_code_action(server, action.clone());
+                request.map(|request| (request, action.clone()))
+            }
+            _ => None,
+        };
+        let Some((request, held_back)) = resolve else {
+            self.finish_action(server, action, cx);
+            return;
+        };
+        let version = self.buf.version();
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            // A server that fails to say more has said all there is.
+            let whole = request.await.unwrap_or(held_back);
+            this.update(cx, |this, cx| {
+                if this.buf.version() != version {
+                    let changed = "The text changed: the action was not run";
+                    cx.emit(EditorEvent::Message(changed.into()));
+                    return;
+                }
+                this.finish_action(server, lsp::CodeActionOrCommand::CodeAction(whole), cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Make the edit of a code action, and run its command.
+    fn finish_action(
+        &mut self,
+        server: Option<ServerName>,
+        action: lsp::CodeActionOrCommand,
+        cx: &mut Context<Self>,
+    ) {
         let (edit, command) = match action {
             lsp::CodeActionOrCommand::CodeAction(action) => (action.edit, action.command),
             lsp::CodeActionOrCommand::Command(command) => (None, Some(command)),
@@ -4469,8 +4784,11 @@ impl Editor {
                     capture_at[s - line_byte..e - line_byte].fill(capture.index);
                 }
             }
-            // Most severe diagnostic over each char (0 = none).
+            // Most severe diagnostic over each char (0 = none), and
+            // whether one says the char is of no use (1) or not to be
+            // used (2).
             let mut severity_at = vec![0u8; nchars + 1];
+            let mut tags_at = vec![0u8; nchars + 1];
             let mut line_diag: Option<&Diag> = None;
             for d in &self.diagnostics {
                 let d_end = d.end.max(d.start + 1);
@@ -4480,9 +4798,12 @@ impl Editor {
                 if d.start >= ls && line_diag.is_none_or(|best| d.severity < best.severity) {
                     line_diag = Some(d);
                 }
+                let tags = d.unnecessary as u8 | (d.deprecated as u8) << 1;
+                let quiet = d.quiet();
                 for i in d.start.max(ls)..d_end.min(le + 1) {
+                    tags_at[i - ls] |= tags;
                     let slot = &mut severity_at[i - ls];
-                    if *slot == 0 || d.severity < *slot {
+                    if !quiet && (*slot == 0 || d.severity < *slot) {
                         *slot = d.severity;
                     }
                 }
@@ -4553,6 +4874,7 @@ impl Editor {
                     marked,
                     inverse,
                     color_at[i],
+                    tags_at[i],
                 );
                 if last_key == Some(key) {
                     if let Some(run) = runs.last_mut() {
@@ -4574,6 +4896,14 @@ impl Editor {
                 }
                 if inverse {
                     run.color = bg;
+                } else if key.5 & 1 != 0 {
+                    run.color = run.color.opacity(UNNECESSARY_OPACITY);
+                }
+                if key.5 & 2 != 0 {
+                    run.strikethrough = Some(StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(run.color),
+                    });
                 }
                 if key.1 > 0 {
                     run.underline = Some(UnderlineStyle {
@@ -5761,6 +6091,16 @@ pub(crate) fn register(commands: &mut Commands) {
         E(|editor, _, cx| editor.jump_to_diagnostic(false, cx)),
     );
     commands.register(
+        "editor.diagnostic_related",
+        "List the other places the diagnostic under the cursor is about",
+        E(|editor, _, cx| editor.diagnostic_related(cx)),
+    );
+    commands.register(
+        "editor.diagnostic_help",
+        "Open the page that tells of the diagnostic under the cursor",
+        E(|editor, _, cx| editor.diagnostic_help(cx)),
+    );
+    commands.register(
         "editor.next_hunk",
         "Go to the next change from HEAD that the gutter marks",
         E(|editor, _, cx| editor.jump_to_hunk(true, cx)),
@@ -5786,6 +6126,11 @@ pub(crate) fn register(commands: &mut Commands) {
         E(|editor, _, cx| editor.code_action(cx)),
     );
     commands.register(
+        "editor.quick_fix",
+        "Fix what is here as its language server would, or list the fixes",
+        E(|editor, _, cx| editor.quick_fix(cx)),
+    );
+    commands.register(
         "editor.format",
         "Have the language server format the file",
         E(|editor, _, cx| editor.format(cx)),
@@ -5809,9 +6154,65 @@ pub(crate) fn register(commands: &mut Commands) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fold, expand_tabs, hovers_markdown, insert_labels, insert_texts};
+    use super::{Diag, Fold, Related, expand_tabs, hovers_markdown, insert_labels, insert_texts};
     use gpui::{point, px};
     use lsp_types as lsp;
+    use std::path::Path;
+
+    /// A diagnostic says where it is from after its first line, and with
+    /// all of it where to read of it and the other places it is about.
+    #[test]
+    fn all_a_diagnostic_says() {
+        let location = |uri: &str| lsp::Location {
+            uri: uri.parse().unwrap(),
+            range: lsp::Range::new(lsp::Position::new(2, 4), lsp::Position::new(2, 5)),
+        };
+        let mut diag = Diag {
+            start: 0,
+            end: 1,
+            severity: 1,
+            message: "mismatched types\nexpected u8".into(),
+            source: None,
+            code: None,
+            href: None,
+            unnecessary: false,
+            deprecated: false,
+            related: Vec::new(),
+        };
+        assert_eq!(diag.headline(), "mismatched types");
+        assert_eq!(diag.detail(None), "mismatched types\nexpected u8");
+        assert!(!diag.quiet());
+
+        diag.code = Some("E0308".into());
+        assert_eq!(diag.headline(), "mismatched types  E0308");
+        diag.source = Some("rustc".into());
+        assert_eq!(diag.headline(), "mismatched types  rustc(E0308)");
+        diag.href = Some("https://example.com/E0308".into());
+        diag.related = vec![
+            Related {
+                location: location("file:///p/src/a.rs"),
+                message: "expected because of this\nmore".into(),
+            },
+            Related {
+                location: location("file:///q/b.rs"),
+                message: "elsewhere".into(),
+            },
+        ];
+        assert_eq!(
+            diag.detail(Some(Path::new("/p"))),
+            "mismatched types\nexpected u8\n\n\
+             [rustc(E0308)](https://example.com/E0308)\n\n\
+             - `src/a.rs:3:5` expected because of this\n\
+             - `/q/b.rs:3:5` elsewhere"
+        );
+
+        // Only a hint that is all in how its text is drawn goes without
+        // its underline.
+        diag.unnecessary = true;
+        assert!(!diag.quiet());
+        diag.severity = 4;
+        assert!(diag.quiet());
+    }
 
     /// What each server says is shown apart, in the order they were
     /// asked; one that said nothing leaves no gap.

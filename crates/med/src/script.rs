@@ -1465,6 +1465,17 @@ fn columns(value: &Value) -> Result<Vec<usize>, Error> {
     }
 }
 
+/// The kinds of code action `code-actions-on-save` takes: one, as
+/// `"source.organizeImports"`, a list of them, or nil for none.
+fn action_kinds(value: &Value) -> Result<Vec<String>, Error> {
+    let kind = |value: &Value| value.as_str().map(str::to_string);
+    match value {
+        Value::Nil => Ok(Vec::new()),
+        Value::Pair(_) => value.to_vec()?.iter().map(kind).collect(),
+        one => Ok(vec![kind(one)?]),
+    }
+}
+
 /// Columns to a tab, as `tab-width` takes them.
 fn tab_width(value: &Value) -> Result<usize, Error> {
     match value.as_int()? {
@@ -1476,7 +1487,7 @@ fn tab_width(value: &Value) -> Result<usize, Error> {
 fn no_buffer_option(option: &str) -> Error {
     failed(format!(
         "{option} is not an option a tab has its own of \
-         (tab-width relative-number format-on-save auto-pairs scroll-off \
+         (tab-width relative-number format-on-save code-actions-on-save auto-pairs scroll-off \
          cursor-line color-column wrap inlay-hints semantic-tokens indent-guides \
          sticky-scroll git-gutter ligatures)"
     ))
@@ -1974,6 +1985,9 @@ fn define_functions(interp: &mut Interp) {
                 };
             }
             "format-on-save" => settings.format_on_save = flag(value)?,
+            // The kinds of code action made of a file before it is
+            // written, before it is formatted; nil for none.
+            "code-actions-on-save" => settings.code_actions_on_save = action_kinds(value)?,
             // Columns to an indent, whatever the file; nil to go by its
             // language and how it is indented already.
             "tab-width" => {
@@ -2031,7 +2045,7 @@ fn define_functions(interp: &mut Interp) {
             other => {
                 return Err(failed(format!(
                     "{other} is not an option \
-                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
                 )));
             }
         }
@@ -2056,6 +2070,10 @@ fn define_functions(interp: &mut Interp) {
             "format-on-save" => {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.options.format_on_save = Some(on))
+            }
+            "code-actions-on-save" => {
+                let kinds = action_kinds(value)?;
+                Box::new(move |editor| editor.options.code_actions_on_save = Some(kinds))
             }
             "scroll-off" => {
                 let lines = scroll_off(value)?;
@@ -2113,6 +2131,7 @@ fn define_functions(interp: &mut Interp) {
             "tab-width" => Box::new(|editor| editor.options.tab_width = None),
             "relative-number" => Box::new(|editor| editor.options.relative_number = None),
             "format-on-save" => Box::new(|editor| editor.options.format_on_save = None),
+            "code-actions-on-save" => Box::new(|editor| editor.options.code_actions_on_save = None),
             "scroll-off" => Box::new(|editor| editor.options.scroll_off = None),
             "cursor-line" => Box::new(|editor| editor.options.cursor_line = None),
             "color-column" => Box::new(|editor| editor.options.color_columns = None),

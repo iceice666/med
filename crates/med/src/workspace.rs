@@ -340,6 +340,9 @@ pub(crate) struct FileDiagnostic {
     pub col: usize,
     pub severity: u8,
     pub message: String,
+    /// What it is from, and what it is called there.
+    pub source: Option<String>,
+    pub code: Option<String>,
 }
 
 impl Focusable for Workspace {
@@ -1212,6 +1215,11 @@ impl Workspace {
                         .next()
                         .unwrap_or_default()
                         .to_string(),
+                    source: diagnostic.source.clone(),
+                    code: diagnostic.code.as_ref().map(|code| match code {
+                        lsp::NumberOrString::Number(number) => number.to_string(),
+                        lsp::NumberOrString::String(name) => name.clone(),
+                    }),
                 })
             })
             .collect();
@@ -3575,16 +3583,7 @@ impl Workspace {
                 let hint = self
                     .message
                     .clone()
-                    .or_else(|| {
-                        editor.diagnostic_at_cursor().map(|d| {
-                            d.message
-                                .lines()
-                                .next()
-                                .unwrap_or_default()
-                                .to_string()
-                                .into()
-                        })
-                    })
+                    .or_else(|| editor.diagnostic_at_cursor().map(|d| d.headline().into()))
                     .unwrap_or_default();
                 div()
                     .flex_1()

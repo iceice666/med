@@ -1002,7 +1002,7 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(set-option 'font-sise 12)", cx),
-        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
     );
     assert_eq!(
         eval("(set-option 'font-size 0)", cx),
@@ -1437,6 +1437,30 @@ fn the_cursor_line_and_color_column_options(cx: &mut TestAppContext) {
             "{bad}"
         );
     }
+
+    // The kinds of code action made before a file is written: one, a
+    // list, or none; a tab's own over every tab's.
+    let kinds = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            ws.active_editor()
+                .unwrap()
+                .read(cx)
+                .code_actions_on_save(cx)
+        })
+    };
+    assert!(kinds(&ws, cx).is_empty());
+    let fix_all = "(set-option 'code-actions-on-save \"source.fixAll\")";
+    assert_eq!(lisp(fix_all, cx), "nil");
+    assert_eq!(kinds(&ws, cx), ["source.fixAll"]);
+    let both = "(set-option 'code-actions-on-save '(\"source.organizeImports\" \"source.fixAll\"))";
+    assert_eq!(lisp(both, cx), "nil");
+    assert_eq!(kinds(&ws, cx), ["source.organizeImports", "source.fixAll"]);
+    eval_in(&ws, "(set-buffer-option 'code-actions-on-save nil)", cx);
+    assert!(kinds(&ws, cx).is_empty());
+    eval_in(&ws, "(reset-buffer-option 'code-actions-on-save)", cx);
+    assert_eq!(kinds(&ws, cx).len(), 2);
+    let bad = "(set-option 'code-actions-on-save 3)";
+    assert!(cx.update(|_, cx| crate::script::eval(bad, cx)).is_err());
 }
 
 #[gpui::test]
@@ -3810,6 +3834,7 @@ fn programs_follow_the_keys_being_typed(cx: &mut TestAppContext) {
                (unbind 'normal "<Space>q")
                (unbind 'normal "<Space>w")
                (unbind '(normal visual) "<Space>a")
+               (unbind '(normal visual) "<Space>.")
                (unbind 'normal "<Space>s")
                (unbind 'normal "<Space>ci")
                (unbind 'normal "<Space>co")

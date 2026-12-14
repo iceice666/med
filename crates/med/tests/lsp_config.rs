@@ -3,14 +3,16 @@
 //! told (init options, its configuration, the settings sent to it), their
 //! diagnostics together, a code action run by the server it came from, a
 //! completion whose server is asked what else goes with it, what they say
-//! and write to stderr, and the files they asked to be told of.
+//! and write to stderr, the files they asked to be told of, all that a
+//! diagnostic says, and code actions that come without their edit: the
+//! fix a server prefers, and the ones made when the file is written.
 //!
 //! Its own binary with `harness = false`, as `tests/lsp.rs` is: the servers
 //! talk from other threads.
 
 use gpui::{AppContext as _, AsyncApp, Entity};
 use med::commands::{Commands, Handler};
-use med::editor::Editor;
+use med::editor::{Editor, EditorEvent};
 use med::lsp::{LspEvent, LspStore};
 use med_vim::Key;
 use serde_json::{Value, json};
@@ -67,6 +69,16 @@ async fn wait_for(
     ))
 }
 
+/// Run one of the editor's commands.
+fn run_command(editor: &Entity<Editor>, name: &str, cx: &mut AsyncApp) {
+    editor.update(cx, |editor, cx| {
+        let Some(Handler::Editor(run)) = cx.global::<Commands>().handler(name) else {
+            panic!("{name} is not a command of the editor's");
+        };
+        run(editor, &Default::default(), cx);
+    });
+}
+
 /// What the servers asked to have shown, as it came.
 type Shown = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
@@ -111,18 +123,23 @@ async fn scenario(
 
     // 2. Both servers' code actions are offered, and the one chosen is run
     //    by the server that offered it.
-    editor.update(cx, |editor, cx| {
-        let Some(Handler::Editor(run)) = cx.global::<Commands>().handler("editor.code_action")
-        else {
-            panic!("editor.code_action is not a command of the editor's");
-        };
-        run(editor, &Default::default(), cx);
-    });
+    run_command(&editor, "editor.code_action", cx);
     wait_for("code actions", &editor, cx, |e| {
-        e.code_action_titles().len() == 2
+        e.code_action_titles().len() == 4
     })
     .await?;
     let titles = editor.read_with(cx, |e, _| e.code_action_titles());
+    // The one a server prefers is first; the rest are as they came.
+    if titles
+        != [
+            "fix by fake-b",
+            "from fake-a",
+            "fix by fake-a",
+            "from fake-b",
+        ]
+    {
+        return Err(format!("the code actions are {titles:?}"));
+    }
     let Some(b) = titles.iter().position(|t| t == "from fake-b") else {
         return Err(format!("fake-b's action is not among {titles:?}"));
     };
@@ -218,6 +235,63 @@ async fn scenario(
     })
     .await?;
     println!("ok  told of the files asked about, as they are made and deleted");
+
+    // 6. All a diagnostic says is kept: where it is from, where to read
+    //    of it, how its text is to be drawn, the other place it is about.
+    let old: Vec<_> = editor.read_with(cx, |e, _| {
+        let old = e
+            .diagnostics()
+            .iter()
+            .filter(|d| d.message.starts_with("old name"));
+        old.cloned().collect()
+    });
+    let Some(a) = old.iter().find(|d| d.source.as_deref() == Some("fake-a")) else {
+        return Err(format!("fake-a's diagnostic is not among {old:?}"));
+    };
+    let related: Vec<&str> = a.related.iter().map(|r| r.message.as_str()).collect();
+    if old.len() != 2
+        || a.headline() != "old name  fake-a(7)"
+        || a.href.as_deref() != Some("https://example.com/fake-a")
+        || !a.unnecessary
+        || !a.deprecated
+        || related != ["named here by fake-a"]
+    {
+        return Err(format!("the diagnostics say {old:?}"));
+    }
+    println!("ok  a diagnostic's source, code, page, tags and other place");
+
+    // 7. The fix a server prefers is made at once: fake-b's, which comes
+    //    without its edit, so fake-b is asked for the whole of it.
+    let before = editor.read_with(cx, |e, _| e.buf.text());
+    run_command(&editor, "editor.quick_fix", cx);
+    let expected = format!("fixed by fake-b\n{before}");
+    if wait_for("the preferred fix", &editor, cx, |e| {
+        e.buf.text() == expected
+    })
+    .await
+    .is_err()
+    {
+        let text = editor.read_with(cx, |e, _| e.buf.text());
+        return Err(format!("the fix left {text:?}, not {expected:?}"));
+    }
+    println!("ok  the fix a server prefers, asked for whole");
+
+    // 8. Written, the file first has the code actions of the kinds named
+    //    made of it: the first server's, and not its fix, which is of
+    //    another kind.
+    let written = editor.update(cx, |editor, cx| {
+        editor.options.code_actions_on_save = Some(vec!["source.organizeImports".into()]);
+        editor.save(cx).map_err(|e| format!("{e:#}"))?;
+        let path = editor.path.clone().ok_or("the file has no name")?;
+        std::fs::read_to_string(path).map_err(|e| e.to_string())
+    })?;
+    let expected = format!("organized by fake-a\n{expected}");
+    if written != expected {
+        return Err(format!(
+            "the file was written as {written:?}, not {expected:?}"
+        ));
+    }
+    println!("ok  the code actions of a kind, made before the file is written");
     Ok(())
 }
 
@@ -268,6 +342,16 @@ fn main() {
         })
         .detach();
         let editor = cx.new(|cx| Editor::new(Some(file.clone()), source, Some(store.clone()), cx));
+        // The edits a code action asks for are the window's to make: here
+        // there is none, and the one file is edited.
+        cx.subscribe(&editor, |editor, event: &EditorEvent, cx| {
+            if let EditorEvent::WorkspaceEdit(edit) = event {
+                for (_, edits) in med::lsp::edits_by_file(edit.clone()) {
+                    editor.update(cx, |editor, cx| editor.apply_text_edits(&edits, cx));
+                }
+            }
+        })
+        .detach();
 
         cx.spawn(async move |cx| {
             let result = scenario(editor, store, shown, dir, cx).await;

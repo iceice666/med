@@ -87,6 +87,9 @@ pub struct Settings {
     pub key_timeout: Option<Duration>,
     /// Have the language server format a file before it is written.
     pub format_on_save: bool,
+    /// The kinds of code action the language servers make of a file
+    /// before it is written, as `source.organizeImports`, in this order.
+    pub code_actions_on_save: Vec<String>,
     /// Columns to an indent and a tab stop, over what each file's language
     /// and its own indentation say; `None` to go by those.
     pub tab_width: Option<usize>,
@@ -308,6 +311,7 @@ pub fn init(cx: &mut App) {
         lsp: std::env::var_os("MED_NO_LSP").is_none(),
         key_timeout: Some(Settings::KEY_TIMEOUT),
         format_on_save: false,
+        code_actions_on_save: Vec::new(),
         tab_width: None,
         relative_number: false,
         scroll_off: Settings::SCROLL_OFF,
