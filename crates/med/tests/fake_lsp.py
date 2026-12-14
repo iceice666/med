@@ -14,6 +14,14 @@ Its one completion is its name as a word; asked what else goes with it, it
 says a first line that imports the word. It asks to be told of the `.seen`
 files that are made or deleted, and tells which it was told of. Once it has
 its configuration it has a message shown, and writes a line to its stderr.
+
+Asked for the diagnostics of a file, it gives one that tells how it was
+asked: "pulled by NAME (IDENTIFIER): pull N after PREVIOUS as ID", where ID
+names the text by how many times it changed, and PREVIOUS is the ID it was
+told it gave last. The first time it is asked it gives up, and says to ask
+again; told the ID it would give, it says nothing changed. A command it runs
+counts as a change to the text, and it then says its diagnostics are to be
+asked for again.
 """
 
 import json
@@ -25,6 +33,8 @@ WORD = NAME.replace("-", "_")
 seen = {"name": NAME, "init": None, "asked": None, "pushed": None, "ran": [],
         "watched": []}
 files = []
+changes = 0
+pulls = 0
 
 
 def send(message):
@@ -88,6 +98,9 @@ while True:
         send({"jsonrpc": "2.0", "id": message["id"], "result": {"capabilities": {
             "textDocumentSync": 1,
             "codeActionProvider": {"resolveProvider": True},
+            "diagnosticProvider": {"identifier": NAME + "-id",
+                                   "interFileDependencies": False,
+                                   "workspaceDiagnostics": False},
             "completionProvider": {"resolveProvider": True},
             "executeCommandProvider": {"commands": ["fake.run"]},
         }}})
@@ -120,6 +133,28 @@ while True:
     elif method == "textDocument/didOpen":
         files.append(params["textDocument"]["uri"])
         publish()
+    elif method == "textDocument/didChange":
+        changes += 1
+    elif method == "textDocument/diagnostic":
+        pulls += 1
+        current = "%s-%d" % (NAME, changes)
+        previous = params.get("previousResultId")
+        if pulls == 1:
+            send({"jsonrpc": "2.0", "id": message["id"], "error": {
+                "code": -32802, "message": "not now",
+                "data": {"retriggerRequest": True}}})
+        elif previous == current:
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {
+                "kind": "unchanged", "resultId": current}})
+        else:
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {
+                "kind": "full", "resultId": current, "items": [{
+                    "range": {"start": {"line": 0, "character": 0},
+                              "end": {"line": 0, "character": 1}},
+                    "severity": 3,
+                    "message": "pulled by %s (%s): pull %d after %s as %s" % (
+                        NAME, params.get("identifier"), pulls, previous, current),
+                }]}})
     elif method == "textDocument/codeAction":
         only = params["context"].get("only")
         actions = [{
@@ -166,6 +201,9 @@ while True:
         seen["ran"].append(params.get("arguments"))
         send({"jsonrpc": "2.0", "id": message["id"], "result": None})
         publish()
+        changes += 1
+        send({"jsonrpc": "2.0", "id": "refresh",
+              "method": "workspace/diagnostic/refresh"})
     elif method == "shutdown":
         send({"jsonrpc": "2.0", "id": message["id"], "result": None})
     elif method == "exit":

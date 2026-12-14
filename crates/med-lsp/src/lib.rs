@@ -21,6 +21,18 @@ pub use lsp_types;
 pub struct RpcError {
     pub code: i64,
     pub message: String,
+    /// What else the error says, in a shape of its own for each code.
+    pub data: Option<Value>,
+}
+
+impl RpcError {
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
 }
 
 impl std::fmt::Display for RpcError {
@@ -204,6 +216,7 @@ fn dispatch(message: Value, pending: &Pending, incoming: &mpsc::UnboundedSender<
                         .and_then(Value::as_str)
                         .unwrap_or("unknown error")
                         .to_string(),
+                    data: error.get("data").cloned(),
                 }),
                 None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
             };

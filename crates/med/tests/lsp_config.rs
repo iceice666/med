@@ -4,8 +4,9 @@
 //! diagnostics together, a code action run by the server it came from, a
 //! completion whose server is asked what else goes with it, what they say
 //! and write to stderr, the files they asked to be told of, all that a
-//! diagnostic says, and code actions that come without their edit: the
-//! fix a server prefers, and the ones made when the file is written.
+//! diagnostic says, code actions that come without their edit (the fix a
+//! server prefers, and the ones made when the file is written), and the
+//! diagnostics a server gives when asked.
 //!
 //! Its own binary with `harness = false`, as `tests/lsp.rs` is: the servers
 //! talk from other threads.
@@ -69,6 +70,18 @@ async fn wait_for(
     ))
 }
 
+/// What `server` said of the file when asked, as `fake_lsp.py` words it:
+/// which time it was asked, what it was told it answered before, and what
+/// it calls this answer.
+fn pulled(editor: &Editor, server: &str) -> Option<(u64, String, String)> {
+    let start = format!("pulled by {server} ({server}-id): pull ");
+    let mut said = editor.diagnostics().iter();
+    let rest = said.find_map(|d| d.message.strip_prefix(&start))?;
+    let (pull, rest) = rest.split_once(" after ")?;
+    let (previous, id) = rest.split_once(" as ")?;
+    Some((pull.parse().ok()?, previous.to_string(), id.to_string()))
+}
+
 /// Run one of the editor's commands.
 fn run_command(editor: &Entity<Editor>, name: &str, cx: &mut AsyncApp) {
     editor.update(cx, |editor, cx| {
@@ -121,6 +134,21 @@ async fn scenario(
     }
     println!("ok  settings, configuration and init options");
 
+    // 1b. A server that gives diagnostics when asked is asked once it is
+    //     ready, by what it calls them. It gives up the first time, and
+    //     is asked again; it is told of no answer before its first.
+    for server in ["fake-a", "fake-b"] {
+        let first = Some((2, "None".to_string(), format!("{server}-0")));
+        let asked = wait_for("the diagnostics asked for", &editor, cx, |e| {
+            pulled(e, server) == first
+        });
+        if let Err(problem) = asked.await {
+            let said = editor.read_with(cx, |e, _| pulled(e, server));
+            return Err(format!("{problem}; asked, {server} said {said:?}"));
+        }
+    }
+    println!("ok  diagnostics asked for, and asked for again when told to");
+
     // 2. Both servers' code actions are offered, and the one chosen is run
     //    by the server that offered it.
     run_command(&editor, "editor.code_action", cx);
@@ -155,6 +183,18 @@ async fn scenario(
     })
     .await?;
     println!("ok  code actions of both, run by the one that offered it");
+
+    // 2b. Having run it, fake-b says its diagnostics are to be asked for
+    //     again: it is asked, and told what it called its last answer.
+    let refreshed = Some((3, "fake-b-0".to_string(), "fake-b-1".to_string()));
+    let asked = wait_for("fake-b to be asked again", &editor, cx, |e| {
+        pulled(e, "fake-b") == refreshed
+    });
+    if let Err(problem) = asked.await {
+        let said = editor.read_with(cx, |e, _| pulled(e, "fake-b"));
+        return Err(format!("{problem}; asked again, fake-b said {said:?}"));
+    }
+    println!("ok  diagnostics asked for again when the server says to");
 
     // 3. Both servers' completions are offered. The one put in is
     //    fake-b's, so fake-b is asked what else goes with it: a line above
@@ -292,6 +332,49 @@ async fn scenario(
         ));
     }
     println!("ok  the code actions of a kind, made before the file is written");
+
+    // 9. Asked again with the text as it was, a server says nothing
+    //    changed, and what it said stays. After a change it is told what
+    //    it called its last answer, and what it says then takes its place.
+    wait_for(
+        "what fake-a says of the text as written",
+        &editor,
+        cx,
+        |e| pulled(e, "fake-a").is_some_and(|(_, previous, id)| previous != id),
+    )
+    .await?;
+    // What is still on its way is in by now.
+    cx.background_executor()
+        .timer(Duration::from_millis(800))
+        .await;
+    let Some((asked, _, id)) = editor.read_with(cx, |e, _| pulled(e, "fake-a")) else {
+        return Err("fake-a says nothing when asked".into());
+    };
+    editor.update(cx, |editor, cx| {
+        editor.options.code_actions_on_save = Some(Vec::new());
+        editor.save(cx).map_err(|e| format!("{e:#}"))
+    })?;
+    cx.background_executor()
+        .timer(Duration::from_millis(800))
+        .await;
+    let still = editor.read_with(cx, |e, _| pulled(e, "fake-a"));
+    if still.as_ref().map(|(asked, _, id)| (*asked, id.as_str())) != Some((asked, id.as_str())) {
+        return Err(format!(
+            "with nothing changed, fake-a's {id} became {still:?}"
+        ));
+    }
+    editor.update(cx, |editor, cx| editor.type_text("z", cx));
+    let again = wait_for("fake-a to be asked after the change", &editor, cx, |e| {
+        // Asked in between as well, when it said nothing changed.
+        pulled(e, "fake-a").is_some_and(|(again, previous, _)| again >= asked + 2 && previous == id)
+    });
+    if let Err(problem) = again.await {
+        let said = editor.read_with(cx, |e, _| pulled(e, "fake-a"));
+        return Err(format!(
+            "{problem}; after {id} at {asked}, fake-a said {said:?}"
+        ));
+    }
+    println!("ok  nothing changed kept what was said, and a change asked again");
     Ok(())
 }
 

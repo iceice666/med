@@ -82,6 +82,9 @@ struct Server {
     semantic: Option<(Arc<lsp::SemanticTokensLegend>, bool)>,
     /// The files it asked to be told of when they change on disk.
     watched: Vec<Watched>,
+    /// How it is asked for the diagnostics of a file, when it gives them
+    /// only when asked.
+    pull: Option<Pull>,
     status: Option<String>,
     _reader: Task<()>,
 }
@@ -109,6 +112,41 @@ pub enum LspEvent {
     },
 }
 
+/// A server that gives the diagnostics of a file when asked for them
+/// (`textDocument/diagnostic`), not, or not only, by itself.
+struct Pull {
+    /// What it calls these diagnostics, to be told when they are asked for.
+    identifier: Option<String>,
+    /// Whether a change to one file may change what it says of another.
+    inter_file: bool,
+}
+
+/// What a server said of a file when asked.
+#[derive(Default)]
+struct Pulled {
+    /// What it calls that answer: told the next time, it can say that
+    /// nothing changed.
+    result_id: Option<String>,
+    items: Vec<lsp::Diagnostic>,
+    /// How many times in a row it said to ask again.
+    again: u8,
+    /// Waits for its answer. One asked again before that is taken back.
+    _task: Option<Task<()>>,
+}
+
+/// How long the text is still before a server is asked for diagnostics.
+const PULL_DELAY: Duration = Duration::from_millis(200);
+
+/// How many times in a row a server that says to ask again is asked.
+const PULL_RETRIES: u8 = 3;
+
+/// The errors of a request for diagnostics that are no failure: the
+/// server gave it up and says whether to ask again, it was taken back, or
+/// the text changed under it.
+const SERVER_CANCELLED: i64 = -32802;
+const REQUEST_CANCELLED: i64 = -32800;
+const CONTENT_MODIFIED: i64 = -32801;
+
 /// How many lines of what the servers said are kept.
 const LOG_LINES: usize = 2000;
 
@@ -133,8 +171,13 @@ pub struct LspStore {
     waiting: HashMap<PathBuf, (&'static LangInfo, String)>,
     /// The servers of each open file, the one asked first first.
     docs: HashMap<PathBuf, Vec<ServerName>>,
-    /// What each server said of each file.
+    /// What each server said of each file, by itself.
     published: HashMap<PathBuf, Vec<(ServerName, Vec<lsp::Diagnostic>)>>,
+    /// What each server said of each file when asked.
+    pulled: HashMap<PathBuf, HashMap<ServerName, Pulled>>,
+    /// The files to ask servers about once the text has been still.
+    pull_due: HashSet<(PathBuf, ServerName)>,
+    _pull_timer: Option<Task<()>>,
     /// All of those, file by file.
     diagnostics: HashMap<PathBuf, Vec<lsp::Diagnostic>>,
     /// What the servers said: their messages, and what they wrote to
@@ -184,6 +227,9 @@ fn client_capabilities() -> lsp::ClientCapabilities {
             "workspaceEdit": { "documentChanges": true },
             "inlayHint": { "refreshSupport": true },
             "semanticTokens": { "refreshSupport": true },
+            // As lsp-types has it; the protocol's name for it is put in
+            // beside it when `initialize` is sent.
+            "diagnostic": { "refreshSupport": true },
             "symbol": {},
         },
         "textDocument": {
@@ -213,6 +259,12 @@ fn client_capabilities() -> lsp::ClientCapabilities {
                 },
             },
             "synchronization": { "didSave": true },
+            // Diagnostics a server gives when asked. What it would say of
+            // other files in the same answer is not taken.
+            "diagnostic": {
+                "dynamicRegistration": false,
+                "relatedDocumentSupport": false,
+            },
             "publishDiagnostics": {
                 "relatedInformation": true,
                 "tagSupport": { "valueSet": [1, 2] },
@@ -285,6 +337,9 @@ impl LspStore {
             waiting: HashMap::new(),
             docs: HashMap::new(),
             published: HashMap::new(),
+            pulled: HashMap::new(),
+            pull_due: HashSet::new(),
+            _pull_timer: None,
             diagnostics: HashMap::new(),
             log: VecDeque::new(),
             watcher: None,
@@ -330,6 +385,8 @@ impl LspStore {
         self.docs.clear();
         self.waiting.clear();
         self.published.clear();
+        self.pulled.clear();
+        self.pull_due.clear();
         for (path, _) in std::mem::take(&mut self.diagnostics) {
             cx.emit(LspEvent::Diagnostics(path));
         }
@@ -382,12 +439,23 @@ impl LspStore {
             initialization_options: config.init_options.clone(),
             ..Default::default()
         };
-        // Never taken back: nothing else may be sent before its answer.
-        let init = client.request_kept::<lsp::request::Initialize>(params);
+        // Sent as it is, and so never taken back: nothing else may be
+        // sent before its answer. The protocol calls `diagnostics` what
+        // lsp-types calls `diagnostic`, and a server reads the one or the
+        // other: both are there.
+        let init = serde_json::to_value(params).map(|mut params| {
+            params["capabilities"]["workspace"]["diagnostics"] = json!({ "refreshSupport": true });
+            client.request_raw("initialize", params)
+        });
         let name = program.clone();
         let reader = cx.spawn(async move |this, cx| {
             let program = name;
-            let result = init.await;
+            let result: anyhow::Result<lsp::InitializeResult> = async {
+                let answer = init?.await;
+                let answer = answer.map_err(|_| anyhow::anyhow!("language server exited"))??;
+                Ok(serde_json::from_value(answer)?)
+            }
+            .await;
             if let Err(error) = &result {
                 eprintln!("med: {program} failed to initialize: {error:#}");
             }
@@ -427,6 +495,7 @@ impl LspStore {
                 inlay_hints: false,
                 semantic: None,
                 watched: Vec::new(),
+                pull: None,
                 status: Some("starting".into()),
                 _reader: reader,
             },
@@ -471,6 +540,18 @@ impl LspStore {
             .unwrap_or_default();
         server.inlay_hints = offers(&caps.inlay_hint_provider);
         server.semantic = semantic_caps(caps);
+        server.pull = caps.diagnostic_provider.as_ref().map(|provider| {
+            let options = match provider {
+                lsp::DiagnosticServerCapabilities::Options(options) => options,
+                lsp::DiagnosticServerCapabilities::RegistrationOptions(options) => {
+                    &options.diagnostic_options
+                }
+            };
+            Pull {
+                identifier: options.identifier.clone(),
+                inter_file: options.inter_file_dependencies,
+            }
+        });
         server.caps = result.capabilities;
         server.ready = true;
         server.status = None;
@@ -495,6 +576,11 @@ impl LspStore {
         }
         for message in std::mem::take(&mut server.queued) {
             message(&server.client, server.incremental);
+        }
+        // It knows its files now, and can be asked what it says of them.
+        if server.pull.is_some() {
+            let due = self.docs_of(program);
+            self.pull_soon(due, cx);
         }
         cx.emit(LspEvent::Status);
         true
@@ -633,6 +719,12 @@ impl LspStore {
                 cx.emit(LspEvent::SemanticTokensRefresh);
                 Ok(Value::Null)
             }
+            // What it said of its files when asked may be otherwise now.
+            "workspace/diagnostic/refresh" => {
+                let due = self.docs_of(program);
+                self.pull_soon(due, cx);
+                Ok(Value::Null)
+            }
             "workspace/workspaceFolders" => Ok(json!([{
                 "uri": path_to_uri(&self.root).map(|u| u.as_str().to_string()),
                 "name": self.root.file_name().map(|n| n.to_string_lossy().into_owned()),
@@ -668,10 +760,10 @@ impl LspStore {
                 }
                 Ok(json!({ "success": success }))
             }
-            _ => Err(RpcError {
-                code: -32601,
-                message: format!("unsupported request {method}"),
-            }),
+            _ => Err(RpcError::new(
+                -32601,
+                format!("unsupported request {method}"),
+            )),
         }
     }
 
@@ -697,10 +789,7 @@ impl LspStore {
             if let Err(problem) = self.watch_files(cx) {
                 let message = format!("cannot watch {}: {problem}", self.root.display());
                 self.log(program, "med", &message);
-                return Err(RpcError {
-                    code: -32603,
-                    message,
-                });
+                return Err(RpcError::new(-32603, message));
             }
             if let Some(server) = self.servers.get_mut(program) {
                 server.watched.retain(|w| w.id != registration.id);
@@ -858,11 +947,174 @@ impl LspStore {
             Some((_, known)) => *known = diagnostics,
             None => published.push((server.into(), diagnostics)),
         }
-        let all = published
+        self.merge(&path);
+    }
+
+    /// Work out all that is said of a file: what each server said by
+    /// itself, and then what each said when asked, the servers in the
+    /// order they are asked in.
+    fn merge(&mut self, path: &Path) {
+        let pushed = self.published.get(path).into_iter().flatten();
+        let mut all: Vec<lsp::Diagnostic> = pushed.flat_map(|(_, d)| d.iter().cloned()).collect();
+        if let Some(pulled) = self.pulled.get(path) {
+            for name in self.docs.get(path).into_iter().flatten() {
+                all.extend(
+                    pulled
+                        .get(name)
+                        .into_iter()
+                        .flat_map(|p| p.items.iter().cloned()),
+                );
+            }
+        }
+        self.diagnostics.insert(path.to_path_buf(), all);
+    }
+
+    /// What one server said of a file, by itself and when asked.
+    fn said_by<'a>(
+        &'a self,
+        path: &Path,
+        server: &'a str,
+    ) -> impl Iterator<Item = &'a lsp::Diagnostic> + 'a {
+        let pushed = self.published.get(path).into_iter().flatten();
+        let pushed = pushed.filter(move |(name, _)| &**name == server);
+        let pulled = self.pulled.get(path).and_then(|of| of.get(server));
+        pushed
+            .flat_map(|(_, d)| d.iter())
+            .chain(pulled.into_iter().flat_map(|p| p.items.iter()))
+    }
+
+    // ---- diagnostics a server gives when asked ---------------------------
+
+    /// Every open file of a server, with the server.
+    fn docs_of(&self, server: &str) -> Vec<(PathBuf, ServerName)> {
+        let has = |names: &Vec<ServerName>| names.iter().find(|name| &***name == server).cloned();
+        self.docs
             .iter()
-            .flat_map(|(_, d)| d.iter().cloned())
-            .collect();
-        self.diagnostics.insert(path, all);
+            .filter_map(|(path, names)| Some((path.clone(), has(names)?)))
+            .collect()
+    }
+
+    /// What to ask again after `path` changed: each of its servers that
+    /// gives diagnostics when asked, about that file, or about all of its
+    /// files if what it says of one may depend on another.
+    fn pulls_after(&self, path: &Path) -> Vec<(PathBuf, ServerName)> {
+        let mut due = Vec::new();
+        for name in self.docs.get(path).into_iter().flatten() {
+            let Some(pull) = self.servers.get(name).and_then(|s| s.pull.as_ref()) else {
+                continue;
+            };
+            match pull.inter_file {
+                true => due.extend(self.docs_of(name)),
+                false => due.push((path.to_path_buf(), name.clone())),
+            }
+        }
+        due
+    }
+
+    /// Ask for these diagnostics in a moment, with whatever else is to be
+    /// asked by then: each time the text changes the moment starts again.
+    fn pull_soon(&mut self, due: Vec<(PathBuf, ServerName)>, cx: &mut Context<Self>) {
+        if due.is_empty() {
+            return;
+        }
+        self.pull_due.extend(due);
+        self._pull_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PULL_DELAY).await;
+            this.update(cx, |this, cx| {
+                for (path, name) in std::mem::take(&mut this.pull_due) {
+                    this.pull(&path, &name, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Ask a server what it says of a file, if it is one that says so
+    /// when asked and is ready to be. It is told what it called its last
+    /// answer, so that it can say nothing changed.
+    fn pull(&mut self, path: &Path, name: &ServerName, cx: &mut Context<Self>) {
+        let serves = |names: &Vec<ServerName>| names.contains(name);
+        if !self.docs.get(path).is_some_and(serves) {
+            return;
+        }
+        let Some(server) = self.servers.get(name).filter(|server| server.ready) else {
+            return;
+        };
+        let (Some(pull), Some(uri)) = (&server.pull, path_to_uri(path)) else {
+            return;
+        };
+        let state = self.pulled.entry(path.to_path_buf()).or_default();
+        let state = state.entry(name.clone()).or_default();
+        let request = server
+            .client
+            .request::<lsp::request::DocumentDiagnosticRequest>(lsp::DocumentDiagnosticParams {
+                text_document: lsp::TextDocumentIdentifier { uri },
+                identifier: pull.identifier.clone(),
+                previous_result_id: state.result_id.clone(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            });
+        let (path, name) = (path.to_path_buf(), name.clone());
+        state._task = Some(cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |this, cx| this.pulled(&path, &name, answer, cx))
+                .ok();
+        }));
+    }
+
+    /// A server's answer to being asked what it says of a file.
+    fn pulled(
+        &mut self,
+        path: &Path,
+        name: &ServerName,
+        answer: anyhow::Result<lsp::DocumentDiagnosticReportResult>,
+        cx: &mut Context<Self>,
+    ) {
+        // Closed since, or its servers started again.
+        let Some(state) = self.pulled.get_mut(path).and_then(|of| of.get_mut(name)) else {
+            return;
+        };
+        use lsp::{DocumentDiagnosticReport as Report, DocumentDiagnosticReportResult as Answer};
+        match answer {
+            Ok(Answer::Report(Report::Full(report))) => {
+                let report = report.full_document_diagnostic_report;
+                (state.result_id, state.items, state.again) = (report.result_id, report.items, 0);
+                self.merge(path);
+                cx.emit(LspEvent::Diagnostics(path.to_path_buf()));
+            }
+            // What it said before still holds.
+            Ok(Answer::Report(Report::Unchanged(report))) => {
+                let report = report.unchanged_document_diagnostic_report;
+                (state.result_id, state.again) = (Some(report.result_id), 0);
+            }
+            // Only of other files, which are not asked for.
+            Ok(Answer::Partial(_)) => {}
+            Err(error) => {
+                let code = error.downcast_ref::<RpcError>().map(|error| error.code);
+                match code {
+                    // It gave up, and says whether to ask again: yes,
+                    // unless it says otherwise.
+                    Some(SERVER_CANCELLED) => {
+                        let data = error
+                            .downcast_ref::<RpcError>()
+                            .and_then(|e| e.data.as_ref());
+                        let again = data
+                            .and_then(|data| data["retriggerRequest"].as_bool())
+                            .unwrap_or(true);
+                        if again && state.again < PULL_RETRIES {
+                            state.again += 1;
+                            self.pull_soon(vec![(path.to_path_buf(), name.clone())], cx);
+                        }
+                    }
+                    // It will be asked again when the text is still.
+                    Some(REQUEST_CANCELLED | CONTENT_MODIFIED) => {}
+                    _ => {
+                        let problem = format!("no diagnostics of {}: {error:#}", path.display());
+                        self.log(name, "med", &problem);
+                    }
+                }
+            }
+        }
     }
 
     // ---- document lifecycle --------------------------------------------
@@ -932,6 +1184,9 @@ impl LspStore {
                 );
             })
         });
+        // A server not ready yet is asked once it is.
+        let due = self.pulls_after(path);
+        self.pull_soon(due, cx);
     }
 
     /// Report edits. `full_text` is only called if some server cannot take
@@ -942,6 +1197,7 @@ impl LspStore {
         version: i32,
         changes: Vec<lsp::TextDocumentContentChangeEvent>,
         full_text: impl FnOnce() -> String,
+        cx: &mut Context<Self>,
     ) {
         let Some(uri) = path_to_uri(path) else {
             return;
@@ -977,9 +1233,12 @@ impl LspStore {
                 );
             })
         });
+        // Asked once the text is still: see `pull_soon`.
+        let due = self.pulls_after(path);
+        self.pull_soon(due, cx);
     }
 
-    pub fn save(&mut self, path: &Path) {
+    pub fn save(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(uri) = path_to_uri(path) else {
             return;
         };
@@ -994,6 +1253,9 @@ impl LspStore {
                 );
             })
         });
+        // Some servers look at a file again only once it is written.
+        let due = self.pulls_after(path);
+        self.pull_soon(due, cx);
     }
 
     pub fn close(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -1012,6 +1274,7 @@ impl LspStore {
         self.docs.remove(path);
         self.waiting.remove(path);
         self.published.remove(path);
+        self.pulled.remove(path);
         if self.diagnostics.remove(path).is_some() {
             cx.emit(LspEvent::Diagnostics(path.to_path_buf()));
         }
@@ -1510,12 +1773,8 @@ impl LspStore {
             .into_iter()
             .map(|server| {
                 // A server is told of its own diagnostics only.
-                let diagnostics = self
-                    .published
-                    .get(path)
-                    .and_then(|p| p.iter().find(|(name, _)| *name == server.config.name))
-                    .map(|(_, d)| d.iter().filter(touches).cloned().collect())
-                    .unwrap_or_default();
+                let own = self.said_by(path, &server.config.name);
+                let diagnostics = own.filter(touches).cloned().collect();
                 let name = server.config.name.clone();
                 let request = server.client.request::<lsp::request::CodeActionRequest>(
                     lsp::CodeActionParams {
@@ -2387,8 +2646,8 @@ mod tests {
         store.update(cx, |store, cx| {
             store.open(&file, lang, "fn main() {}".into(), cx)
         });
-        store.update(cx, |store, _| {
-            store.change(&file, 1, Vec::new(), || "fn main() { 1; }".into());
+        store.update(cx, |store, cx| {
+            store.change(&file, 1, Vec::new(), || "fn main() { 1; }".into(), cx);
         });
         store.read_with(cx, |store, _| {
             assert_eq!(

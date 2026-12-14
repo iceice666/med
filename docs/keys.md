@@ -506,6 +506,15 @@ says is of no use, as a variable never read, is dimmed, and text that
 names what is not to be used any more is struck out. A hint that says
 only one of those two things is not underlined.
 
+Some servers give the diagnostics of a file only when asked
+(`textDocument/diagnostic`). med asks when a file is opened, when its
+text has been still for a moment, when it is written, and when the
+server says what it would answer has changed. A server whose word on one file may depend on
+another is asked about all of its open files after any of them changes.
+What a server says when asked is shown with what the servers say by
+themselves. Only open files are asked about: what such a server would
+say of the rest of the project is not shown.
+
 Code actions are listed with the ones their servers prefer first. A
 server may offer an action without the edit it makes; it is asked for
 that when the action is chosen, and the action is not run if the text

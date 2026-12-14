@@ -1724,7 +1724,7 @@ impl Editor {
             crate::undo_file::write(&dir, &path, &self.buf);
         }
         if let Some(lsp) = &self.lsp {
-            lsp.update(cx, |store, _| store.save(&path));
+            lsp.update(cx, |store, cx| store.save(&path, cx));
         }
         cx.emit(EditorEvent::Changed);
         cx.notify();
@@ -2891,8 +2891,8 @@ impl Editor {
                     })
                     .collect();
                 let (buf, version) = (&self.buf, self.lsp_version);
-                lsp.update(cx, |store, _| {
-                    store.change(path, version, changes, || buf.text())
+                lsp.update(cx, |store, cx| {
+                    store.change(path, version, changes, || buf.text(), cx)
                 });
             }
             if let Some(session) = &mut self.snippet {
