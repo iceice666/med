@@ -7403,6 +7403,78 @@ fn main() {
 }
 
 #[gpui::test]
+fn answers_what_a_server_asked(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+    let store = ws.read_with(cx, |ws, _| ws.lsp());
+    let answer = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let args = crate::commands::Args::default();
+        ws.update_in(cx, |ws, window, cx| {
+            ws.run_command("workspace.lsp_answer", &args, window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let titles = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.code_action_titles());
+    let waiting = |cx: &mut VisualTestContext| store.read_with(cx, |s, _| s.questions().len());
+
+    answer(&ws, cx);
+    assert_eq!(message(&ws, cx), "No language server waits for an answer");
+    assert!(titles(cx).is_empty());
+
+    // Two ask: the first is shown, and its answers are not listed until
+    // they are asked for, so a key typed meanwhile is the text's.
+    let ask = |name: &str, id: u32, cx: &mut VisualTestContext| {
+        let params = serde_json::json!({
+            "type": 3,
+            "message": format!("load {name} again?\nit changed"),
+            "actions": [{ "title": "yes" }, { "title": "no" }],
+        });
+        let asked = store.update(cx, |s, cx| s.ask(name, &id.into(), &params, cx));
+        assert!(asked);
+        cx.run_until_parked();
+    };
+    ask("first", 1, cx);
+    ask("second", 2, cx);
+    let shown = "first asks: load first again?  (:workspace.lsp_answer)";
+    assert_eq!(message(&ws, cx), shown);
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert_eq!((text(&ws, cx).as_str(), waiting(cx)), ("ne\n", 2));
+
+    answer(&ws, cx);
+    assert_eq!(titles(cx), ["yes", "no", "None of these"]);
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.menu_heading().map(str::to_string)),
+        Some("first: load first again?\nit changed".to_string())
+    );
+    // Closed, it still waits; chosen, the next is shown.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!((titles(cx).len(), waiting(cx)), (0, 2));
+    answer(&ws, cx);
+    cx.simulate_keystrokes("j enter");
+    cx.run_until_parked();
+    assert_eq!((titles(cx).len(), waiting(cx)), (0, 1));
+    let shown = "second asks: load second again?  (:workspace.lsp_answer)";
+    assert_eq!(message(&ws, cx), shown);
+    answer(&ws, cx);
+    cx.simulate_keystrokes("3");
+    cx.run_until_parked();
+    assert_eq!(waiting(cx), 0);
+    assert_eq!(text(&ws, cx), "ne\n");
+    let log = store.read_with(cx, |s, _| s.log_text());
+    for line in [
+        "first [info] load first again?",
+        "first [med] asks: yes, no",
+        "first [med] answered: no",
+        "second [med] answered: none of what it offered",
+    ] {
+        assert!(log.lines().any(|l| l == line), "{line:?} is not in:\n{log}");
+    }
+}
+
+#[gpui::test]
 fn chooses_a_code_action_and_shows_a_signature(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "call(1, 2)\n")]);
     let (ws, cx) = open(&project, &["a.txt"], cx);

@@ -3,10 +3,10 @@
 //! told (init options, its configuration, the settings sent to it), their
 //! diagnostics together, a code action run by the server it came from, a
 //! completion whose server is asked what else goes with it, what they say
-//! and write to stderr, the files they asked to be told of, all that a
-//! diagnostic says, code actions that come without their edit (the fix a
-//! server prefers, and the ones made when the file is written), and the
-//! diagnostics a server gives when asked.
+//! and write to stderr, what they ask and are answered, the files they
+//! asked to be told of, all that a diagnostic says, code actions that come
+//! without their edit (the fix a server prefers, and the ones made when
+//! the file is written), and the diagnostics a server gives when asked.
 //!
 //! Its own binary with `harness = false`, as `tests/lsp.rs` is: the servers
 //! talk from other threads.
@@ -119,6 +119,7 @@ async fn scenario(
         "pushed": a,
         "ran": [],
         "watched": [],
+        "answered": "nothing yet",
     });
     if seen[0] != expected_a {
         return Err(format!("fake-a was told {}, not {expected_a}", seen[0]));
@@ -127,7 +128,7 @@ async fn scenario(
     // no init options.
     let expected_b = json!({
         "name": "fake-b", "init": null, "asked": [null, null], "pushed": null, "ran": [],
-        "watched": [],
+        "watched": [], "answered": "nothing yet",
     });
     if seen[1] != expected_b {
         return Err(format!("fake-b was told {}, not {expected_b}", seen[1]));
@@ -230,6 +231,7 @@ async fn scenario(
     // 4. What a server asks to have shown is shown, its first line; that,
     //    what it logs and what it writes to stderr are kept.
     let mut said = shown.borrow().clone();
+    said.retain(|line| !line.contains(" asks: "));
     said.sort();
     if said != ["fake-a: hello from fake-a", "fake-b: hello from fake-b"] {
         return Err(format!("the servers had {said:?} shown"));
@@ -246,6 +248,83 @@ async fn scenario(
         }
     }
     println!("ok  messages shown, and kept with what was written to stderr");
+
+    // 4b. What a server asks waits for its answer, one question shown at
+    //     a time. The answers are listed under it, with one more that is
+    //     none of them; the one chosen goes back as the server sent it.
+    for _ in 0..200 {
+        if store.read_with(cx, |store, _| store.questions().len()) == 2 {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    let asked = store.read_with(cx, |store, _| store.questions().to_vec());
+    let [first, second] = &asked[..] else {
+        return Err(format!("the servers asked {asked:?}"));
+    };
+    let question = |name: &str| format!("{name} asks: go on, {name}?\nor not");
+    let shown_asked = |shown: &Shown| -> Vec<String> {
+        let shown = shown.borrow();
+        let asked = shown.iter().filter(|line| line.contains(" asks: "));
+        asked.cloned().collect()
+    };
+    if shown_asked(&shown) != [question(&first.server)] {
+        return Err(format!("asked: {:?}", shown_asked(&shown)));
+    }
+    let titles = editor.update(cx, |editor, cx| {
+        editor.offer_answers(store.clone(), first, cx);
+        let heading = editor.menu_heading().map(str::to_string);
+        (heading, editor.code_action_titles())
+    });
+    let heading = format!("{0}: go on, {0}?\nor not", first.server);
+    if titles
+        != (
+            Some(heading),
+            vec!["yes".into(), "no".into(), "None of these".into()],
+        )
+    {
+        return Err(format!("the answers were listed as {titles:?}"));
+    }
+    // Closed without an answer, the question still waits.
+    editor.update(cx, |editor, cx| editor.press(Key::Esc, cx));
+    if store.read_with(cx, |store, _| store.questions().len()) != 2 {
+        return Err("a question closed was taken for answered".into());
+    }
+    editor.update(cx, |editor, cx| {
+        editor.offer_answers(store.clone(), first, cx);
+        editor.press(Key::Char('1'), cx);
+    });
+    // The other is shown now, and is answered with none of its answers.
+    if shown_asked(&shown) != [question(&first.server), question(&second.server)] {
+        return Err(format!("asked: {:?}", shown_asked(&shown)));
+    }
+    editor.update(cx, |editor, cx| {
+        editor.offer_answers(store.clone(), second, cx);
+        editor.press(Key::Char('3'), cx);
+    });
+    let (yes, none) = (first.server.to_string(), second.server.to_string());
+    wait_for("the servers to be answered", &editor, cx, |e| {
+        let answered = |name: &str| {
+            let told = told(e);
+            let of = told.iter().find(|t| t["name"] == name);
+            of.map(|t| t["answered"].clone())
+        };
+        answered(&yes) == Some(json!({ "title": "yes", "more": yes }))
+            && answered(&none) == Some(Value::Null)
+    })
+    .await?;
+    let left = store.read_with(cx, |store, _| store.questions().len());
+    let again = editor.update(cx, |editor, cx| {
+        editor.offer_answers(store.clone(), first, cx);
+        editor.press(Key::Enter, cx);
+        store.update(cx, |store, cx| store.reply(first.id, Some(0), cx))
+    });
+    if left != 0 || again {
+        return Err(format!("{left} questions left; answered twice: {again}"));
+    }
+    println!("ok  what a server asks, answered from the list of its answers");
 
     // 5. Each server is told of the files it asked about: the `.seen`
     //    ones that are made (1) or deleted (3), not the others.
@@ -417,10 +496,13 @@ fn main() {
         let shown = Shown::default();
         cx.subscribe(&store, {
             let shown = shown.clone();
-            move |_, event: &LspEvent, _| {
-                if let LspEvent::Message(message) = event {
-                    shown.borrow_mut().push(message.clone());
+            move |_, event: &LspEvent, _| match event {
+                LspEvent::Message(message) => shown.borrow_mut().push(message.clone()),
+                LspEvent::Asked(question) => {
+                    let asked = format!("{} asks: {}", question.server, question.message);
+                    shown.borrow_mut().push(asked);
                 }
+                _ => {}
             }
         })
         .detach();

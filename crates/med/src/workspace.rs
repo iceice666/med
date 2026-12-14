@@ -428,6 +428,14 @@ impl Workspace {
                         script::run_hook("diagnostics-changed", vec![path], window, cx);
                     }
                     LspEvent::Message(message) => this.set_message(message.clone(), cx),
+                    // Not listed by itself: a key meant for the text
+                    // would choose an answer.
+                    LspEvent::Asked(question) => {
+                        let line = question.message.lines().next().unwrap_or_default();
+                        let server = &question.server;
+                        let asked = format!("{server} asks: {line}  (:workspace.lsp_answer)");
+                        this.set_message(asked, cx);
+                    }
                     LspEvent::ShowDocument {
                         uri,
                         external,
@@ -971,6 +979,21 @@ impl Workspace {
             text = "The language servers have said nothing.\n".to_string();
         }
         self.open_scratch(LSP_LOG, Some(&text), None, window, cx);
+    }
+
+    /// List the answers to the oldest thing a language server asked and
+    /// was not answered, over the file being edited.
+    fn lsp_answer(&mut self, cx: &mut Context<Self>) {
+        let Some(question) = self.lsp.read(cx).questions().first().cloned() else {
+            self.set_message("No language server waits for an answer", cx);
+            return;
+        };
+        let Some(editor) = self.active_editor().cloned() else {
+            self.set_message("The answers are listed over a file: go to one first", cx);
+            return;
+        };
+        let store = self.lsp.clone();
+        editor.update(cx, |editor, cx| editor.offer_answers(store, &question, cx));
     }
 
     pub(crate) fn set_message(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -4195,6 +4218,11 @@ pub(crate) fn register(commands: &mut Commands) {
         "workspace.lsp_log",
         "Show what the language servers said: their messages and their stderr",
         W(|ws, _, window, cx| ws.lsp_log(window, cx)),
+    );
+    commands.register(
+        "workspace.lsp_answer",
+        "Answer what a language server asked: its answers, to choose one from",
+        W(|ws, _, _, cx| ws.lsp_answer(cx)),
     );
     commands.register(
         "workspace.focus_editor",

@@ -14,6 +14,8 @@ Its one completion is its name as a word; asked what else goes with it, it
 says a first line that imports the word. It asks to be told of the `.seen`
 files that are made or deleted, and tells which it was told of. Once it has
 its configuration it has a message shown, and writes a line to its stderr.
+It then asks whether to go on, with the answers "yes", which has more to it
+than its title, and "no", and tells what it was answered.
 
 Asked for the diagnostics of a file, it gives one that tells how it was
 asked: "pulled by NAME (IDENTIFIER): pull N after PREVIOUS as ID", where ID
@@ -31,6 +33,7 @@ import sys
 NAME = sys.argv[1]
 WORD = NAME.replace("-", "_")
 seen = {"name": NAME, "init": None, "asked": None, "pushed": None, "ran": [],
+        "answered": "nothing yet",
         "watched": []}
 files = []
 changes = 0
@@ -122,6 +125,13 @@ while True:
               "params": {"type": 2, "message": "hello from %s\nand more" % NAME}})
         send({"jsonrpc": "2.0", "method": "window/logMessage",
               "params": {"type": 4, "message": "%s logs" % NAME}})
+        send({"jsonrpc": "2.0", "id": "question", "method": "window/showMessageRequest",
+              "params": {"type": 3, "message": "go on, %s?\nor not" % NAME,
+                         "actions": [{"title": "yes", "more": NAME},
+                                     {"title": "no"}]}})
+        publish()
+    elif method is None and message.get("id") == "question":
+        seen["answered"] = message.get("result")
         publish()
     elif method == "workspace/didChangeWatchedFiles":
         for change in params["changes"]:

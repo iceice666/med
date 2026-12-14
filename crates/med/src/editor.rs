@@ -349,12 +349,38 @@ fn shift_place(range: &mut Range<usize>, edit: &med_core::Edit, active: bool) {
     *range = from..to.max(from);
 }
 
-/// The code actions on offer, to choose one from.
+impl Offer {
+    fn of((server, action): (Option<ServerName>, lsp::CodeActionOrCommand)) -> Self {
+        Self::Action(server, Box::new(action))
+    }
+}
+
+/// What is on offer, to choose one from: code actions, or the answers to
+/// what a server asked.
 struct ActionMenu {
-    /// Each with the server that offered it, which is to run its command.
-    actions: Vec<(Option<ServerName>, lsp::CodeActionOrCommand)>,
+    /// What a server asked, over its answers.
+    heading: Option<String>,
+    actions: Vec<Offer>,
     selected: usize,
 }
+
+/// One of the things to choose from in an [`ActionMenu`].
+enum Offer {
+    /// A code action, with the server that offered it, which is to run
+    /// its command.
+    Action(Option<ServerName>, Box<lsp::CodeActionOrCommand>),
+    /// An answer to one of the questions the servers of `store` asked:
+    /// one that its server offered, or with `None` none of them.
+    Answer {
+        store: Entity<LspStore>,
+        question: u64,
+        answer: Option<usize>,
+        title: String,
+    },
+}
+
+/// What the answer that is none of those a server offered is called.
+const NO_ANSWER: &str = "None of these";
 
 /// The signature of what is being called, with the argument the cursor
 /// is at.
@@ -3546,7 +3572,8 @@ impl Editor {
                     return;
                 }
                 this.menu = Some(ActionMenu {
-                    actions,
+                    heading: None,
+                    actions: actions.into_iter().map(Offer::of).collect(),
                     selected: 0,
                 });
                 cx.notify();
@@ -3555,11 +3582,47 @@ impl Editor {
         }));
     }
 
-    /// The titles of the code actions on offer, if the menu is up.
+    /// List the answers to what a server of `store` asked, to choose one
+    /// from, with one more that is none of them. Closing the list leaves
+    /// the question to be answered later.
+    pub fn offer_answers(
+        &mut self,
+        store: Entity<LspStore>,
+        question: &crate::lsp::Question,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = |answer: Option<usize>, title: &str| Offer::Answer {
+            store: store.clone(),
+            question: question.id,
+            answer,
+            title: title.to_string(),
+        };
+        let offered = question.answers().enumerate();
+        let mut actions: Vec<Offer> = offered.map(|(at, title)| answer(Some(at), title)).collect();
+        actions.push(answer(None, NO_ANSWER));
+        self.completion = None;
+        self.menu = Some(ActionMenu {
+            heading: Some(format!("{}: {}", question.server, question.message)),
+            actions,
+            selected: 0,
+        });
+        cx.notify();
+    }
+
+    /// What the menu's question is, if it is up with one.
+    pub fn menu_heading(&self) -> Option<&str> {
+        self.menu.as_ref()?.heading.as_deref()
+    }
+
+    /// The titles of what is on offer, code actions or answers, if the
+    /// menu is up.
     pub fn code_action_titles(&self) -> Vec<String> {
-        let title = |(_, action): &(Option<ServerName>, lsp::CodeActionOrCommand)| match action {
-            lsp::CodeActionOrCommand::CodeAction(action) => action.title.clone(),
-            lsp::CodeActionOrCommand::Command(command) => command.title.clone(),
+        let title = |offer: &Offer| match offer {
+            Offer::Action(_, action) => match &**action {
+                lsp::CodeActionOrCommand::CodeAction(action) => action.title.clone(),
+                lsp::CodeActionOrCommand::Command(command) => command.title.clone(),
+            },
+            Offer::Answer { title, .. } => title.clone(),
         };
         self.menu
             .as_ref()
@@ -3594,11 +3657,23 @@ impl Editor {
         let Some(menu) = self.menu.take() else {
             return;
         };
-        let Some(action) = menu.actions.into_iter().nth(menu.selected) else {
-            return;
-        };
-        let (server, action) = action;
-        self.run_action(server, action, cx);
+        match menu.actions.into_iter().nth(menu.selected) {
+            Some(Offer::Action(server, action)) => self.run_action(server, *action, cx),
+            Some(Offer::Answer {
+                store,
+                question,
+                answer,
+                ..
+            }) => {
+                // Its server may have ended, or taken the question back.
+                let waited = store.update(cx, |store, cx| store.reply(question, answer, cx));
+                if !waited {
+                    let gone = "Nothing waits for that answer any more";
+                    cx.emit(EditorEvent::Message(gone.into()));
+                }
+            }
+            None => {}
+        }
     }
 
     /// Do what a code action is for. One that may have come without its
@@ -3721,10 +3796,15 @@ impl Editor {
                     .filter_map(|(server, lens)| {
                         let mut command = lens.command?;
                         command.title = format!("{}: {}", lens.range.start.line + 1, command.title);
-                        Some((Some(server), lsp::CodeActionOrCommand::Command(command)))
+                        let command = lsp::CodeActionOrCommand::Command(command);
+                        Some(Offer::of((Some(server), command)))
                     })
                     .collect();
-                this.menu = Some(ActionMenu { actions, selected });
+                this.menu = Some(ActionMenu {
+                    heading: None,
+                    actions,
+                    selected,
+                });
                 cx.notify();
             })
             .ok();
@@ -3762,7 +3842,11 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.menu = (!actions.is_empty()).then_some(ActionMenu {
-            actions: actions.into_iter().map(|action| (None, action)).collect(),
+            heading: None,
+            actions: actions
+                .into_iter()
+                .map(|action| Offer::of((None, action)))
+                .collect(),
             selected: 0,
         });
         self.signature = signature.and_then(signature_of);
@@ -5422,6 +5506,16 @@ impl Editor {
         let origin = self.popup_origin()?;
         let theme = cx.theme();
         let titles = self.code_action_titles();
+        // What is asked, in full: it may run over lines.
+        let heading = menu.heading.clone().map(|heading| {
+            div()
+                .px_2()
+                .pb_1()
+                .mb_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(heading)
+        });
         let rows = titles.into_iter().enumerate().map(|(row, title)| {
             let number = if row < 9 {
                 format!("{}", row + 1)
@@ -5458,6 +5552,7 @@ impl Editor {
                         .shadow_md()
                         .text_size(popup_size(12., cx))
                         .overflow_hidden()
+                        .children(heading)
                         .children(rows),
                 ),
             )

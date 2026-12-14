@@ -534,6 +534,18 @@ server. A server that does not start, or ends by itself, is named there
 too. The tab has what was said when it was opened; run the command again
 for what came after.
 
+A server can also ask something and offer answers to choose from
+(`window/showMessageRequest`), as rust-analyzer does when it wants to
+load the project again. The status line then shows which server asks,
+and the first line of what it asks. `:workspace.lsp_answer` lists the
+answers under the whole question, over the file being edited, with one
+more that is none of them: `j`/`k` move, `Enter` or the row's number
+chooses, and any other key closes the list. The answers are not listed
+by themselves, so that a key meant for the text does not choose one. A
+question waits until it is answered, and the list can be opened again.
+When more than one server asks, the oldest question is answered first,
+and the next is shown after it.
+
 A server can ask to be told of files that change on disk
 (`workspace/didChangeWatchedFiles`), as gopls does for the files of a
 module. med then watches the project's directory, all but `.git`, and

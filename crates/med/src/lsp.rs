@@ -103,6 +103,9 @@ pub enum LspEvent {
     SemanticTokensRefresh,
     /// A server has something to say to who is at the keys.
     Message(String),
+    /// A server asks something of who is at the keys, and waits for one
+    /// of its answers: see [`LspStore::reply`].
+    Asked(Question),
     /// A server wants a file shown, at `selection` when it gives one, or
     /// with `external` something opened by another program.
     ShowDocument {
@@ -110,6 +113,29 @@ pub enum LspEvent {
         external: bool,
         selection: Option<lsp::Range>,
     },
+}
+
+/// What a server asks of who is at the keys (`window/showMessageRequest`),
+/// until it is answered.
+#[derive(Clone, Debug)]
+pub struct Question {
+    /// Which of the questions it is.
+    pub id: u64,
+    pub server: ServerName,
+    pub message: String,
+    /// The answers the server offers, as it sent them: the one chosen is
+    /// sent back whole.
+    actions: Vec<Value>,
+    /// What the server calls its request.
+    request: Value,
+}
+
+impl Question {
+    /// What the answers on offer are called.
+    pub fn answers(&self) -> impl Iterator<Item = &str> {
+        let titles = self.actions.iter();
+        titles.map(|action| action["title"].as_str().unwrap_or_default())
+    }
 }
 
 /// A server that gives the diagnostics of a file when asked for them
@@ -175,6 +201,9 @@ pub struct LspStore {
     published: HashMap<PathBuf, Vec<(ServerName, Vec<lsp::Diagnostic>)>>,
     /// What each server said of each file when asked.
     pulled: HashMap<PathBuf, HashMap<ServerName, Pulled>>,
+    /// What the servers asked and were not answered yet, the oldest first.
+    questions: Vec<Question>,
+    next_question: u64,
     /// The files to ask servers about once the text has been still.
     pull_due: HashSet<(PathBuf, ServerName)>,
     _pull_timer: Option<Task<()>>,
@@ -212,7 +241,10 @@ fn client_capabilities() -> lsp::ClientCapabilities {
         "experimental": { "commands": { "commands": CLIENT_COMMANDS } },
         "window": {
             "workDoneProgress": true,
-            "showMessage": {},
+            // The answer chosen goes back as the server sent it.
+            "showMessage": {
+                "messageActionItem": { "additionalPropertiesSupport": true },
+            },
             "showDocument": { "support": true },
         },
         "workspace": {
@@ -338,6 +370,8 @@ impl LspStore {
             docs: HashMap::new(),
             published: HashMap::new(),
             pulled: HashMap::new(),
+            questions: Vec::new(),
+            next_question: 0,
             pull_due: HashSet::new(),
             _pull_timer: None,
             diagnostics: HashMap::new(),
@@ -387,6 +421,7 @@ impl LspStore {
         self.published.clear();
         self.pulled.clear();
         self.pull_due.clear();
+        self.questions.clear();
         for (path, _) in std::mem::take(&mut self.diagnostics) {
             cx.emit(LspEvent::Diagnostics(path));
         }
@@ -630,10 +665,19 @@ impl LspStore {
                 // Logged, and shown too unless it is only for the log.
                 "window/showMessage" => self.said(program, &params, true, cx),
                 "window/logMessage" => self.said(program, &params, false, cx),
+                // It waits no more for an answer to what it asked.
+                "$/cancelRequest" => {
+                    let asked = |q: &Question| &*q.server == program && q.request == params["id"];
+                    self.questions.retain(|question| !asked(question));
+                }
                 _ => {}
             },
             Incoming::Request { id, method, params } => {
                 if !self.servers.contains_key(program) {
+                    return;
+                }
+                // Answered once one of its answers is chosen.
+                if method == "window/showMessageRequest" && self.ask(program, &id, &params, cx) {
                     return;
                 }
                 let result = self.answer(program, &method, params, cx);
@@ -645,6 +689,8 @@ impl LspStore {
             Incoming::Exited => {
                 self.log(program, "med", "ended by itself, and is not started again");
                 self.servers.remove(program);
+                self.questions
+                    .retain(|question| &*question.server != program);
                 self.failed.insert(program.into());
                 cx.emit(LspEvent::Status);
             }
@@ -670,6 +716,70 @@ impl LspStore {
             let line = message.lines().next().unwrap_or_default();
             cx.emit(LspEvent::Message(format!("{program}: {line}")));
         }
+    }
+
+    /// Keep what a server asks of who is at the keys
+    /// (`window/showMessageRequest`) until one of its answers is chosen.
+    /// False if it offers no answers: there is nothing to wait for.
+    pub(crate) fn ask(
+        &mut self,
+        program: &str,
+        request: &Value,
+        params: &Value,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let titled = |action: &&Value| action["title"].is_string();
+        let actions = params["actions"].as_array().into_iter().flatten();
+        let actions: Vec<Value> = actions.filter(titled).cloned().collect();
+        let (Some(message), false) = (params["message"].as_str(), actions.is_empty()) else {
+            return false;
+        };
+        self.said(program, params, false, cx);
+        let question = Question {
+            id: self.next_question,
+            server: program.into(),
+            message: message.to_string(),
+            actions,
+            request: request.clone(),
+        };
+        self.next_question += 1;
+        let offered: Vec<&str> = question.answers().collect();
+        self.log(program, "med", &format!("asks: {}", offered.join(", ")));
+        self.questions.push(question.clone());
+        // One at a time: the next is shown when this one is answered.
+        if self.questions.len() == 1 {
+            cx.emit(LspEvent::Asked(question));
+        }
+        true
+    }
+
+    /// What the servers asked and were not answered yet, the oldest first.
+    pub fn questions(&self) -> &[Question] {
+        &self.questions
+    }
+
+    /// Answer what a server asked with one of the answers it offered, or
+    /// with `None`: none of them. False if nothing waits for the answer
+    /// any more.
+    pub fn reply(&mut self, question: u64, answer: Option<usize>, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.questions.iter().position(|q| q.id == question) else {
+            return false;
+        };
+        let question = self.questions.remove(at);
+        let chosen = answer.and_then(|answer| question.actions.get(answer));
+        let said = match chosen.and_then(|action| action["title"].as_str()) {
+            Some(title) => format!("answered: {title}"),
+            None => "answered: none of what it offered".to_string(),
+        };
+        self.log(&question.server, "med", &said);
+        if let Some(server) = self.servers.get(&question.server) {
+            let chosen = chosen.cloned().unwrap_or(Value::Null);
+            server.client.respond(question.request, Ok(chosen));
+        }
+        if let Some(next) = self.questions.first() {
+            cx.emit(LspEvent::Asked(next.clone()));
+        }
+        true
     }
 
     /// The answer to what a server asked of med.
@@ -729,20 +839,10 @@ impl LspStore {
                 "uri": path_to_uri(&self.root).map(|u| u.as_str().to_string()),
                 "name": self.root.file_name().map(|n| n.to_string_lossy().into_owned()),
             }])),
-            // Shown, with what it offers to do about it: there is nothing
-            // to choose one with, so none is chosen.
+            // One with no answers to choose from (see `ask` for the
+            // others): it is only shown.
             "window/showMessageRequest" => {
                 self.said(program, &params, true, cx);
-                let offered: Vec<&str> = params["actions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|action| action["title"].as_str())
-                    .collect();
-                if !offered.is_empty() {
-                    let offered = format!("offered: {}; none was chosen", offered.join(", "));
-                    self.log(program, "med", &offered);
-                }
                 Ok(Value::Null)
             }
             "window/showDocument" => {
