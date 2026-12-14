@@ -37,8 +37,12 @@ pub fn path_to_uri(path: &Path) -> Option<lsp::Uri> {
     out.parse().ok()
 }
 
+/// The file an address is of. What comes after the path, a place in the
+/// file as `#L12` or a question, is no part of its name: a `#` or a `?`
+/// of the name itself is written `%23` or `%3F`.
 pub fn uri_to_path(uri: &lsp::Uri) -> Option<PathBuf> {
     let rest = uri.as_str().strip_prefix("file://")?;
+    let rest = rest.split(['#', '?']).next()?;
     let bytes = rest.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -79,9 +83,15 @@ struct Server {
     signature_retriggers: Vec<char>,
     /// Whether the server says what it knows inline, as inlay hints.
     inlay_hints: bool,
-    /// What it calls the kinds of token it can tell apart, and whether it
-    /// can say only what changed of them, when it can tell them at all.
-    semantic: Option<(Arc<lsp::SemanticTokensLegend>, bool)>,
+    /// Whether it can say what a type is made from, and what is made
+    /// from it. lsp-types does not keep that of what a server can do.
+    type_hierarchy: bool,
+    /// The characters after which it would set the text just typed
+    /// right, when it does that.
+    on_type: Vec<char>,
+    /// What it can say of the tokens of a file, when it can tell them
+    /// apart at all.
+    semantic: Option<TokenCaps>,
     /// The files it asked to be told of when they change on disk.
     watched: Vec<Watched>,
     /// How it is asked for the diagnostics of a file, when it gives them
@@ -279,105 +289,123 @@ fn client_capabilities() -> lsp::ClientCapabilities {
             "diagnostic": { "refreshSupport": true },
             "symbol": {},
         },
-        "textDocument": {
-            // Asked first what would be renamed, to start from its name.
-            // A server that only says to go on means the word there.
-            "rename": { "prepareSupport": true, "prepareSupportDefaultBehavior": 1 },
-            "formatting": {},
-            // A hint may come without these, which are asked for when
-            // they are wanted: what it would write into the text, and
-            // the places its parts name.
-            "inlayHint": {
-                "resolveSupport": { "properties": ["textEdits", "label.location"] },
-            },
-            "codeAction": {
-                "codeActionLiteralSupport": {
-                    "codeActionKind": { "valueSet": [
-                        "", "quickfix", "refactor", "refactor.extract",
-                        "refactor.inline", "refactor.rewrite", "source",
-                        "source.organizeImports", "source.fixAll",
-                    ] },
-                },
-                "isPreferredSupport": true,
-                // An action may come without its edit, which is asked for
-                // when the action is chosen, with what the server put in
-                // the action to know it by.
-                "dataSupport": true,
-                "resolveSupport": { "properties": ["edit"] },
-            },
-            "signatureHelp": {
-                "signatureInformation": {
-                    "documentationFormat": ["plaintext", "markdown"],
-                    "parameterInformation": { "labelOffsetSupport": true },
-                    "activeParameterSupport": true,
-                },
-                // Told why it is asked, and what it said last.
-                "contextSupport": true,
-            },
-            "synchronization": { "didSave": true },
-            // Diagnostics a server gives when asked. What it would say of
-            // other files in the same answer is not taken.
-            "diagnostic": {
-                "dynamicRegistration": false,
-                "relatedDocumentSupport": false,
-            },
-            "publishDiagnostics": {
-                "relatedInformation": true,
-                "tagSupport": { "valueSet": [1, 2] },
-                "codeDescriptionSupport": true,
-                "dataSupport": true,
-            },
-            "hover": { "contentFormat": ["markdown", "plaintext"] },
-            "definition": { "linkSupport": false },
-            "declaration": { "linkSupport": false },
-            "typeDefinition": { "linkSupport": false },
-            "implementation": { "linkSupport": false },
-            "references": {},
-            "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
-            "documentHighlight": {},
-            "callHierarchy": {},
-            "codeLens": {},
-            "semanticTokens": {
-                "requests": { "full": { "delta": true } },
-                "tokenTypes": [
-                    "namespace", "type", "class", "enum", "interface", "struct",
-                    "typeParameter", "parameter", "variable", "property",
-                    "enumMember", "event", "function", "method", "macro",
-                    "keyword", "modifier", "comment", "string", "number",
-                    "regexp", "operator", "decorator", "label",
-                ],
-                "tokenModifiers": [
-                    "declaration", "definition", "readonly", "static",
-                    "deprecated", "abstract", "async", "modification",
-                    "documentation", "defaultLibrary",
-                ],
-                "formats": ["relative"],
-                "overlappingTokenSupport": false,
-                "multilineTokenSupport": false,
-                "augmentsSyntaxTokens": true,
-            },
-            "completion": {
-                "contextSupport": true,
-                "completionItem": {
-                    "snippetSupport": true,
-                    "documentationFormat": ["plaintext", "markdown"],
-                    "insertReplaceSupport": false,
-                    "labelDetailsSupport": true,
-                    // Asked for when an item is put in: what else goes
-                    // with it, as the import of what it names; and when
-                    // it is the one chosen in the list: what it says of
-                    // itself at length, shown beside the list.
-                    "resolveSupport": {
-                        "properties": ["additionalTextEdits", "documentation"],
-                    },
-                    // One that is no longer to be used is struck through.
-                    "deprecatedSupport": true,
-                    "tagSupport": { "valueSet": [1] },
-                },
-            },
-        },
+        "textDocument": text_document_capabilities(),
     }))
     .unwrap_or_default()
+}
+
+/// What med can do with the text of a file. Apart from the rest, as all
+/// of it at once is more than `json!` takes.
+fn text_document_capabilities() -> Value {
+    json!({
+        // Asked first what would be renamed, to start from its name.
+        // A server that only says to go on means the word there.
+        "rename": { "prepareSupport": true, "prepareSupportDefaultBehavior": 1 },
+        "formatting": {},
+        // A part of a file, when text is selected.
+        "rangeFormatting": {},
+        // What was just typed, set right by its server.
+        "onTypeFormatting": {},
+        // What is around a place, each part in the next, to select.
+        "selectionRange": {},
+        "typeHierarchy": {},
+        "documentLink": { "tooltipSupport": false },
+        // Whole lines are folded, never a part of one.
+        "foldingRange": { "lineFoldingOnly": true },
+        "colorProvider": {},
+        "linkedEditingRange": {},
+        // A hint may come without these, which are asked for when
+        // they are wanted: what it would write into the text, and
+        // the places its parts name.
+        "inlayHint": {
+            "resolveSupport": { "properties": ["textEdits", "label.location"] },
+        },
+        "codeAction": {
+            "codeActionLiteralSupport": {
+                "codeActionKind": { "valueSet": [
+                    "", "quickfix", "refactor", "refactor.extract",
+                    "refactor.inline", "refactor.rewrite", "source",
+                    "source.organizeImports", "source.fixAll",
+                ] },
+            },
+            "isPreferredSupport": true,
+            // An action may come without its edit, which is asked for
+            // when the action is chosen, with what the server put in
+            // the action to know it by.
+            "dataSupport": true,
+            "resolveSupport": { "properties": ["edit"] },
+        },
+        "signatureHelp": {
+            "signatureInformation": {
+                "documentationFormat": ["plaintext", "markdown"],
+                "parameterInformation": { "labelOffsetSupport": true },
+                "activeParameterSupport": true,
+            },
+            // Told why it is asked, and what it said last.
+            "contextSupport": true,
+        },
+        "synchronization": { "didSave": true },
+        // Diagnostics a server gives when asked. What it would say of
+        // other files in the same answer is not taken.
+        "diagnostic": {
+            "dynamicRegistration": false,
+            "relatedDocumentSupport": false,
+        },
+        "publishDiagnostics": {
+            "relatedInformation": true,
+            "tagSupport": { "valueSet": [1, 2] },
+            "codeDescriptionSupport": true,
+            "dataSupport": true,
+        },
+        "hover": { "contentFormat": ["markdown", "plaintext"] },
+        "definition": { "linkSupport": false },
+        "declaration": { "linkSupport": false },
+        "typeDefinition": { "linkSupport": false },
+        "implementation": { "linkSupport": false },
+        "references": {},
+        "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
+        "documentHighlight": {},
+        "callHierarchy": {},
+        "codeLens": {},
+        "semanticTokens": {
+            "requests": { "full": { "delta": true }, "range": true },
+            "tokenTypes": [
+                "namespace", "type", "class", "enum", "interface", "struct",
+                "typeParameter", "parameter", "variable", "property",
+                "enumMember", "event", "function", "method", "macro",
+                "keyword", "modifier", "comment", "string", "number",
+                "regexp", "operator", "decorator", "label",
+            ],
+            "tokenModifiers": [
+                "declaration", "definition", "readonly", "static",
+                "deprecated", "abstract", "async", "modification",
+                "documentation", "defaultLibrary",
+            ],
+            "formats": ["relative"],
+            "overlappingTokenSupport": false,
+            "multilineTokenSupport": false,
+            "augmentsSyntaxTokens": true,
+        },
+        "completion": {
+            "contextSupport": true,
+            "completionItem": {
+                "snippetSupport": true,
+                "documentationFormat": ["plaintext", "markdown"],
+                "insertReplaceSupport": false,
+                "labelDetailsSupport": true,
+                // Asked for when an item is put in: what else goes
+                // with it, as the import of what it names; and when
+                // it is the one chosen in the list: what it says of
+                // itself at length, shown beside the list.
+                "resolveSupport": {
+                    "properties": ["additionalTextEdits", "documentation"],
+                },
+                // One that is no longer to be used is struck through.
+                "deprecatedSupport": true,
+                "tagSupport": { "valueSet": [1] },
+            },
+        },
+    })
 }
 
 impl LspStore {
@@ -513,10 +541,12 @@ impl LspStore {
         let name = program.clone();
         let reader = cx.spawn(async move |this, cx| {
             let program = name;
-            let result: anyhow::Result<lsp::InitializeResult> = async {
+            let result: anyhow::Result<(lsp::InitializeResult, bool)> = async {
                 let answer = init?.await;
                 let answer = answer.map_err(|_| anyhow::anyhow!("language server exited"))??;
-                Ok(serde_json::from_value(answer)?)
+                let types = &answer["capabilities"]["typeHierarchyProvider"];
+                let types = !matches!(types, Value::Null | Value::Bool(false));
+                Ok((serde_json::from_value(answer)?, types))
             }
             .await;
             if let Err(error) = &result {
@@ -557,6 +587,8 @@ impl LspStore {
                 signature_triggers: Vec::new(),
                 signature_retriggers: Vec::new(),
                 inlay_hints: false,
+                type_hierarchy: false,
+                on_type: Vec::new(),
                 semantic: None,
                 watched: Vec::new(),
                 pull: None,
@@ -571,10 +603,10 @@ impl LspStore {
     fn on_initialized(
         &mut self,
         program: &str,
-        result: Option<lsp::InitializeResult>,
+        result: Option<(lsp::InitializeResult, bool)>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(result) = result else {
+        let Some((result, type_hierarchy)) = result else {
             self.servers.remove(program);
             self.failed.insert(program.into());
             cx.emit(LspEvent::Status);
@@ -609,6 +641,18 @@ impl LspStore {
             .map(|chars| chars.iter().filter_map(|s| s.chars().next()).collect())
             .unwrap_or_default();
         server.inlay_hints = offers(&caps.inlay_hint_provider);
+        server.type_hierarchy = type_hierarchy;
+        server.on_type = caps
+            .document_on_type_formatting_provider
+            .as_ref()
+            .map(|options| {
+                let more = options.more_trigger_character.iter().flatten();
+                std::iter::once(&options.first_trigger_character)
+                    .chain(more)
+                    .filter_map(|s| s.chars().next())
+                    .collect()
+            })
+            .unwrap_or_default();
         server.semantic = semantic_caps(caps);
         server.pull = caps.diagnostic_provider.as_ref().map(|provider| {
             let options = match provider {
@@ -2144,16 +2188,23 @@ impl LspStore {
 
     /// The tokens of `path` as the first server of it that can tell them
     /// sees them: only what changed since `previous`, the answer it gave
-    /// last, when that server can say so, or else all of them.
+    /// last, when that server can say so, or else all of them. Those of
+    /// `part` alone from a server that can tell only those of a part, and
+    /// from any that can when not `all` are wanted: in a long file, the
+    /// lines on screen.
     pub fn semantic_tokens(
         &self,
         path: &Path,
         previous: Option<(&str, &str)>,
+        part: lsp::Range,
+        all: bool,
     ) -> Option<impl Future<Output = anyhow::Result<SemanticAnswer>> + use<>> {
         let server = self
             .ready_servers(path)
             .find(|server| server.semantic.is_some())?;
-        let (legend, delta) = server.semantic.clone()?;
+        let caps = server.semantic.clone()?;
+        let (legend, delta) = (caps.legend, caps.delta);
+        let in_part = caps.range && !(all && caps.full);
         let text_document = lsp::TextDocumentIdentifier {
             uri: path_to_uri(path)?,
         };
@@ -2164,6 +2215,28 @@ impl LspStore {
         let client = server.client.clone();
         Some(async move {
             let tokens = match since {
+                _ if in_part => {
+                    let answer = client
+                        .request::<lsp::request::SemanticTokensRangeRequest>(
+                            lsp::SemanticTokensRangeParams {
+                                text_document,
+                                range: part,
+                                work_done_progress_params: Default::default(),
+                                partial_result_params: Default::default(),
+                            },
+                        )
+                        .await?;
+                    use lsp::SemanticTokensRangeResult as Ranged;
+                    match answer {
+                        Some(Ranged::Tokens(tokens)) => SemanticTokens::Part {
+                            data: flatten_tokens(&tokens.data),
+                        },
+                        Some(Ranged::Partial(tokens)) => SemanticTokens::Part {
+                            data: flatten_tokens(&tokens.data),
+                        },
+                        None => SemanticTokens::None,
+                    }
+                }
                 Some(previous_result_id) => {
                     let answer = client
                         .request::<lsp::request::SemanticTokensFullDeltaRequest>(
@@ -2357,6 +2430,329 @@ impl LspStore {
                 }),
         )
     }
+
+    /// Whether a server of `path` can format a part of it.
+    pub fn formats_ranges(&self, path: &Path) -> bool {
+        self.ready_servers(path)
+            .any(|server| offers(&server.caps.document_range_formatting_provider))
+    }
+
+    /// The edits that format `range` of `path`, by the first server of
+    /// it that can format a part of a file.
+    pub fn range_formatting(
+        &self,
+        path: &Path,
+        range: lsp::Range,
+        tab_size: u32,
+        insert_spaces: bool,
+    ) -> Option<impl Future<Output = anyhow::Result<Option<Vec<lsp::TextEdit>>>> + use<>> {
+        let server = self
+            .ready_servers(path)
+            .find(|server| offers(&server.caps.document_range_formatting_provider))?;
+        Some(server.client.request::<lsp::request::RangeFormatting>(
+            lsp::DocumentRangeFormattingParams {
+                text_document: lsp::TextDocumentIdentifier {
+                    uri: path_to_uri(path)?,
+                },
+                range,
+                options: lsp::FormattingOptions {
+                    tab_size,
+                    insert_spaces,
+                    ..Default::default()
+                },
+                work_done_progress_params: Default::default(),
+            },
+        ))
+    }
+
+    /// Whether a server of `path` sets the text right after `c` is typed.
+    pub fn formats_after(&self, path: &Path, c: char) -> bool {
+        self.ready_servers(path)
+            .any(|server| server.on_type.contains(&c))
+    }
+
+    /// The edits that set right what was typed, `c` last, the cursor now
+    /// at `position`: by the first server of `path` that asked to be
+    /// asked after `c`.
+    pub fn on_type_formatting(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+        c: char,
+        tab_size: u32,
+        insert_spaces: bool,
+    ) -> Option<impl Future<Output = anyhow::Result<Option<Vec<lsp::TextEdit>>>> + use<>> {
+        let server = self
+            .ready_servers(path)
+            .find(|server| server.on_type.contains(&c))?;
+        Some(server.client.request::<lsp::request::OnTypeFormatting>(
+            lsp::DocumentOnTypeFormattingParams {
+                text_document_position: Self::position_params(path, position)?,
+                ch: c.to_string(),
+                options: lsp::FormattingOptions {
+                    tab_size,
+                    insert_spaces,
+                    ..Default::default()
+                },
+            },
+        ))
+    }
+
+    /// What is around `position`, the smallest part first and each in
+    /// the next, as the first server of `path` that can say sees the
+    /// text: a name, the call it is in, the statement, the function.
+    pub fn selection_ranges(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+    ) -> Option<impl Future<Output = anyhow::Result<Vec<lsp::Range>>> + use<>> {
+        use lsp::SelectionRangeProviderCapability as Selects;
+        let server = self.ready_servers(path).find(|server| {
+            !matches!(
+                server.caps.selection_range_provider,
+                None | Some(Selects::Simple(false))
+            )
+        })?;
+        let request = server
+            .client
+            .request::<lsp::request::SelectionRangeRequest>(lsp::SelectionRangeParams {
+                text_document: lsp::TextDocumentIdentifier {
+                    uri: path_to_uri(path)?,
+                },
+                positions: vec![position],
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            });
+        Some(async move {
+            let mut ranges = Vec::new();
+            let mut next = request.await?.unwrap_or_default().into_iter().next();
+            while let Some(part) = next {
+                ranges.push(part.range);
+                next = part.parent.map(|parent| *parent);
+            }
+            Ok(ranges)
+        })
+    }
+
+    /// What the type at `position` is made from (`supertypes`), or what
+    /// is made from it: each a place to go, called by its kind and name.
+    /// One server is asked both what is at `position` and then about it,
+    /// as with [`Self::calls`]. What it said of the type goes back to it
+    /// as it sent it.
+    pub fn types(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+        supertypes: bool,
+    ) -> Option<impl Future<Output = anyhow::Result<Vec<Place>>> + use<>> {
+        let server = self
+            .ready_servers(path)
+            .find(|server| server.type_hierarchy)?;
+        let client = server.client.clone();
+        let prepare = client.request::<PrepareTypes>(lsp::TypeHierarchyPrepareParams {
+            text_document_position_params: Self::position_params(path, position)?,
+            work_done_progress_params: Default::default(),
+        });
+        Some(async move {
+            let Some(item) = prepare.await?.unwrap_or_default().into_iter().next() else {
+                return Ok(Vec::new());
+            };
+            let params = json!({ "item": item });
+            let found = match supertypes {
+                true => client.request::<Supertypes>(params).await?,
+                false => client.request::<Subtypes>(params).await?,
+            };
+            Ok(type_places(&found.unwrap_or_default()))
+        })
+    }
+
+    /// The parts of `path` that lead somewhere, as the first server of
+    /// it that finds them says: the name of a file, an address.
+    pub fn document_links(
+        &self,
+        path: &Path,
+    ) -> Option<impl Future<Output = anyhow::Result<Option<Vec<lsp::DocumentLink>>>> + use<>> {
+        let server = self
+            .ready_servers(path)
+            .find(|server| server.caps.document_link_provider.is_some())?;
+        Some(
+            server
+                .client
+                .request::<lsp::request::DocumentLinkRequest>(lsp::DocumentLinkParams {
+                    text_document: lsp::TextDocumentIdentifier {
+                        uri: path_to_uri(path)?,
+                    },
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                }),
+        )
+    }
+
+    /// `link` with where it leads, asked of the server that gave it
+    /// without: `None` if that server does not say more of a link.
+    pub fn resolve_document_link(
+        &self,
+        path: &Path,
+        link: lsp::DocumentLink,
+    ) -> Option<impl Future<Output = anyhow::Result<lsp::DocumentLink>> + use<>> {
+        let server = self.ready_servers(path).find(|server| {
+            let links = server.caps.document_link_provider.as_ref();
+            links.is_some_and(|links| links.resolve_provider == Some(true))
+        })?;
+        Some(
+            server
+                .client
+                .request::<lsp::request::DocumentLinkResolve>(link),
+        )
+    }
+
+    /// Whether a server of `path` says what can be folded of it.
+    pub fn folds(&self, path: &Path) -> bool {
+        self.folding_server(path).is_some()
+    }
+
+    fn folding_server(&self, path: &Path) -> Option<&Server> {
+        use lsp::FoldingRangeProviderCapability as Folds;
+        self.ready_servers(path).find(|server| {
+            !matches!(
+                server.caps.folding_range_provider,
+                None | Some(Folds::Simple(false))
+            )
+        })
+    }
+
+    /// What can be folded of `path`, as first and last lines.
+    pub fn folding_ranges(
+        &self,
+        path: &Path,
+    ) -> Option<impl Future<Output = anyhow::Result<Vec<(u32, u32)>>> + use<>> {
+        let server = self.folding_server(path)?;
+        let request =
+            server
+                .client
+                .request::<lsp::request::FoldingRangeRequest>(lsp::FoldingRangeParams {
+                    text_document: lsp::TextDocumentIdentifier {
+                        uri: path_to_uri(path)?,
+                    },
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                });
+        Some(async move {
+            let ranges = request.await?.unwrap_or_default();
+            Ok(ranges
+                .iter()
+                .map(|range| (range.start_line, range.end_line))
+                .filter(|(first, last)| first < last)
+                .collect())
+        })
+    }
+
+    /// Whether a server of `path` finds the colors written in it.
+    pub fn finds_colors(&self, path: &Path) -> bool {
+        self.color_server(path).is_some()
+    }
+
+    fn color_server(&self, path: &Path) -> Option<&Server> {
+        use lsp::ColorProviderCapability as Colors;
+        self.ready_servers(path).find(|server| {
+            !matches!(
+                server.caps.color_provider,
+                None | Some(Colors::Simple(false))
+            )
+        })
+    }
+
+    /// The colors written in `path`, each with where it is written, as
+    /// the first server of it that finds them says.
+    pub fn document_colors(
+        &self,
+        path: &Path,
+    ) -> Option<impl Future<Output = anyhow::Result<Vec<lsp::ColorInformation>>> + use<>> {
+        let server = self.color_server(path)?;
+        Some(
+            server
+                .client
+                .request::<lsp::request::DocumentColor>(lsp::DocumentColorParams {
+                    text_document: lsp::TextDocumentIdentifier {
+                        uri: path_to_uri(path)?,
+                    },
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                }),
+        )
+    }
+
+    /// The parts of `path` that are to hold the same text as the one at
+    /// `position`, that one among them: the two tags of an element.
+    pub fn linked_editing_ranges(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+    ) -> Option<impl Future<Output = anyhow::Result<Option<lsp::LinkedEditingRanges>>> + use<>>
+    {
+        use lsp::LinkedEditingRangeServerCapabilities as Linked;
+        let server = self.ready_servers(path).find(|server| {
+            !matches!(
+                server.caps.linked_editing_range_provider,
+                None | Some(Linked::Simple(false))
+            )
+        })?;
+        Some(server.client.request::<lsp::request::LinkedEditingRange>(
+            lsp::LinkedEditingRangeParams {
+                text_document_position_params: Self::position_params(path, position)?,
+                work_done_progress_params: Default::default(),
+            },
+        ))
+    }
+}
+
+// The questions about a type. What a server says of one goes back to it
+// as it came: lsp-types reads less of it than a server may send.
+
+enum PrepareTypes {}
+
+impl lsp::request::Request for PrepareTypes {
+    type Params = lsp::TypeHierarchyPrepareParams;
+    type Result = Option<Vec<Value>>;
+    const METHOD: &'static str = "textDocument/prepareTypeHierarchy";
+}
+
+enum Supertypes {}
+
+impl lsp::request::Request for Supertypes {
+    type Params = Value;
+    type Result = Option<Vec<Value>>;
+    const METHOD: &'static str = "typeHierarchy/supertypes";
+}
+
+enum Subtypes {}
+
+impl lsp::request::Request for Subtypes {
+    type Params = Value;
+    type Result = Option<Vec<Value>>;
+    const METHOD: &'static str = "typeHierarchy/subtypes";
+}
+
+/// The types a server named, each at its name. One that does not say
+/// where it is is left out.
+pub fn type_places(items: &[Value]) -> Vec<Place> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let kind = serde_json::from_value(item["kind"].clone()).ok()?;
+            let range = match &item["selectionRange"] {
+                Value::Null => &item["range"],
+                range => range,
+            };
+            Some(Place {
+                label: Some(symbol_label(kind, item["name"].as_str()?, None)),
+                location: lsp::Location {
+                    uri: serde_json::from_value(item["uri"].clone()).ok()?,
+                    range: serde_json::from_value(range.clone()).ok()?,
+                },
+            })
+        })
+        .collect()
 }
 
 /// Whether an action is of one of `kinds`, or of a kind under one: a
@@ -2523,22 +2919,38 @@ fn runnable(runnable: Option<&Value>) -> Option<ClientCommand> {
 
 // ---- semantic tokens ---------------------------------------------------
 
-/// What a server that tells tokens apart said it calls them, and whether
-/// it can say only what changed: only when it can tell those of a whole
-/// file.
-fn semantic_caps(caps: &lsp::ServerCapabilities) -> Option<(Arc<lsp::SemanticTokensLegend>, bool)> {
+/// What a server can say of the tokens of a file.
+#[derive(Clone, Debug, PartialEq)]
+struct TokenCaps {
+    /// What it calls the kinds of token it can tell apart.
+    legend: Arc<lsp::SemanticTokensLegend>,
+    /// Those of all of a file; then, only what changed of them since it
+    /// was last asked (`delta`).
+    full: bool,
+    delta: bool,
+    /// Those of a part of a file.
+    range: bool,
+}
+
+fn semantic_caps(caps: &lsp::ServerCapabilities) -> Option<TokenCaps> {
     let options = match caps.semantic_tokens_provider.as_ref()? {
         lsp::SemanticTokensServerCapabilities::SemanticTokensOptions(options) => options,
         lsp::SemanticTokensServerCapabilities::SemanticTokensRegistrationOptions(options) => {
             &options.semantic_tokens_options
         }
     };
-    let delta = match options.full.as_ref()? {
-        lsp::SemanticTokensFullOptions::Bool(false) => return None,
-        lsp::SemanticTokensFullOptions::Bool(true) => false,
-        lsp::SemanticTokensFullOptions::Delta { delta } => delta.unwrap_or(false),
+    let (full, delta) = match options.full.as_ref() {
+        None | Some(lsp::SemanticTokensFullOptions::Bool(false)) => (false, false),
+        Some(lsp::SemanticTokensFullOptions::Bool(true)) => (true, false),
+        Some(lsp::SemanticTokensFullOptions::Delta { delta }) => (true, delta.unwrap_or(false)),
     };
-    Some((Arc::new(options.legend.clone()), delta))
+    let range = options.range == Some(true);
+    (full || range).then(|| TokenCaps {
+        legend: Arc::new(options.legend.clone()),
+        full,
+        delta,
+        range,
+    })
 }
 
 /// A server's answer about the tokens of a file.
@@ -2559,6 +2971,8 @@ pub enum SemanticTokens {
         result_id: Option<String>,
         edits: Vec<lsp::SemanticTokensEdit>,
     },
+    /// Those of the part of the file asked about, and no others.
+    Part { data: Vec<u32> },
     /// Nothing that can be used: they are to be asked for again.
     None,
 }
@@ -3439,6 +3853,57 @@ mod tests {
             Some(Err(_))
         ));
         assert_eq!(client_command(&command("clangd.applyFix", json!([]))), None);
+    }
+
+    #[test]
+    fn what_a_server_can_say_of_tokens() {
+        let caps = |provider: Value| -> Option<TokenCaps> {
+            let caps = json!({ "semanticTokensProvider": provider });
+            semantic_caps(&serde_json::from_value(caps).unwrap())
+        };
+        let legend = json!({ "tokenTypes": ["keyword"], "tokenModifiers": [] });
+        let said = |full: bool, delta: bool, range: bool| {
+            Some(TokenCaps {
+                legend: Arc::new(serde_json::from_value(legend.clone()).unwrap()),
+                full,
+                delta,
+                range,
+            })
+        };
+        let all = json!({ "legend": legend, "full": { "delta": true }, "range": true });
+        assert_eq!(caps(all), said(true, true, true));
+        let whole = json!({ "legend": legend, "full": true });
+        assert_eq!(caps(whole), said(true, false, false));
+        // One that tells only those of a part is asked for a part.
+        let part = json!({ "legend": legend, "range": true });
+        assert_eq!(caps(part), said(false, false, true));
+        let neither = json!({ "legend": legend, "full": false });
+        assert_eq!(caps(neither), None);
+    }
+
+    #[test]
+    fn the_types_a_server_names() {
+        let at = json!({ "start": { "line": 3, "character": 1 },
+                         "end": { "line": 3, "character": 4 } });
+        let whole = json!({ "start": { "line": 2, "character": 0 },
+                            "end": { "line": 9, "character": 0 } });
+        let places = type_places(&[
+            // More tags than lsp-types reads, and its name before the
+            // whole of it.
+            json!({ "name": "Shape", "kind": 11, "tags": [1, 1], "uri": "file:///p/a.rs",
+                    "range": whole, "selectionRange": at }),
+            json!({ "name": "Circle", "kind": 23, "uri": "file:///p/b.rs", "range": whole }),
+            // One that does not say where it is.
+            json!({ "name": "Lost", "kind": 5 }),
+        ]);
+        let labels: Vec<_> = places.iter().map(|p| p.label.clone().unwrap()).collect();
+        assert_eq!(labels, ["interface Shape", "struct Circle"]);
+        let lines: Vec<u32> = places.iter().map(|p| p.location.range.start.line).collect();
+        assert_eq!(lines, [3, 2]);
+        assert_eq!(
+            uri_to_path(&"file:///p/a%23b.rs#L12".parse().unwrap()),
+            Some(PathBuf::from("/p/a#b.rs"))
+        );
     }
 
     #[test]

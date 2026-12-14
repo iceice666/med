@@ -45,6 +45,9 @@ any case.
 | `gD` / `gy` / `gi` | declaration / type definition / implementations |
 | `space s` | the symbols of the file, to go to one |
 | `space c i` / `space c o` | what calls the function under the cursor / what it calls |
+| `space c u` / `space c d` | what the type under the cursor is made from / what is made from it |
+| `gx` | go where the text under the cursor leads, as the server sees it: the file it names is opened, an address in the browser |
+| `+` / `_` (visual) | select the next part around the selection, as the server sees the text: a name, the call it is in, the statement, the function / go back to what was selected before |
 | `space l` | the lenses of the file (run a test, its references…), to run one |
 | `]d` / `[d` | next / previous diagnostic |
 | `:editor.diagnostic_related` | the other places the diagnostic under the cursor is about, to go to one |
@@ -55,7 +58,7 @@ any case.
 | `space r` | rename: the name it has is put after `:rename`, to be changed there |
 | `space a` | code actions, for the cursor or the selection: `j` `k`, `enter` or a number |
 | `space .` | fix what is under the cursor, or selected: the fix its server prefers, or the only one there is, is made at once; otherwise the fixes are listed |
-| `space =`, `:format` | format the file |
+| `space =`, `:format` | format the file, or the selection where the server can format a part |
 | `ctrl-s` (insert) | the signature of what is being called; it comes up by itself after `(` |
 | `ctrl-n` `ctrl-p` `tab` | completion menu: next, previous, accept |
 | `tab` / `shift-tab` (insert, in a snippet) | the next / previous place of a completion to fill in; what is typed at a placeholder takes its place |
@@ -156,8 +159,9 @@ the two fits, `zM` closes every fold and `zR` opens them all
 `fold.open_all`). What can be folded goes by the syntax tree: every
 node over more than one line, the outermost of those that start on a
 line, and comments on lines that follow each other as one. A file with
-no grammar folds by indent: a line, and the lines indented further after
-it. A closed fold shows its first line, a `▸` beside its number and how
+no grammar folds where its language server says, when it has one that
+does, and otherwise by indent: a line, and the lines indented further
+after it. A closed fold shows its first line, a `▸` beside its number and how
 many lines it hides after its end. `j`, `k`, `gj`, `gk`, `H`, `M`, `L`,
 paging and relative line numbers count it as one line, and so do counts
 and motions after an operator: what acts on whole lines (`dd`, `yy`,
@@ -211,7 +215,26 @@ type, a macro), it is drawn as the server says, over what the syntax
 tree makes of it. The tokens are asked for when the text has been still
 for a moment, only what changed when the server can say so.
 `(set-option 'semantic-tokens false)` leaves the colors to the syntax
-tree; a tab can have its own.
+tree; a tab can have its own. A server that can tell the tokens of a
+part of a file is asked, in a file of more than 5000 lines, only for the
+lines on screen and a screen on each side, and again as others come on
+screen; one that can tell only those of a part is always asked so.
+
+A color written in the text, as `#ff8000` in a style sheet, is drawn in
+that color where the language server finds it.
+`(set-option 'document-colors false)` leaves it as the rest of the text.
+
+`(set-option 'format-on-type true)` has the language server set right
+what was just typed, after the characters it names: the indent of a line
+after a `}` or a new line. Its changes are made only if nothing more was
+typed before they came.
+
+`(set-option 'linked-editing true)` has the other part follow while one
+of two parts that the language server says are to be the same is typed
+in: the closing tag of an element, when its opening tag is changed. It
+goes on until the cursor leaves the part, typing ends, or what is typed
+is no longer what such a part holds, as a space in the name of a tag.
+A tab can have its own of all three.
 
 `(set-option 'theme "Catppuccin Mocha")` gives the window that theme's
 colors, the text's and the syntax's, whatever the system's appearance;
@@ -309,11 +332,13 @@ run at startup, or from the command line with `:eval`:
 (set-option 'font-size 16)                    ; also font-family, the font settings
                                               ; below, terminal-split, lsp, key-timeout,
                                               ; auto-pairs, format-on-save,
-                                              ; code-actions-on-save, tab-width,
+                                              ; code-actions-on-save, format-on-type,
+                                              ; tab-width,
                                               ; relative-number, scroll-off, cursor-line,
                                               ; color-column, wrap, inlay-hints,
                                               ; code-lens,
-                                              ; semantic-tokens, indent-guides,
+                                              ; semantic-tokens, document-colors,
+                                              ; linked-editing, indent-guides,
                                               ; sticky-scroll,
                                               ; git-gutter, undo-file, theme,
                                               ; project-env, med-examples-dir
@@ -376,9 +401,9 @@ program made keeps what the program gave it (its tables of keys, what
 file defines it again.
 
 A tab can have options of its own as well: `tab-width`,
-`relative-number`, `format-on-save`, `code-actions-on-save`, `auto-pairs`, `scroll-off`,
+`relative-number`, `format-on-save`, `code-actions-on-save`, `format-on-type`, `auto-pairs`, `scroll-off`,
 `cursor-line`, `color-column`, `wrap`, `inlay-hints`, `code-lens`, `semantic-tokens`,
-`indent-guides`, `sticky-scroll`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
+`document-colors`, `linked-editing`, `indent-guides`, `sticky-scroll`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
 every tab, until it is reset. With
 `buffer-entered`, which is told of every file that comes up, and
 `buffer-language`, an option can go by the language:

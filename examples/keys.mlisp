@@ -20,6 +20,9 @@
 (bind '(normal visual) "gr" "editor.references")
 (bind '(normal visual) "gh" "editor.hover")
 (bind '(normal visual) "K" "editor.hover")
+; Where the text under the cursor leads, as the server sees it: a file
+; named there, an address.
+(bind 'normal "gx" "editor.open_link")
 (bind '(normal visual) "]d" "editor.next_diagnostic")
 (bind '(normal visual) "[d" "editor.prev_diagnostic")
 
@@ -133,8 +136,18 @@
 (bind 'normal "<Space>s" "editor.document_symbols")
 (bind 'normal "<Space>ci" "editor.incoming_calls")
 (bind 'normal "<Space>co" "editor.outgoing_calls")
+; What the type under the cursor is made from, up, and what is made from
+; it, down.
+(bind 'normal "<Space>cu" "editor.supertypes")
+(bind 'normal "<Space>cd" "editor.subtypes")
 (bind 'normal "<Space>l" "editor.code_lens")
-(bind 'normal "<Space>=" "editor.format")
+; The file, or the lines selected.
+(bind '(normal visual) "<Space>=" "editor.format")
+; The selection grown to the next part around it, as the server sees the
+; text, and back: in place of vim's `+` and `_` on a selection, which
+; `j` and `0` also are near enough.
+(bind 'visual "+" "editor.select_larger")
+(bind 'visual "_" "editor.select_smaller")
 (bind 'normal "<Space>w" "workspace.save")
 (bind 'normal "<Space>q" "workspace.close_tab")
 ; A Markdown file rendered, in a pane to the right; again, to it and back.

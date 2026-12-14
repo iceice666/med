@@ -7,6 +7,11 @@
 //! asked to be told of, all that a diagnostic says, code actions that come
 //! without their edit (the fix a server prefers, and the ones made when
 //! the file is written), and the diagnostics a server gives when asked.
+//! Then what else a server can be asked: to format a part of a file, what
+//! is around a place, the types a type is made from, where the text
+//! leads, the colors written in it, what can be folded, the parts that
+//! are to be the same, to set right what was typed, and the tokens of a
+//! part of a file.
 //!
 //! Its own binary with `harness = false`, as `tests/lsp.rs` is: the servers
 //! talk from other threads.
@@ -634,6 +639,236 @@ async fn scenario(
     })
     .await?;
     println!("ok  told of a file to be moved, and of the file moved");
+
+    // 15. With lines selected, the server formats them and not the file,
+    //     and the selection is left.
+    editor.update(cx, |editor, cx| {
+        for key in ['g', 'g', 'V'] {
+            editor.press(Key::Char(key), cx);
+        }
+    });
+    run_command(&editor, "editor.format", cx);
+    wait_for("the lines to be formatted", &editor, cx, |e| {
+        e.buf.line_string(0).starts_with("fmt(0:0-1:0)") && e.vim.mode == med_vim::Mode::Normal
+    })
+    .await
+    .map_err(|e| {
+        let line = editor.read_with(cx, |e, _| e.buf.line_string(0));
+        format!("{e}; the line was {line:?}")
+    })?;
+    println!("ok  a part of the file formatted");
+
+    // 16. What is around the cursor is selected part by part, as the
+    //     server sees it, and gone back through. It is asked once.
+    editor.update(cx, |editor, cx| {
+        for key in ['g', 'g', 'l'] {
+            editor.press(Key::Char(key), cx);
+        }
+    });
+    let steps = [
+        ("editor.select_larger", Some((1, 2))),
+        ("editor.select_larger", Some((0, 3))),
+        ("editor.select_larger", Some((0, 5))),
+        ("editor.select_larger", Some((0, 5))),
+        ("editor.select_smaller", Some((0, 3))),
+        ("editor.select_smaller", Some((1, 2))),
+        ("editor.select_smaller", None),
+        ("editor.select_smaller", None),
+    ];
+    for (at, (command, selected)) in steps.into_iter().enumerate() {
+        run_command(&editor, command, cx);
+        let done = wait_for("the selection", &editor, cx, |e| e.selected() == selected);
+        if let Err(problem) = done.await {
+            let now = editor.read_with(cx, |e, _| e.selected());
+            return Err(format!(
+                "{problem}; after step {at}, {command}, {now:?} was selected"
+            ));
+        }
+    }
+    let cursor = editor.read_with(cx, |e, _| e.vim.cursor);
+    if cursor != 1 {
+        return Err(format!("the selection gone, the cursor was at {cursor}"));
+    }
+    println!("ok  the selection grown through what is around the cursor, and back");
+
+    // 17. What a type is made from, and what is made from it. The server
+    //     is told of the type as it said it, more than lsp-types reads.
+    for (command, listed) in [
+        (
+            "editor.supertypes",
+            "supertypes: \"interface Super-of-fake-a\" at line 1",
+        ),
+        (
+            "editor.subtypes",
+            "subtypes: \"class Sub-of-fake-a\" at line 0",
+        ),
+    ] {
+        run_command(&editor, command, cx);
+        for _ in 0..200 {
+            if shown.borrow().iter().any(|line| line == listed) {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        if !shown.borrow().iter().any(|line| line == listed) {
+            return Err(format!("{command} listed {:?}", shown.borrow()));
+        }
+    }
+    println!("ok  the types a type is made from, and those made from it");
+
+    // 18. The text under the cursor leads somewhere, which its server
+    //     says when asked for the whole link: a line of this file.
+    run_command(&editor, "editor.open_link", cx);
+    let led = "opened main.fake at 1:0";
+    for _ in 0..200 {
+        if shown.borrow().iter().any(|line| line == led) {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    if !shown.borrow().iter().any(|line| line == led) {
+        return Err(format!("the link led nowhere: {:?}", shown.borrow()));
+    }
+    println!("ok  a link followed to where its server says it leads");
+
+    // 19. The colors a server finds written in the text.
+    let orange = vec![("fmt".to_string(), [255, 128, 0, 255])];
+    let mut colors = Vec::new();
+    for _ in 0..200 {
+        colors = editor.update(cx, |editor, cx| {
+            editor.request_colors(cx);
+            editor.color_texts()
+        });
+        if colors == orange {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    if colors != orange {
+        return Err(format!("the colors found were {colors:?}"));
+    }
+    println!("ok  the colors written in the text");
+
+    // 20. A file with no syntax tree folds where its server says, not
+    //     where its indents would have it: here they would nowhere.
+    let mut folds = Vec::new();
+    for _ in 0..200 {
+        folds = editor.update(cx, |editor, cx| {
+            editor.request_folds(cx);
+            editor.foldable()
+        });
+        if folds == [(0, 1)] {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    if folds != [(0, 1)] {
+        return Err(format!("what can be folded was {folds:?}"));
+    }
+    println!("ok  what can be folded, as the server says");
+
+    // 21. While typing in a part of the text that is to be the same as
+    //     another, the other follows; no more once what is typed is not
+    //     what the server says such a part holds.
+    let second = editor.update(cx, |editor, cx| {
+        editor.options.linked_editing = Some(true);
+        for key in ['g', 'g', 'i'] {
+            editor.press(Key::Char(key), cx);
+        }
+        editor.buf.line_string(1)
+    });
+    let other: String = second.chars().take(3).collect();
+    let rest: String = second.chars().skip(3).collect();
+    let both = Some(vec!["fmt".to_string(), other.clone()]);
+    let mut linked = None;
+    for _ in 0..200 {
+        linked = editor.update(cx, |editor, cx| {
+            editor.request_linked(cx);
+            editor.linked_texts()
+        });
+        if linked == both {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    if linked != both {
+        return Err(format!("the parts to be the same were {linked:?}"));
+    }
+    let lines = |editor: &Entity<Editor>, cx: &mut AsyncApp| {
+        editor.read_with(cx, |e, _| (e.buf.line_string(0), e.buf.line_string(1)))
+    };
+    editor.update(cx, |editor, cx| editor.type_text("Z", cx));
+    let (first, second) = lines(&editor, cx);
+    if !first.starts_with("Zfmt(") || second != format!("Zfmt{rest}") {
+        return Err(format!(
+            "typed in one part, the lines were {first:?} and {second:?}"
+        ));
+    }
+    editor.update(cx, |editor, cx| editor.type_text(" ", cx));
+    let (first, second) = lines(&editor, cx);
+    let still = editor.read_with(cx, |e, _| e.linked_texts());
+    if !first.starts_with("Z fmt(") || second != format!("Zfmt{rest}") || still.is_some() {
+        return Err(format!(
+            "a space typed in one part, the lines were {first:?} and {second:?}, and {still:?} linked"
+        ));
+    }
+    editor.update(cx, |editor, cx| editor.press(Key::Esc, cx));
+    println!("ok  a part of the text followed the one typed in");
+
+    // 22. After a character its server named is typed, the server sets
+    //     the text right: here it writes at the start of the line.
+    editor.update(cx, |editor, cx| {
+        editor.options.format_on_type = Some(true);
+        editor.press(Key::Char('A'), cx);
+        editor.type_text(";", cx);
+    });
+    wait_for("the text typed to be set right", &editor, cx, |e| {
+        e.buf.line_string(0).starts_with("<;>Z fmt(")
+    })
+    .await
+    .map_err(|e| format!("{e}; the lines were {:?}", lines(&editor, cx)))?;
+    editor.update(cx, |editor, cx| editor.press(Key::Enter, cx));
+    wait_for("the new line to be set right", &editor, cx, |e| {
+        e.buf.line_string(1).starts_with("<nl>")
+    })
+    .await
+    .map_err(|e| format!("{e}; the lines were {:?}", lines(&editor, cx)))?;
+    editor.update(cx, |editor, cx| editor.press(Key::Esc, cx));
+    println!("ok  what was typed set right by its server");
+
+    // 23. A server that tells only the tokens of a part of a file is
+    //     asked for those of a part: of a file this short, all of it.
+    let keyword = editor.read_with(cx, |e, _| {
+        let start: String = e.buf.line_string(0).chars().take(3).collect();
+        vec![(start, "keyword")]
+    });
+    let mut tokens = Vec::new();
+    for _ in 0..200 {
+        tokens = editor.update(cx, |editor, cx| {
+            editor.request_tokens(cx);
+            editor.semantic_token_texts()
+        });
+        if tokens == keyword {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    if tokens != keyword {
+        return Err(format!("the tokens of the part were {tokens:?}"));
+    }
+    println!("ok  the tokens of a part of the file");
     Ok(())
 }
 
@@ -711,6 +946,14 @@ fn main() {
                     places
                         .borrow_mut()
                         .push(format!("{what}: {}", lines.join(", ")));
+                }
+                // And so is the file to go to.
+                EditorEvent::OpenLocation { path, position } => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let (line, column) = (position.line, position.character);
+                    places
+                        .borrow_mut()
+                        .push(format!("opened {name} at {line}:{column}"));
                 }
                 _ => {}
             },

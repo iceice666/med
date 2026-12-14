@@ -1002,7 +1002,7 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(set-option 'font-sise 12)", cx),
-        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
     );
     assert_eq!(
         eval("(set-option 'font-size 0)", cx),
@@ -3899,8 +3899,10 @@ fn programs_follow_the_keys_being_typed(cx: &mut TestAppContext) {
                (unbind 'normal "<Space>s")
                (unbind 'normal "<Space>ci")
                (unbind 'normal "<Space>co")
+               (unbind 'normal "<Space>cu")
+               (unbind 'normal "<Space>cd")
                (unbind 'normal "<Space>l")
-               (unbind 'normal "<Space>=")
+               (unbind '(normal visual) "<Space>=")
                (unbind 'normal "<Space>r")
                (unbind 'normal "<Space>m")
                (unbind 'normal "<Space>t")

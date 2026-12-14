@@ -15,9 +15,10 @@
 //! (set-buffer-keys '(listing))         ; the tab up is in it
 //! (set-buffer-option 'tab-width 8)     ; the tab up's own; also
 //!                                      ; relative-number, format-on-save,
-//!                                      ; auto-pairs, scroll-off,
+//!                                      ; format-on-type, auto-pairs, scroll-off,
 //!                                      ; cursor-line, color-column, wrap,
 //!                                      ; inlay-hints, code-lens, semantic-tokens,
+//!                                      ; document-colors, linked-editing,
 //!                                      ; indent-guides, sticky-scroll,
 //!                                      ; git-gutter, ligatures
 //! (reset-buffer-option 'tab-width)     ; back to set-option's
@@ -38,6 +39,8 @@
 //!                                      ; scroll-off, cursor-line,
 //!                                      ; color-column, wrap, undo-file,
 //!                                      ; inlay-hints, code-lens, semantic-tokens,
+//!                                      ; document-colors, linked-editing,
+//!                                      ; format-on-type,
 //!                                      ; indent-guides, sticky-scroll,
 //!                                      ; git-gutter, theme, project-env,
 //!                                      ; med-examples-dir
@@ -1487,9 +1490,10 @@ fn tab_width(value: &Value) -> Result<usize, Error> {
 fn no_buffer_option(option: &str) -> Error {
     failed(format!(
         "{option} is not an option a tab has its own of \
-         (tab-width relative-number format-on-save code-actions-on-save auto-pairs scroll-off \
-         cursor-line color-column wrap inlay-hints code-lens semantic-tokens indent-guides \
-         sticky-scroll git-gutter ligatures)"
+         (tab-width relative-number format-on-save code-actions-on-save format-on-type \
+         auto-pairs scroll-off cursor-line color-column wrap inlay-hints code-lens \
+         semantic-tokens document-colors linked-editing indent-guides sticky-scroll \
+         git-gutter ligatures)"
     ))
 }
 
@@ -2005,6 +2009,9 @@ fn define_functions(interp: &mut Interp) {
             "inlay-hints" => settings.inlay_hints = flag(value)?,
             "code-lens" => settings.code_lens = flag(value)?,
             "semantic-tokens" => settings.semantic_tokens = flag(value)?,
+            "document-colors" => settings.document_colors = flag(value)?,
+            "linked-editing" => settings.linked_editing = flag(value)?,
+            "format-on-type" => settings.format_on_type = flag(value)?,
             "indent-guides" => settings.indent_guides = flag(value)?,
             "sticky-scroll" => settings.sticky_scroll = flag(value)?,
             "git-gutter" => settings.git_gutter = flag(value)?,
@@ -2046,7 +2053,7 @@ fn define_functions(interp: &mut Interp) {
             other => {
                 return Err(failed(format!(
                     "{other} is not an option \
-                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
                 )));
             }
         }
@@ -2100,6 +2107,18 @@ fn define_functions(interp: &mut Interp) {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.options.code_lens = Some(on))
             }
+            "document-colors" => {
+                let on = flag(value)?;
+                Box::new(move |editor| editor.options.document_colors = Some(on))
+            }
+            "linked-editing" => {
+                let on = flag(value)?;
+                Box::new(move |editor| editor.options.linked_editing = Some(on))
+            }
+            "format-on-type" => {
+                let on = flag(value)?;
+                Box::new(move |editor| editor.options.format_on_type = Some(on))
+            }
             "semantic-tokens" => {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.options.semantic_tokens = Some(on))
@@ -2143,6 +2162,9 @@ fn define_functions(interp: &mut Interp) {
             "wrap" => Box::new(|editor| editor.options.wrap = None),
             "inlay-hints" => Box::new(|editor| editor.options.inlay_hints = None),
             "code-lens" => Box::new(|editor| editor.options.code_lens = None),
+            "document-colors" => Box::new(|editor| editor.options.document_colors = None),
+            "linked-editing" => Box::new(|editor| editor.options.linked_editing = None),
+            "format-on-type" => Box::new(|editor| editor.options.format_on_type = None),
             "semantic-tokens" => Box::new(|editor| editor.options.semantic_tokens = None),
             "indent-guides" => Box::new(|editor| editor.options.indent_guides = None),
             "sticky-scroll" => Box::new(|editor| editor.options.sticky_scroll = None),

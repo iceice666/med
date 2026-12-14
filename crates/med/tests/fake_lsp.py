@@ -43,6 +43,25 @@ its lenses are to be asked for again.
 It asks to be told of the `.moved` files that are moved. Told that one is
 to be, it has a file made beside it, named after itself, with the two
 names in it; told that one was, it tells which.
+
+Asked to format a part of a file, it writes before it which part:
+"fmt(LINE:CHARACTER-LINE:CHARACTER)". Around a place it sees three parts,
+each in the next: the character there, the first three of its line, and
+the first five. The type at a place is "T-of-NAME", made from the
+interface "Super-of-NAME" on the second line, and the class "Sub-of-NAME"
+is made from it; each has more tags than one. The first three characters
+of the first line lead somewhere: to the second line of the file, which it
+says only when asked for the whole link.
+
+Those three characters are also a color to it, all red, half green and no
+blue. The first two lines can be folded, and it names a fold of one line
+too, which is none. With the cursor in the first three characters of the
+first line, they and the first three of the second are to be the same, for
+as long as they are letters. After a ";" or a new line is typed it writes
+"<;>" or "<nl>" at the start of the line the cursor is on.
+
+It tells the tokens of a part of a file, not of all of one: the first three
+characters of the first line of the part are a keyword.
 """
 
 import json
@@ -130,6 +149,18 @@ while True:
             "renameProvider": {"prepareProvider": True},
             "inlayHintProvider": {"resolveProvider": True},
             "codeLensProvider": {"resolveProvider": True},
+            "documentRangeFormattingProvider": True,
+            "selectionRangeProvider": True,
+            "typeHierarchyProvider": True,
+            "documentLinkProvider": {"resolveProvider": True},
+            "colorProvider": True,
+            "semanticTokensProvider": {
+                "legend": {"tokenTypes": ["keyword"], "tokenModifiers": []},
+                "range": True},
+            "foldingRangeProvider": True,
+            "linkedEditingRangeProvider": True,
+            "documentOnTypeFormattingProvider": {
+                "firstTriggerCharacter": ";", "moreTriggerCharacter": ["\n"]},
             "workspace": {"fileOperations": {
                 "willRename": {"filters": [
                     {"scheme": "file", "pattern": {"glob": "**/*.moved", "matches": "file"}}]},
@@ -239,6 +270,73 @@ while True:
                 "uri": params["data"], "range": {"start": below, "end": below}}}],
             textEdits=[{"range": {"start": at, "end": at}, "newText": ": T"}],
         )})
+    elif method == "textDocument/rangeFormatting":
+        start, end = params["range"]["start"], params["range"]["end"]
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
+            "range": {"start": start, "end": start},
+            "newText": "fmt(%d:%d-%d:%d)" % (
+                start["line"], start["character"], end["line"], end["character"]),
+        }]})
+    elif method == "textDocument/selectionRange":
+        at = params["positions"][0]
+        line, character = at["line"], at["character"]
+
+        def part(start, end, parent=None):
+            around = {"range": {"start": {"line": line, "character": start},
+                                "end": {"line": line, "character": end}}}
+            if parent:
+                around["parent"] = parent
+            return around
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [
+            part(character, character + 1, part(0, 3, part(0, 5)))]})
+    elif method == "textDocument/prepareTypeHierarchy":
+        at = {"start": params["position"], "end": params["position"]}
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
+            "name": "T-of-" + NAME, "kind": 5, "tags": [1, 1],
+            "uri": params["textDocument"]["uri"],
+            "range": at, "selectionRange": at, "data": NAME}]})
+    elif method in ("typeHierarchy/supertypes", "typeHierarchy/subtypes"):
+        item = params["item"]
+        up = method.endswith("supertypes")
+        line = 1 if up else 0
+        at = {"start": {"line": line, "character": 0},
+              "end": {"line": line, "character": 1}}
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
+            "name": ("Super-of-" if up else "Sub-of-") + item["data"],
+            "kind": 11 if up else 5, "tags": [1, 1],
+            "uri": item["uri"], "range": at, "selectionRange": at}]})
+    elif method == "textDocument/documentLink":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
+            "range": {"start": {"line": 0, "character": 0},
+                      "end": {"line": 0, "character": 3}},
+            "data": params["textDocument"]["uri"]}]})
+    elif method == "documentLink/resolve":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": dict(
+            params, target=params["data"] + "#L2")})
+    elif method == "textDocument/semanticTokens/range":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {
+            "data": [params["range"]["start"]["line"], 0, 3, 0, 0]}})
+    elif method == "textDocument/documentColor":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
+            "range": {"start": {"line": 0, "character": 0},
+                      "end": {"line": 0, "character": 3}},
+            "color": {"red": 1, "green": 0.5, "blue": 0, "alpha": 1}}]})
+    elif method == "textDocument/foldingRange":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [
+            {"startLine": 0, "endLine": 1}, {"startLine": 1, "endLine": 1}]})
+    elif method == "textDocument/linkedEditingRange":
+        at = params["position"]
+        result = None
+        if at["line"] == 0 and at["character"] <= 3:
+            result = {"wordPattern": "[A-Za-z]+", "ranges": [
+                {"start": {"line": line, "character": 0},
+                 "end": {"line": line, "character": 3}} for line in (0, 1)]}
+        send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+    elif method == "textDocument/onTypeFormatting":
+        start = {"line": params["position"]["line"], "character": 0}
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
+            "range": {"start": start, "end": start},
+            "newText": "<;>" if params["ch"] == ";" else "<nl>"}]})
     elif method == "textDocument/prepareRename":
         line = params["position"]["line"]
         send({"jsonrpc": "2.0", "id": message["id"], "result": {

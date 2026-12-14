@@ -22,6 +22,9 @@ med 本身不綁定任何按鍵：沒有初始化檔時，除了 `:` 之外沒�
 | `gD` / `gy` / `gi` | 宣告 / 型別定義 / 實作 |
 | `space s` | 列出檔案中的符號，選一個前往 |
 | `space c i` / `space c o` | 呼叫游標下函式的地方 / 它呼叫的函式 |
+| `space c u` / `space c d` | 游標下型別的上層型別 / 由它衍生的型別 |
+| `gx` | 前往游標下文字所指向的地方（依語言伺服器的判斷）：檔案會被開啟，網址在瀏覽器開啟 |
+| `+` / `_`（visual） | 依語言伺服器對文字的理解，選取包住目前選取範圍的下一層：名稱、它所在的呼叫、陳述式、函式 / 回到前一次的選取 |
 | `space l` | 列出檔案中的 lens（執行測試、它的參照等），選一個執行 |
 | `]d` / `[d` | 下一個 / 上一個診斷 |
 | `:editor.diagnostic_related` | 列出游標下的診斷提到的其他位置，選一個前往 |
@@ -32,7 +35,7 @@ med 本身不綁定任何按鍵：沒有初始化檔時，除了 `:` 之外沒�
 | `space r` | 重新命名：目前的名稱會放在 `:rename` 之後，直接修改 |
 | `space a` | 針對游標或選取範圍的程式碼動作：`j` `k`、`enter` 或數字 |
 | `space .` | 修正游標下或選取範圍的問題：伺服器標為首選的修正，或唯一的修正，會直接套用；否則列出所有修正 |
-| `space =`、`:format` | 格式化檔案 |
+| `space =`、`:format` | 格式化檔案；有選取範圍且伺服器能格式化部分內容時，只格式化選取範圍 |
 | `ctrl-s`（insert） | 目前呼叫對象的簽章；輸入 `(` 之後會自動出現 |
 | `ctrl-n` `ctrl-p` `tab` | 自動完成選單：下一個、上一個、接受 |
 | `tab` / `shift-tab`（insert，在 snippet 中） | 補全內容中下一個 / 上一個要填的位置；在 placeholder 上輸入會取代它 |
@@ -79,7 +82,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 `(set-option 'indent-guides true)` 會在每一層縮排畫一條細線（每層的寬度為檔案的 tab 寬度），如同 vim 的 indent-blankline；空白行沿用前後行的縮排，讓區塊的線條能連續穿過。游標所在區塊的那條線會畫得較深，貫穿整個區塊。也可以用 `set-buffer-option` 只對單一分頁設定。
 
-摺疊：`zc` 會摺起游標所在行所屬、尚未摺起的最內層摺疊，所以再按一次 `zc` 會摺起包住它的那一層；`zo` 打開游標所在行上已摺起的摺疊，`za` 視情況做其中一種，`zM` 摺起所有摺疊，`zR` 全部打開（`fold.close`、`fold.open`、`fold.toggle`、`fold.close_all`、`fold.open_all`）。可摺疊的範圍依語法樹而定：每個跨越多行的節點，同一行開始的只取最外層，連續多行的註解視為一個。沒有語法的檔案依縮排摺疊：一行，以及其後縮排更深的各行。摺起的摺疊只顯示第一行，行號旁有一個 `▸`，行尾會標出藏了幾行。`j`、`k`、`gj`、`gk`、`H`、`M`、`L`、翻頁與相對行號都把它當成一行，運算子之後的次數與移動也是：作用於整行的操作（`dd`、`yy`、`cc`、`>>`、`dj`、選取的行）若在摺起的摺疊上開始或結束，會包含整個摺疊；搜尋、跳轉或編輯到它裡面的某一行時，它會自動打開。摺疊會跟著文字的編輯移動。
+摺疊：`zc` 會摺起游標所在行所屬、尚未摺起的最內層摺疊，所以再按一次 `zc` 會摺起包住它的那一層；`zo` 打開游標所在行上已摺起的摺疊，`za` 視情況做其中一種，`zM` 摺起所有摺疊，`zR` 全部打開（`fold.close`、`fold.open`、`fold.toggle`、`fold.close_all`、`fold.open_all`）。可摺疊的範圍依語法樹而定：每個跨越多行的節點，同一行開始的只取最外層，連續多行的註解視為一個。沒有語法的檔案，在它的語言伺服器能說明時依伺服器所說的範圍摺疊，否則依縮排摺疊：一行，以及其後縮排更深的各行。摺起的摺疊只顯示第一行，行號旁有一個 `▸`，行尾會標出藏了幾行。`j`、`k`、`gj`、`gk`、`H`、`M`、`L`、翻頁與相對行號都把它當成一行，運算子之後的次數與移動也是：作用於整行的操作（`dd`、`yy`、`cc`、`>>`、`dj`、選取的行）若在摺起的摺疊上開始或結束，會包含整個摺疊；搜尋、跳轉或編輯到它裡面的某一行時，它會自動打開。摺疊會跟著文字的編輯移動。
 
 `(set-option 'sticky-scroll true)` 會把畫面頂端所在的函式、型別與模組的第一行固定在畫面頂端，一層疊一層，如同 VS Code 的 sticky scroll；在 markdown 中則是各段落的標題。它依語法樹而定，沒有語法的檔案不會顯示；閉包不算在內。當某個範圍的結尾捲上來時，它的那一行會被推出畫面。最多佔畫面的三分之一、至多五行，且不會蓋住游標所在行。點一下會跳到該行。也可以用 `set-buffer-option` 只對單一分頁設定。
 
@@ -89,7 +92,13 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 `(set-option 'code-lens true)` 會在行尾以較淡的顏色顯示語言伺服器在該行提供的 code lens：`Run`、`3 references`。`space l` 會列出它們，選一個執行。文字停下片刻後會去問，伺服器表示有變動時會再問一次。換行顯示（wrap）時不顯示。分頁可以用 `set-buffer-option` 設定自己的值。
 
-語言伺服器能分辨每個 token 是什麼時（參數、型別、巨集等），會依它所說的上色，覆蓋語法樹的判斷。文字停止變動片刻後才會取得 token，伺服器支援時只取得變更的部分。`(set-option 'semantic-tokens false)` 讓顏色只由語法樹決定；分頁也可以有自己的值。
+語言伺服器能分辨每個 token 是什麼時（參數、型別、巨集等），會依它所說的上色，覆蓋語法樹的判斷。文字停止變動片刻後才會取得 token，伺服器支援時只取得變更的部分。`(set-option 'semantic-tokens false)` 讓顏色只由語法樹決定；分頁也可以有自己的值。伺服器能只回答檔案一部分的 token 時，超過 5000 行的檔案只會問畫面上的行和前後各一個畫面，捲到其他行時再問；只能回答部分範圍的伺服器則一律這樣問。
+
+文字裡寫的顏色（例如樣式表裡的 `#ff8000`），在語言伺服器找得到的地方會直接以該顏色顯示。`(set-option 'document-colors false)` 則讓它和其他文字一樣。
+
+`(set-option 'format-on-type true)` 會在輸入語言伺服器指定的字元之後，讓伺服器修正剛輸入的內容：例如 `}` 或換行之後那一行的縮排。只有在伺服器回覆之前沒有再輸入別的內容時，才會套用它的修改。
+
+`(set-option 'linked-editing true)` 會在輸入語言伺服器認定應該相同的兩段文字之一時，讓另一段跟著改變：修改元素的開始標籤時，結束標籤會一起改。游標離開該段、結束輸入，或輸入的內容不再是該段能有的內容（例如標籤名稱裡的空白）時就停止。這三個選項分頁都可以有自己的值。
 
 `(set-option 'theme "Catppuccin Mocha")` 讓視窗使用該主題的顏色（包括文字與語法上色），不論系統外觀為何；`'("Catppuccin Latte" "Catppuccin Mocha")` 指定一個淺色與一個深色主題，依系統外觀切換；設為 `nil` 則回到 med 內建的淺色與深色主題。主題來自設定目錄下 `themes/` 中的檔案，採用 gpui-component 的主題格式，在啟動時讀取，檔案變更時也會重新讀取。`examples/themes/catppuccin.json` 包含 Catppuccin 的 Latte 與 Mocha，依其調色盤製作（<https://github.com/catppuccin/palette>，MIT 授權），`:install_default_config` 會把它寫到該處。
 
@@ -144,11 +153,13 @@ flash.nvim 的其他功能也使用同樣的標記：
 (set-option 'font-size 16)                    ; 另有 font-family、下方的字型設定、
                                               ; terminal-split、lsp、key-timeout、
                                               ; auto-pairs、format-on-save、
-                                              ; code-actions-on-save、tab-width、
+                                              ; code-actions-on-save、format-on-type、
+                                              ; tab-width、
                                               ; relative-number、scroll-off、cursor-line、
                                               ; color-column、wrap、inlay-hints、
                                               ; code-lens、
-                                              ; semantic-tokens、indent-guides、
+                                              ; semantic-tokens、document-colors、
+                                              ; linked-editing、indent-guides、
                                               ; sticky-scroll、
                                               ; git-gutter、undo-file、theme、
                                               ; project-env、med-examples-dir
@@ -188,7 +199,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 分頁的表所綁定的鍵會立即執行，即使模式的表中有以它開頭的較長綁定。`:workspace.reload_init` 會重新執行該檔案；檔案中的錯誤會連同行號顯示在狀態列。重新執行之前，會先忘掉程式做過的一切：定義的名稱、指令、綁定的所有鍵、panel、hook、計時器、顏色和語言伺服器；選項也會回到程式設定之前的值。所以從檔案裡刪掉的一行，效果也會跟著消失。程式開出來的分頁會保留程式給它的東西（鍵表、`:w` 要做的事、自己的選項和標記），而且用到的是檔案重新定義之後的程式。
 
-分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`code-lens`、`semantic-tokens`、`indent-guides`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
+分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`format-on-type`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`code-lens`、`semantic-tokens`、`document-colors`、`linked-editing`、`indent-guides`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
 
 ```lisp
 (set-buffer-option 'tab-width 8)            ; 目前顯示的分頁自己的值

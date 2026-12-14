@@ -116,6 +116,16 @@ pub struct Settings {
     /// Draw each token as the language server tells what it is, over what
     /// the syntax tree makes of it.
     pub semantic_tokens: bool,
+    /// Draw a color written in the text in that color, where the
+    /// language server finds any.
+    pub document_colors: bool,
+    /// While typing in a part of the text that the language server says
+    /// is to be the same as another, as the two tags of an element, have
+    /// the other follow.
+    pub linked_editing: bool,
+    /// Have the language server set right what was just typed, after the
+    /// characters it names: the indent of a line after `}` or a new line.
+    pub format_on_type: bool,
     /// Draw a line down each step of the lines' indents, vim's
     /// indent-blankline.
     pub indent_guides: bool,
@@ -324,6 +334,9 @@ pub fn init(cx: &mut App) {
         inlay_hints: false,
         code_lens: false,
         semantic_tokens: true,
+        document_colors: true,
+        linked_editing: false,
+        format_on_type: false,
         indent_guides: false,
         sticky_scroll: false,
         // Turned on by `run`: tests must not start git for every file.

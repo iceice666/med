@@ -186,6 +186,13 @@ const LENS_DELAY: Duration = Duration::from_millis(400);
 
 /// What stands between a line and its lenses, and how much of them is
 /// shown at most.
+/// How long the text is still before the server is asked for its colors,
+/// or for what can be folded of it.
+const COLORS_DELAY: Duration = Duration::from_millis(300);
+/// A file of more lines than this is asked for the tokens of the lines
+/// on screen and a screen on each side, by a server that can tell those
+/// of a part: all of them would be long in coming.
+const TOKENS_PART_LINES: usize = 5000;
 const LENS_GAP: &str = "    ";
 const LENS_CHARS: usize = 120;
 
@@ -313,6 +320,30 @@ struct StickyHeader {
     row: usize,
     /// Where it was drawn, in window coordinates.
     bounds: Bounds<Pixels>,
+}
+
+/// A selection grown part by part through what a server said is around
+/// a place.
+struct Grown {
+    /// The version of the text it said it of.
+    version: u64,
+    /// The parts, the smallest first, each in the next.
+    around: Vec<Range<usize>>,
+    /// What was selected before each part taken, and where the cursor
+    /// was, the last first to go back to.
+    from: Vec<(Option<(usize, usize)>, usize)>,
+    /// What is selected now, if it was selected here.
+    now: Option<(usize, usize)>,
+}
+
+/// Parts of the text that are to hold the same text, as a server said:
+/// the two tags of an element. While one is typed in, the others follow.
+struct Linked {
+    /// The parts, the one typed in first.
+    ranges: Vec<Range<usize>>,
+    /// What all of their text is to be like, when the server says: once
+    /// it is not, they follow no more.
+    pattern: Option<regex::Regex>,
 }
 
 struct CompletionMenu {
@@ -479,6 +510,20 @@ struct Signature {
 
 /// Replace what `edits` say in `buf`, as one step to undo, and say how
 /// many changed anything and where a cursor at `cursor` ends up.
+/// Where in a file a link to it leads, from what comes after the `#` of
+/// its address: a line and maybe a column, both from 1, as `L12`, `12,5`
+/// or `L12C5`. The top of the file with none.
+fn link_position(fragment: Option<&str>) -> lsp::Position {
+    let fragment = fragment.unwrap_or_default();
+    let mut numbers = fragment
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u32>().ok());
+    let line = numbers.next().unwrap_or(1);
+    let column = numbers.next().unwrap_or(1);
+    lsp::Position::new(line.saturating_sub(1), column.saturating_sub(1))
+}
+
 pub(crate) fn apply_edits(
     buf: &mut Buffer,
     edits: &[lsp::TextEdit],
@@ -634,6 +679,29 @@ pub struct Editor {
     /// has any, its code lenses: the start of the line, and their titles
     /// as they are shown after it. In order.
     lenses: Vec<(usize, String)>,
+    /// What a server said is around a place, while it is being selected
+    /// part by part: see [`Editor::select_larger`].
+    grown: Option<Grown>,
+    /// The colors written in the text, as a server found them, each with
+    /// where it is written; the version of the text they were last asked
+    /// for, and the asking.
+    doc_colors: Vec<(Range<usize>, lsp::Color)>,
+    colors_asked: Option<u64>,
+    colors_task: Option<Task<()>>,
+    /// What a server said can be folded, as first and last lines, and
+    /// the version of the text it said it of: for a file with no syntax
+    /// tree to tell.
+    server_folds: Option<(u64, Vec<(usize, usize)>)>,
+    folds_asked: Option<u64>,
+    folds_task: Option<Task<()>>,
+    /// The parts of the text that follow the one being typed in, as a
+    /// server said; the text's version and the cursor they were last
+    /// asked for, and the asking.
+    linked: Option<Linked>,
+    linked_asked: Option<(u64, usize)>,
+    linked_task: Option<Task<()>>,
+    /// A server setting right what was just typed.
+    typed_task: Option<Task<()>>,
     lenses_asked: Option<u64>,
     lenses_task: Option<Task<()>>,
     /// Whether they are drawn, as the view was last laid out.
@@ -659,6 +727,9 @@ pub struct Editor {
     semantic_data: Vec<u32>,
     semantic_result: Option<(ServerName, String)>,
     tokens_asked: Option<u64>,
+    /// When the tokens kept are those of a part of the file only: the
+    /// version of the text they are of, and its first and last line.
+    tokens_part: Option<(u64, usize, usize)>,
     tokens_task: Option<Task<()>>,
     /// What programs marked on the text, by the group they gave.
     decorations: Vec<(SharedString, Vec<Decoration>)>,
@@ -792,6 +863,9 @@ pub struct BufferOptions {
     pub inlay_hints: Option<bool>,
     pub code_lens: Option<bool>,
     pub semantic_tokens: Option<bool>,
+    pub document_colors: Option<bool>,
+    pub linked_editing: Option<bool>,
+    pub format_on_type: Option<bool>,
     pub indent_guides: Option<bool>,
     pub sticky_scroll: Option<bool>,
     pub git_gutter: Option<bool>,
@@ -1246,6 +1320,17 @@ impl Editor {
             diagnostics: Vec::new(),
             inlay_hints: Vec::new(),
             lenses: Vec::new(),
+            grown: None,
+            doc_colors: Vec::new(),
+            colors_asked: None,
+            colors_task: None,
+            server_folds: None,
+            folds_asked: None,
+            folds_task: None,
+            linked: None,
+            linked_asked: None,
+            linked_task: None,
+            typed_task: None,
             lenses_asked: None,
             lenses_task: None,
             show_lenses: false,
@@ -1260,6 +1345,7 @@ impl Editor {
             semantic_data: Vec::new(),
             semantic_result: None,
             tokens_asked: None,
+            tokens_part: None,
             tokens_task: None,
             decorations: Vec::new(),
             completion: None,
@@ -2352,6 +2438,306 @@ impl Editor {
             .collect()
     }
 
+    // ---- the colors written in the text ---------------------------------
+
+    pub(crate) fn document_colors_on(&self, cx: &App) -> bool {
+        self.options.document_colors.unwrap_or_else(|| {
+            cx.try_global::<Settings>()
+                .is_none_or(|s| s.document_colors)
+        })
+    }
+
+    /// Ask the server for the colors written in the text, once the text
+    /// has been still a moment, if they are not known for this version of
+    /// it and a server finds any. Drawing asks.
+    pub fn request_colors(&mut self, cx: &mut Context<Self>) {
+        if !self.document_colors_on(cx) {
+            self.doc_colors.clear();
+            self.colors_asked = None;
+            return;
+        }
+        let version = self.buf.version();
+        if self.colors_task.is_some() || self.colors_asked == Some(version) {
+            return;
+        }
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        if !lsp.read(cx).finds_colors(path) {
+            return;
+        }
+        self.colors_asked = Some(version);
+        self.colors_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COLORS_DELAY).await;
+            let request = this.update(cx, |this, cx| {
+                let (lsp, path) = (this.lsp.as_ref()?, this.path.as_ref()?);
+                if this.buf.version() != version {
+                    return None;
+                }
+                lsp.read(cx).document_colors(path)
+            });
+            let colors = match request.ok().flatten() {
+                Some(request) => request.await.ok(),
+                None => None,
+            };
+            this.update(cx, |this, cx| {
+                this.colors_task = None;
+                match colors {
+                    Some(colors) if this.buf.version() == version => {
+                        this.doc_colors = colors
+                            .iter()
+                            .map(|found| {
+                                let (start, end) = (found.range.start, found.range.end);
+                                let range = this.offset_from_lsp(start)..this.offset_from_lsp(end);
+                                (range, found.color)
+                            })
+                            .filter(|(range, _)| range.start < range.end)
+                            .collect();
+                        cx.notify();
+                    }
+                    // The text changed under them: ask again later.
+                    _ => this.colors_asked = None,
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// The colors a server found in the text: what each is written as,
+    /// and how much of red, green and blue it has, and how solid it is,
+    /// each out of 255.
+    pub fn color_texts(&self) -> Vec<(String, [u8; 4])> {
+        let part = |amount: f32| (amount.clamp(0., 1.) * 255.).round() as u8;
+        self.doc_colors
+            .iter()
+            .map(|(range, color)| {
+                let parts = [color.red, color.green, color.blue, color.alpha].map(part);
+                (self.buf.slice_string(range.clone()), parts)
+            })
+            .collect()
+    }
+
+    // ---- what the server says can be folded ---------------------------------
+
+    /// Ask the server what can be folded of the text, once the text has
+    /// been still a moment, if that is not known for this version of it.
+    /// Only for a file with no syntax tree, which says it better and at
+    /// once. Drawing asks.
+    pub fn request_folds(&mut self, cx: &mut Context<Self>) {
+        let version = self.buf.version();
+        if self.syntax.is_some() || self.folds_task.is_some() || self.folds_asked == Some(version) {
+            return;
+        }
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        if !lsp.read(cx).folds(path) {
+            return;
+        }
+        self.folds_asked = Some(version);
+        self.folds_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COLORS_DELAY).await;
+            let request = this.update(cx, |this, cx| {
+                let (lsp, path) = (this.lsp.as_ref()?, this.path.as_ref()?);
+                if this.buf.version() != version {
+                    return None;
+                }
+                lsp.read(cx).folding_ranges(path)
+            });
+            let found = match request.ok().flatten() {
+                Some(request) => request.await.ok(),
+                None => None,
+            };
+            this.update(cx, |this, _| {
+                this.folds_task = None;
+                match found {
+                    Some(found) if this.buf.version() == version => {
+                        let last = this.buf.last_line();
+                        let mut folds: Vec<(usize, usize)> = found
+                            .iter()
+                            .map(|&(first, end)| (first as usize, (end as usize).min(last)))
+                            .filter(|(first, end)| first < end)
+                            .collect();
+                        folds.sort();
+                        folds.dedup();
+                        this.server_folds = Some((version, folds));
+                    }
+                    _ => this.folds_asked = None,
+                }
+            })
+            .ok();
+        }));
+    }
+
+    // ---- parts of the text that follow the one typed in --------------------
+
+    pub(crate) fn linked_editing_on(&self, cx: &App) -> bool {
+        self.options.linked_editing.unwrap_or_else(|| {
+            cx.try_global::<Settings>()
+                .is_some_and(|s| s.linked_editing)
+        })
+    }
+
+    /// While text is typed: ask the server which other parts of the text
+    /// are to be the same as the one the cursor is in, unless that is
+    /// known. They are forgotten once the cursor leaves it, or typing
+    /// ends. Drawing asks.
+    pub fn request_linked(&mut self, cx: &mut Context<Self>) {
+        if self.vim.mode != Mode::Insert || !self.linked_editing_on(cx) {
+            self.linked = None;
+            self.linked_asked = None;
+            self.linked_task = None;
+            return;
+        }
+        let cursor = self.vim.cursor;
+        if let Some(linked) = &self.linked {
+            let typed = &linked.ranges[0];
+            if typed.start <= cursor && cursor <= typed.end {
+                return;
+            }
+            self.linked = None;
+        }
+        let key = (self.buf.version(), cursor);
+        if self.linked_asked == Some(key) {
+            return;
+        }
+        self.linked_asked = Some(key);
+        self.linked_task = None;
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let position = self.lsp_position(cursor);
+        let Some(request) = lsp.read(cx).linked_editing_ranges(path, position) else {
+            return;
+        };
+        self.linked_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Some(found)) = request.await else {
+                return;
+            };
+            this.update(cx, |this, _| {
+                if (this.buf.version(), this.vim.cursor) != key || this.vim.mode != Mode::Insert {
+                    return;
+                }
+                let mut ranges: Vec<Range<usize>> = found
+                    .ranges
+                    .iter()
+                    .map(|range| this.offset_from_lsp(range.start)..this.offset_from_lsp(range.end))
+                    .collect();
+                let typed = ranges
+                    .iter()
+                    .position(|range| range.start <= cursor && cursor <= range.end);
+                let Some(typed) = typed.filter(|_| ranges.len() > 1) else {
+                    return;
+                };
+                ranges.swap(0, typed);
+                // All of the text is to be like it, not a part.
+                let pattern = found
+                    .word_pattern
+                    .and_then(|pattern| regex::Regex::new(&format!("^(?:{pattern})$")).ok());
+                this.linked = Some(Linked { ranges, pattern });
+            })
+            .ok();
+        }));
+    }
+
+    /// The text of the parts that follow the one typed in, that one
+    /// first: for tests.
+    pub fn linked_texts(&self) -> Option<Vec<String>> {
+        let linked = self.linked.as_ref()?;
+        Some(
+            linked
+                .ranges
+                .iter()
+                .map(|range| self.buf.slice_string(range.clone()))
+                .collect(),
+        )
+    }
+
+    /// Make the parts that follow the one typed in have its text, if they
+    /// do not. Whether there was anything to do. Once the text typed is
+    /// no longer what such a part can hold, as with a space in the name
+    /// of a tag, they follow no more.
+    fn mirror_linked(&mut self) -> bool {
+        let Some(linked) = &self.linked else {
+            return false;
+        };
+        let len = self.buf.len_chars();
+        if linked.ranges.iter().any(|range| range.end > len) {
+            self.linked = None;
+            return false;
+        }
+        let text = self.buf.slice_string(linked.ranges[0].clone());
+        let fits = match &linked.pattern {
+            Some(pattern) => pattern.is_match(&text),
+            None => !text.chars().any(char::is_whitespace),
+        };
+        if !fits {
+            self.linked = None;
+            return false;
+        }
+        let mut stale: Vec<Range<usize>> = linked.ranges[1..]
+            .iter()
+            .filter(|range| self.buf.slice_string((*range).clone()) != text)
+            .cloned()
+            .collect();
+        if stale.is_empty() {
+            return false;
+        }
+        // The last first, for the ones before to stay where they are.
+        stale.sort_by_key(|range| std::cmp::Reverse(range.start));
+        let len = text.chars().count() as isize;
+        for range in stale {
+            if range.end <= self.vim.cursor {
+                let cursor = self.vim.cursor as isize + len - range.len() as isize;
+                self.vim.cursor = cursor.max(0) as usize;
+            }
+            self.buf.edit(range, &text);
+        }
+        true
+    }
+
+    // ---- what was just typed, set right by the server ----------------------
+
+    pub(crate) fn format_on_type_on(&self, cx: &App) -> bool {
+        self.options.format_on_type.unwrap_or_else(|| {
+            cx.try_global::<Settings>()
+                .is_some_and(|s| s.format_on_type)
+        })
+    }
+
+    /// After `c` was typed: have the server that asked to be asked after
+    /// it set the text right, as the indent of the line after a `}`.
+    /// Its edits are made only if nothing more was typed meanwhile.
+    fn format_typed(&mut self, c: char, cx: &mut Context<Self>) {
+        if self.vim.mode != Mode::Insert || !self.format_on_type_on(cx) {
+            return;
+        }
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let lsp = lsp.read(cx);
+        if !lsp.formats_after(path, c) {
+            return;
+        }
+        let position = self.lsp_position(self.vim.cursor);
+        let (width, spaces) = (self.tab_width(cx) as u32, self.vim_lang.expand_tab);
+        let Some(request) = lsp.on_type_formatting(path, position, c, width, spaces) else {
+            return;
+        };
+        let version = self.buf.version();
+        self.typed_task = Some(cx.spawn(async move |this, cx| {
+            let edits = request.await.ok().flatten().unwrap_or_default();
+            this.update(cx, |this, cx| {
+                let same = this.buf.version() == version && this.vim.mode == Mode::Insert;
+                if same && !edits.is_empty() {
+                    this.apply_text_edits(&edits, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     // ---- the tokens the language server tells apart ----------------------
 
     pub(crate) fn semantic_tokens_on(&self, cx: &App) -> bool {
@@ -2370,6 +2756,17 @@ impl Editor {
             return;
         }
         let version = self.buf.version();
+        // Those of a part are asked for again once the screen shows
+        // lines outside it.
+        if let Some((of, first, last)) = self.tokens_part
+            && of == version
+            && self.tokens_asked == Some(version)
+        {
+            let (top, bottom) = self.visible_lines();
+            if top < first || bottom > last {
+                self.tokens_asked = None;
+            }
+        }
         if self.tokens_task.is_some() || self.tokens_asked == Some(version) || self.lsp.is_none() {
             return;
         }
@@ -2378,6 +2775,7 @@ impl Editor {
             cx.background_executor()
                 .timer(Duration::from_millis(300))
                 .await;
+            let mut lines = (0, 0);
             let request = this.update(cx, |this, cx| {
                 if this.buf.version() != version {
                     return None;
@@ -2387,7 +2785,24 @@ impl Editor {
                     .semantic_result
                     .as_ref()
                     .map(|(server, id)| (&**server, id.as_str()));
-                lsp.read(cx).semantic_tokens(path, previous)
+                // The part a server would be asked about, if it is asked
+                // about a part: the whole of a file that is not long.
+                let last_line = this.buf.last_line();
+                let all = this.buf.line_count() <= TOKENS_PART_LINES;
+                lines = match all {
+                    true => (0, last_line),
+                    false => {
+                        let (top, bottom) = this.visible_lines();
+                        let screen = bottom - top + 1;
+                        (top.saturating_sub(screen), (bottom + screen).min(last_line))
+                    }
+                };
+                let end = match lines.1 < last_line {
+                    true => lsp::Position::new(lines.1 as u32 + 1, 0),
+                    false => this.lsp_position(this.buf.max_offset()),
+                };
+                let part = lsp::Range::new(lsp::Position::new(lines.0 as u32, 0), end);
+                lsp.read(cx).semantic_tokens(path, previous, part, all)
             });
             // Changed meanwhile, or no server to ask yet: later, still
             // only what changed since the last answer.
@@ -2404,6 +2819,8 @@ impl Editor {
                 this.tokens_task = None;
                 match answer {
                     Some(answer) => {
+                        let part = matches!(answer.tokens, SemanticTokens::Part { .. });
+                        this.tokens_part = part.then_some((version, lines.0, lines.1));
                         if this.take_tokens(version, answer) {
                             cx.notify();
                         }
@@ -2437,6 +2854,11 @@ impl Editor {
             SemanticTokens::Changes { result_id, edits } => {
                 crate::lsp::apply_token_edits(&mut self.semantic_data, &edits);
                 result_id
+            }
+            // Of a part there is no saying later what changed.
+            SemanticTokens::Part { data } => {
+                self.semantic_data = data;
+                None
             }
             SemanticTokens::None => {
                 self.semantic_result = None;
@@ -2743,6 +3165,7 @@ impl Editor {
         } else if shown {
             self.request_signature(SignatureFor::Changed, cx);
         }
+        self.format_typed(last, cx);
         if is_trigger {
             // What was on offer before it is for another place.
             self.completion = None;
@@ -2788,9 +3211,16 @@ impl Editor {
     // lines indented further where there is no tree.
 
     /// What can be folded, as first and last lines, in the order they start.
-    fn foldable(&self) -> Vec<(usize, usize)> {
+    pub fn foldable(&self) -> Vec<(usize, usize)> {
         if let Some(syntax) = &self.syntax {
             return syntax.folds(&self.buf);
+        }
+        // What a server said of the text as it is now, before the guess
+        // from the indents.
+        if let Some((version, folds)) = &self.server_folds
+            && *version == self.buf.version()
+        {
+            return folds.clone();
         }
         let tab = self.vim_lang.tab_width;
         crate::syntax::indent_folds(
@@ -3156,6 +3586,10 @@ impl Editor {
     /// screen, repaint.
     fn after_change(&mut self, cx: &mut Context<Self>) {
         self.keep_preview_text(cx);
+        // Parts of the text follow another only while it is typed in.
+        if self.vim.mode != Mode::Insert {
+            self.linked = None;
+        }
         // What `Tab` went through, and what was being composed, were for
         // the command line just closed.
         if self.vim.cmdline().is_none() {
@@ -3174,6 +3608,7 @@ impl Editor {
             if let Some(syntax) = &mut self.syntax {
                 syntax.update(&self.buf, &edits);
             }
+            let mut typed_in_linked = false;
             for edit in &edits {
                 for d in &mut self.diagnostics {
                     shift_range(&mut d.start, &mut d.end, edit);
@@ -3185,6 +3620,28 @@ impl Editor {
                 for (start, _) in &mut self.lenses {
                     let mut end = *start;
                     shift_range(start, &mut end, edit);
+                }
+                // A color the edit touches is no longer known; those
+                // after it move with the text.
+                let moved = edit.new_end_char as isize - edit.old_end_char as isize;
+                self.doc_colors.retain_mut(|(range, _)| {
+                    if range.end <= edit.start_char {
+                        true
+                    } else if range.start >= edit.old_end_char {
+                        range.start = (range.start as isize + moved) as usize;
+                        range.end = (range.end as isize + moved) as usize;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if let Some(linked) = &mut self.linked {
+                    let typed = &linked.ranges[0];
+                    typed_in_linked |=
+                        edit.start_char >= typed.start && edit.old_end_char <= typed.end;
+                    for (at, range) in linked.ranges.iter_mut().enumerate() {
+                        shift_place(range, edit, at == 0);
+                    }
                 }
                 for (_, group) in &mut self.decorations {
                     for d in group {
@@ -3244,7 +3701,8 @@ impl Editor {
             }
             // The other ranges of the place typed in follow it: more edits,
             // seen to in turn.
-            if !self.mirror_snippet() {
+            let followed = typed_in_linked && self.mirror_linked();
+            if !self.mirror_snippet() && !followed {
                 break;
             }
         }
@@ -3455,6 +3913,32 @@ impl Editor {
             return;
         };
         let what = if incoming { "callers" } else { "calls" };
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let found = request.await;
+            this.update(cx, |_, cx| match found {
+                Ok(places) if places.is_empty() => {
+                    cx.emit(EditorEvent::Message(format!("No {what} found")))
+                }
+                Ok(places) => cx.emit(EditorEvent::Locations { what, places }),
+                Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
+            })
+            .ok();
+        }));
+    }
+
+    /// List what the type under the cursor is made from, or what is made
+    /// from it, to go to one.
+    fn show_types(&mut self, supertypes: bool, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let position = self.lsp_position(self.vim.cursor);
+        let Some(request) = lsp.read(cx).types(path, position, supertypes) else {
+            let none = "No language server says what types are made from";
+            cx.emit(EditorEvent::Message(none.into()));
+            return;
+        };
+        let what = if supertypes { "supertypes" } else { "subtypes" };
         self.request_task = Some(cx.spawn(async move |this, cx| {
             let found = request.await;
             this.update(cx, |_, cx| match found {
@@ -3783,11 +4267,33 @@ impl Editor {
             .formatting(path, width as u32, self.vim_lang.expand_tab)
     }
 
-    /// Have the language server format the file.
+    /// Have the language server format the file, or what is selected of
+    /// it: then the selection is left, the cursor where it starts.
     fn format(&mut self, cx: &mut Context<Self>) {
-        let Some(request) = self.formatting_request(cx) else {
-            cx.emit(EditorEvent::Message("No language server".into()));
-            return;
+        use futures::future::Either;
+        let selected = self.vim.selection(&self.buf);
+        let request = match selected {
+            Some((start, end)) => {
+                let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+                    return;
+                };
+                let range = lsp::Range::new(self.lsp_position(start), self.lsp_position(end));
+                let (width, spaces) = (self.tab_width(cx) as u32, self.vim_lang.expand_tab);
+                let lsp = lsp.read(cx);
+                let Some(request) = lsp.range_formatting(path, range, width, spaces) else {
+                    let none = "No language server formats a part of a file";
+                    cx.emit(EditorEvent::Message(none.into()));
+                    return;
+                };
+                Either::Left(request)
+            }
+            None => match self.formatting_request(cx) {
+                Some(request) => Either::Right(request),
+                None => {
+                    cx.emit(EditorEvent::Message("No language server".into()));
+                    return;
+                }
+            },
         };
         let version = self.buf.version();
         self.request_task = Some(cx.spawn(async move |this, cx| {
@@ -3796,13 +4302,243 @@ impl Editor {
                 let message = match result {
                     // What it formatted is no longer what is here.
                     Ok(_) if this.buf.version() != version => return,
-                    Ok(edits) => match this.apply_text_edits(&edits.unwrap_or_default(), cx) {
-                        0 => "Already formatted".to_string(),
-                        _ => "Formatted".to_string(),
-                    },
+                    Ok(edits) => {
+                        if let Some((start, _)) = selected.filter(|_| this.vim.mode.is_visual()) {
+                            this.vim.set_cursor(start, &this.buf);
+                        }
+                        match this.apply_text_edits(&edits.unwrap_or_default(), cx) {
+                            0 => "Already formatted".to_string(),
+                            _ => "Formatted".to_string(),
+                        }
+                    }
                     Err(error) => format!("{error:#}"),
                 };
                 cx.emit(EditorEvent::Message(message));
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    // ---- what is around the cursor, to select -----------------------------
+
+    /// Select the next part around what is selected, or around the
+    /// cursor, as the language server sees the text: a name, the call it
+    /// is in, the statement, the function. The server is asked once, and
+    /// what it said is gone through for as long as the selection is the
+    /// one made here.
+    fn select_larger(&mut self, cx: &mut Context<Self>) {
+        if self.grow_selection(cx) {
+            return;
+        }
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let cursor = self.vim.cursor;
+        let position = self.lsp_position(cursor);
+        let Some(request) = lsp.read(cx).selection_ranges(path, position) else {
+            let none = "No language server says what is around the cursor";
+            cx.emit(EditorEvent::Message(none.into()));
+            return;
+        };
+        let version = self.buf.version();
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            this.update(cx, |this, cx| {
+                if this.buf.version() != version || this.vim.cursor != cursor {
+                    return;
+                }
+                let ranges = match answer {
+                    Ok(ranges) => ranges,
+                    Err(error) => {
+                        cx.emit(EditorEvent::Message(format!("{error:#}")));
+                        return;
+                    }
+                };
+                let around = ranges
+                    .iter()
+                    .map(|range| this.offset_from_lsp(range.start)..this.offset_from_lsp(range.end))
+                    .filter(|range| range.start < range.end)
+                    .collect();
+                this.grown = Some(Grown {
+                    version,
+                    around,
+                    from: Vec::new(),
+                    now: None,
+                });
+                if !this.grow_selection(cx) {
+                    cx.emit(EditorEvent::Message("Nothing more to select".into()));
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Select the next part of what the server said that holds all that
+    /// is selected and more. Whether what it said is still of use: it is
+    /// not once the text or the selection has changed.
+    fn grow_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let selected = self.vim.selection(&self.buf);
+        let cursor = self.vim.cursor;
+        let Some(grown) = &mut self.grown else {
+            return false;
+        };
+        // Just asked for, it is of what is selected now, whatever that is.
+        let fresh = grown.from.is_empty() && grown.now.is_none();
+        if grown.version != self.buf.version() || !(fresh || grown.now == selected) {
+            self.grown = None;
+            return false;
+        }
+        let (start, end) = selected.unwrap_or((cursor, cursor));
+        let next = grown.around.iter().find(|range| {
+            range.start <= start && end <= range.end && (range.start, range.end) != (start, end)
+        });
+        let Some(next) = next.cloned() else {
+            // Kept: a smaller part can still be gone back to.
+            return !fresh && {
+                cx.emit(EditorEvent::Message("Nothing more to select".into()));
+                true
+            };
+        };
+        grown.from.push((selected, cursor));
+        self.vim
+            .select(next.start, next.end - 1, false, &mut self.buf);
+        // As the engine has it, which for a part that ends a line is
+        // not to the offset asked for.
+        let now = self.vim.selection(&self.buf);
+        if let Some(grown) = &mut self.grown {
+            grown.now = now;
+        }
+        self.after_change(cx);
+        cx.notify();
+        true
+    }
+
+    /// Go back to what was selected before the last [`select_larger`]
+    /// (Self::select_larger), or to no selection before the first.
+    fn select_smaller(&mut self, cx: &mut Context<Self>) {
+        let selected = self.vim.selection(&self.buf);
+        let version = self.buf.version();
+        let before = self
+            .grown
+            .as_mut()
+            .filter(|grown| grown.version == version && grown.now == selected)
+            .and_then(|grown| grown.from.pop());
+        let Some((before, cursor)) = before else {
+            cx.emit(EditorEvent::Message("Nothing smaller to select".into()));
+            return;
+        };
+        match before {
+            Some((start, end)) => self.vim.select(start, end - 1, false, &mut self.buf),
+            None => self.vim.set_cursor(cursor, &self.buf),
+        }
+        let now = self.vim.selection(&self.buf);
+        if let Some(grown) = &mut self.grown {
+            grown.now = now;
+            // Back where it began: the next larger asks again.
+            if grown.from.is_empty() {
+                self.grown = None;
+            }
+        }
+        self.after_change(cx);
+        cx.notify();
+    }
+
+    /// What is selected, as offsets: for tests.
+    pub fn selected(&self) -> Option<(usize, usize)> {
+        self.vim.selection(&self.buf)
+    }
+
+    // ---- where the text leads ---------------------------------------------
+
+    /// Go where the text under the cursor leads, as the language server
+    /// sees it: the file it names is opened, or the page in the browser.
+    /// With the cursor on none, the first after it on its line is taken.
+    fn open_link(&mut self, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (self.lsp.clone(), self.path.clone()) else {
+            return;
+        };
+        let Some(request) = lsp.read(cx).document_links(&path) else {
+            let none = "No language server says where the text leads";
+            cx.emit(EditorEvent::Message(none.into()));
+            return;
+        };
+        let cursor = self.vim.cursor;
+        let version = self.buf.version();
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let links = match request.await {
+                Ok(links) => links.unwrap_or_default(),
+                Err(error) => {
+                    this.update(cx, |_, cx| {
+                        cx.emit(EditorEvent::Message(format!("{error:#}")))
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let link = this.update(cx, |this, _| {
+                if this.buf.version() != version || this.vim.cursor != cursor {
+                    return None;
+                }
+                let line_end = this.buf.line_end(this.buf.line_of(cursor));
+                let mut on_line: Vec<(Range<usize>, lsp::DocumentLink)> = links
+                    .into_iter()
+                    .map(|link| {
+                        let (start, end) = (link.range.start, link.range.end);
+                        (this.offset_from_lsp(start)..this.offset_from_lsp(end), link)
+                    })
+                    .filter(|(range, _)| range.end > cursor && range.start <= line_end)
+                    .collect();
+                on_line.sort_by_key(|(range, _)| range.start);
+                Some(on_line.into_iter().next().map(|(_, link)| link))
+            });
+            let Ok(Some(link)) = link else {
+                return;
+            };
+            let Some(mut link) = link else {
+                this.update(cx, |_, cx| {
+                    cx.emit(EditorEvent::Message("Nothing here leads anywhere".into()))
+                })
+                .ok();
+                return;
+            };
+            // Where it leads may be said only when asked for.
+            if link.target.is_none() {
+                let resolve =
+                    lsp.read_with(cx, |lsp, _| lsp.resolve_document_link(&path, link.clone()));
+                if let Some(resolve) = resolve
+                    && let Ok(whole) = resolve.await
+                {
+                    link = whole;
+                }
+            }
+            this.update(cx, |this, cx| {
+                if this.buf.version() != version || this.vim.cursor != cursor {
+                    return;
+                }
+                let Some(target) = link.target else {
+                    cx.emit(EditorEvent::Message("Nothing here leads anywhere".into()));
+                    return;
+                };
+                let scheme = target.scheme().map(|s| s.as_str().to_ascii_lowercase());
+                match scheme.as_deref() {
+                    Some("file") => match uri_to_path(&target) {
+                        Some(path) => {
+                            let position = link_position(target.fragment().map(|f| f.as_str()));
+                            cx.emit(EditorEvent::PushJump(cursor));
+                            cx.emit(EditorEvent::OpenLocation { path, position });
+                        }
+                        None => cx.emit(EditorEvent::Message(format!(
+                            "{}: not a file of this machine",
+                            target.as_str()
+                        ))),
+                    },
+                    Some("http" | "https" | "mailto") => cx.open_url(target.as_str()),
+                    _ => cx.emit(EditorEvent::Message(format!(
+                        "{}: med does not open that",
+                        target.as_str()
+                    ))),
+                }
             })
             .ok();
         }));
@@ -4758,7 +5494,11 @@ impl Editor {
                 Key::BackTab if self.vim.mode == Mode::Insert => Key::Tab,
                 key => key,
             };
+            let new_line = matches!(key, Key::Enter) && self.vim.mode == Mode::Insert;
             self.handle_key(key, cx);
+            if new_line {
+                self.format_typed('\n', cx);
+            }
         }
     }
 
@@ -5242,6 +5982,28 @@ impl Editor {
                     });
                 }
             }
+        }
+        // A color written in the text is drawn in it, its letters in
+        // whichever of black and white shows on it.
+        if self.document_colors_on(cx) {
+            marks.extend(self.doc_colors.iter().map(|(range, color)| {
+                let light = 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue > 0.5;
+                let bg = Rgba {
+                    r: color.red,
+                    g: color.green,
+                    b: color.blue,
+                    a: color.alpha,
+                };
+                Mark {
+                    start: range.start,
+                    end: range.end,
+                    whole_line: false,
+                    sign: None,
+                    text: None,
+                    bg: Some(bg.into()),
+                    color: Some(if light { gpui::black() } else { gpui::white() }),
+                }
+            }));
         }
         // The places of the name under the cursor: brighter where it is
         // written.
@@ -6292,6 +7054,9 @@ impl Render for Editor {
         self.vim_lang.wrap = self.wrap_cells;
         self.request_hints(cx);
         self.request_lenses(cx);
+        self.request_colors(cx);
+        self.request_folds(cx);
+        self.request_linked(cx);
         self.request_tokens(cx);
         self.request_highlights(cx);
         self.request_git_diff(cx);
@@ -6678,6 +7443,31 @@ pub(crate) fn register(commands: &mut Commands) {
         E(|editor, _, cx| editor.show_calls(false, cx)),
     );
     commands.register(
+        "editor.supertypes",
+        "List what the type under the cursor is made from",
+        E(|editor, _, cx| editor.show_types(true, cx)),
+    );
+    commands.register(
+        "editor.subtypes",
+        "List what is made from the type under the cursor",
+        E(|editor, _, cx| editor.show_types(false, cx)),
+    );
+    commands.register(
+        "editor.select_larger",
+        "Select the next part around the selection, as the language server sees the text",
+        E(|editor, _, cx| editor.select_larger(cx)),
+    );
+    commands.register(
+        "editor.select_smaller",
+        "Go back to what was selected before editor.select_larger",
+        E(|editor, _, cx| editor.select_smaller(cx)),
+    );
+    commands.register(
+        "editor.open_link",
+        "Go where the text under the cursor leads, as the language server sees it",
+        E(|editor, _, cx| editor.open_link(cx)),
+    );
+    commands.register(
         "editor.document_symbols",
         "List the symbols of the file",
         E(|editor, _, cx| editor.document_symbols(cx)),
@@ -6744,7 +7534,7 @@ pub(crate) fn register(commands: &mut Commands) {
     );
     commands.register(
         "editor.format",
-        "Have the language server format the file",
+        "Have the language server format the file, or what is selected of it",
         E(|editor, _, cx| editor.format(cx)),
     );
     commands.register(
@@ -6786,6 +7576,19 @@ mod tests {
 
     /// A diagnostic says where it is from after its first line, and with
     /// all of it where to read of it and the other places it is about.
+    #[test]
+    fn where_in_a_file_a_link_leads() {
+        let at = |fragment| {
+            let position = super::link_position(fragment);
+            (position.line, position.character)
+        };
+        assert_eq!(at(None), (0, 0));
+        assert_eq!(at(Some("L12")), (11, 0));
+        assert_eq!(at(Some("12,5")), (11, 4));
+        assert_eq!(at(Some("L12C5")), (11, 4));
+        assert_eq!(at(Some("heading")), (0, 0));
+    }
+
     #[test]
     fn all_a_completion_says() {
         let item = |value: serde_json::Value| -> lsp::CompletionItem {
