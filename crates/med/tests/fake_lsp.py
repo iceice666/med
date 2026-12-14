@@ -62,6 +62,18 @@ as long as they are letters. After a ";" or a new line is typed it writes
 
 It tells the tokens of a part of a file, not of all of one: the first three
 characters of the first line of the part are a keyword.
+
+"fake-a" says it is rust-analyzer, and every other says it is clangd; each
+answers what is asked of that server alone. As rust-analyzer: the macro at
+a place is "m-of-NAME" and comes to "fn made_by_NAME() {}"; the page that
+tells of a place is "https://example.com/docs/NAME/LINE"; the module of a
+place is declared on the second line of the file; the Cargo.toml of a file
+is beside it; and one thing can be run at a place, "test by NAME", a cargo
+test with a name of two words. Told to read the project again, it says so
+as a command it ran, "reloaded", and then that it is not well; told to
+build the macros again, "rebuilt", and that it is well again. As clangd:
+the file that goes with one has its name with ".header" for what follows
+the last dot.
 """
 
 import json
@@ -138,7 +150,9 @@ while True:
     params = message.get("params") or {}
     if method == "initialize":
         seen["init"] = params.get("initializationOptions")
-        send({"jsonrpc": "2.0", "id": message["id"], "result": {"capabilities": {
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {"serverInfo": {
+            "name": "rust-analyzer" if NAME == "fake-a" else "clangd version 1",
+        }, "capabilities": {
             "textDocumentSync": 1,
             "codeActionProvider": {"resolveProvider": True},
             "diagnosticProvider": {"identifier": NAME + "-id",
@@ -405,6 +419,42 @@ while True:
         changes += 1
         send({"jsonrpc": "2.0", "id": "refresh",
               "method": "workspace/diagnostic/refresh"})
+    elif method == "rust-analyzer/expandMacro":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {
+            "name": "m-of-" + NAME, "expansion": "fn made_by_%s() {}\n\n" % WORD}})
+    elif method == "experimental/externalDocs":
+        send({"jsonrpc": "2.0", "id": message["id"],
+              "result": "https://example.com/docs/%s/%d" % (
+                  NAME, params["position"]["line"])})
+    elif method == "experimental/parentModule":
+        at = {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 3}}
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
+            "targetUri": params["textDocument"]["uri"],
+            "targetRange": at, "targetSelectionRange": at}]})
+    elif method == "experimental/openCargoToml":
+        start = {"line": 0, "character": 0}
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {
+            "uri": params["textDocument"]["uri"].rsplit("/", 1)[0] + "/Cargo.toml",
+            "range": {"start": start, "end": start}}})
+    elif method == "experimental/runnables":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [{
+            "label": "test by " + NAME, "kind": "cargo",
+            "args": {"cwd": "/somewhere", "workspaceRoot": "/elsewhere",
+                     "cargoArgs": ["test", "--package", "p"],
+                     "executableArgs": ["two words", "--exact"]}}]})
+    elif method in ("rust-analyzer/reloadWorkspace", "rust-analyzer/rebuildProcMacros"):
+        again = method.endswith("reloadWorkspace")
+        seen["ran"].append(["reloaded" if again else "rebuilt"])
+        send({"jsonrpc": "2.0", "id": message["id"], "result": None})
+        status = {"health": "ok", "quiescent": True}
+        if again:
+            status = {"health": "warning", "quiescent": True,
+                      "message": "%s is not well\nand more" % NAME}
+        send({"jsonrpc": "2.0", "method": "experimental/serverStatus", "params": status})
+        publish()
+    elif method == "textDocument/switchSourceHeader":
+        send({"jsonrpc": "2.0", "id": message["id"],
+              "result": params["uri"].rsplit(".", 1)[0] + ".header"})
     elif method == "shutdown":
         send({"jsonrpc": "2.0", "id": message["id"], "result": None})
     elif method == "exit":

@@ -3901,6 +3901,11 @@ fn programs_follow_the_keys_being_typed(cx: &mut TestAppContext) {
                (unbind 'normal "<Space>co")
                (unbind 'normal "<Space>cu")
                (unbind 'normal "<Space>cd")
+               (unbind 'normal "<Space>cm")
+               (unbind 'normal "<Space>cp")
+               (unbind 'normal "<Space>cr")
+               (unbind 'normal "<Space>ck")
+               (unbind 'normal "<Space>ch")
                (unbind 'normal "<Space>l")
                (unbind '(normal visual) "<Space>=")
                (unbind 'normal "<Space>r")
@@ -11378,4 +11383,41 @@ fn what_med_read_from_stdin_opens_in_a_tab_of_no_file(cx: &mut TestAppContext) {
     });
     assert_eq!(tab_titles(&theirs, vcx), ["[No Name]"]);
     assert_eq!(text(&theirs, vcx), "read\n");
+}
+
+#[gpui::test]
+fn shows_what_a_macro_comes_to_in_a_tab_of_rust(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let asked_from = ws.read_with(cx, |ws, _| ws.active_editor().cloned().unwrap());
+    let show = |code: &str, cx: &mut VisualTestContext| {
+        asked_from.update(cx, |_, cx| {
+            cx.emit(crate::editor::EditorEvent::Show {
+                name: crate::editor::MACRO_EXPANSION,
+                text: code.to_string(),
+                language: Some("rust"),
+            })
+        });
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let editor = ws.active_editor().unwrap().read(cx);
+            let tab = editor
+                .scratch
+                .as_ref()
+                .map(|scratch| scratch.name.to_string());
+            (ws.tabs().len(), tab, editor.language_name())
+        })
+    };
+
+    // A tab of its own, read as Rust though it is no file.
+    show("fn made() {}\n", cx);
+    assert_eq!(text(&ws, cx), "fn made() {}\n");
+    assert_eq!(shown(cx), (2, Some("macro expansion".into()), "rust"));
+
+    // The next macro asked about takes the tab over.
+    show("fn other() {}\n", cx);
+    assert_eq!(text(&ws, cx), "fn other() {}\n");
+    assert_eq!(shown(cx), (2, Some("macro expansion".into()), "rust"));
 }

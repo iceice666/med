@@ -141,6 +141,15 @@
 (bind 'normal "<Space>cu" "editor.supertypes")
 (bind 'normal "<Space>cd" "editor.subtypes")
 (bind 'normal "<Space>l" "editor.code_lens")
+; What one server alone is asked. rust-analyzer: what the macro under the
+; cursor comes to, where the module of the cursor is declared, what can
+; be run here, and the page that tells of the name under the cursor.
+; clangd: the header of a source file, or the source file of a header.
+(bind 'normal "<Space>cm" "editor.expand_macro")
+(bind 'normal "<Space>cp" "editor.parent_module")
+(bind 'normal "<Space>cr" "editor.runnables")
+(bind 'normal "<Space>ck" "editor.open_docs")
+(bind 'normal "<Space>ch" "editor.switch_source_header")
 ; The file, or the lines selected.
 (bind '(normal visual) "<Space>=" "editor.format")
 ; The selection grown to the next part around it, as the server sees the

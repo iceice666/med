@@ -2794,6 +2794,26 @@ impl Workspace {
                     self.set_message(format!("Could not run {command}"), cx);
                 }
             }
+            EditorEvent::OpenFile(path) => {
+                self.open_path(path, window, cx);
+            }
+            EditorEvent::OpenUrl(url) => {
+                cx.open_url(url);
+                self.set_message(format!("Opening {url}"), cx);
+            }
+            EditorEvent::Show {
+                name,
+                text,
+                language,
+            } => {
+                self.open_scratch(name, Some(text), None, window, cx);
+                if let (Some(language), Some(shown)) = (language, self.active_editor().cloned()) {
+                    shown.update(cx, |shown, cx| {
+                        shown.set_language(language);
+                        cx.notify();
+                    });
+                }
+            }
             EditorEvent::PushJump(offset) => {
                 if let Some(path) = editor.read(cx).path.clone() {
                     self.push_jump(path, *offset);

@@ -533,6 +533,29 @@ async fn scenario(
         return Err(format!("no variable fresh among the tokens: {texts:?}"));
     }
     println!("ok  semantic tokens");
+
+    // 15. The header that goes with the source file, which is asked of
+    //     clangd alone.
+    jumps.borrow_mut().clear();
+    run(&editor, cx, "editor.switch_source_header", "");
+    let at_header = || {
+        let jumps = jumps.borrow();
+        jumps
+            .last()
+            .is_some_and(|(path, ..)| path.ends_with("main.h"))
+    };
+    for _ in 0..200 {
+        if at_header() {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    if !at_header() {
+        return Err(format!("the header was not gone to: {:?}", jumps.borrow()));
+    }
+    println!("ok  the header of the source file");
     Ok(())
 }
 
@@ -586,6 +609,7 @@ fn main() {
     let dir = dir.canonicalize().unwrap();
     let file = dir.join("main.c");
     std::fs::write(&file, SOURCE).unwrap();
+    std::fs::write(dir.join("main.h"), "int add(int a, int b);\n").unwrap();
 
     let cleanup = dir.clone();
     gpui::platform::headless().run(move |cx| {
@@ -614,6 +638,8 @@ fn main() {
                 EditorEvent::Locations { what, places } => {
                     listed.borrow_mut().push((what, places.clone()))
                 }
+                // A file gone to, wherever the cursor was in it.
+                EditorEvent::OpenFile(path) => seen.borrow_mut().push((path.clone(), 0, 0)),
                 // What a workspace does with them, for the one file there is.
                 EditorEvent::WorkspaceEdit(edit) => {
                     for (_, edits) in med::lsp::edits_by_file(edit.clone()) {

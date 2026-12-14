@@ -189,6 +189,12 @@ const LENS_DELAY: Duration = Duration::from_millis(400);
 /// How long the text is still before the server is asked for its colors,
 /// or for what can be folded of it.
 const COLORS_DELAY: Duration = Duration::from_millis(300);
+
+/// Said when a question for rust-analyzer alone has none to go to.
+const NO_RUST_ANALYZER: &str = "No rust-analyzer serves this file";
+
+/// The tab `editor.expand_macro` shows what a macro comes to in.
+pub const MACRO_EXPANSION: &str = "macro expansion";
 /// A file of more lines than this is asked for the tokens of the lines
 /// on screen and a screen on each side, by a server that can tell those
 /// of a part: all of them would be long in coming.
@@ -299,6 +305,18 @@ pub enum EditorEvent {
     },
     /// The cursor is about to jump away from this offset.
     PushJump(usize),
+    /// A file to go to, where the cursor last was in it.
+    OpenFile(PathBuf),
+    /// A page of the web, or an address to write to, for the program
+    /// the system opens such with.
+    OpenUrl(String),
+    /// Text to show in a tab of its own called `name`, as code of
+    /// `language`: what a macro comes to.
+    Show {
+        name: &'static str,
+        text: String,
+        language: Option<&'static str>,
+    },
     Message(String),
 }
 
@@ -1440,6 +1458,17 @@ impl Editor {
             let text = self.buf.text();
             lsp.update(cx, |store, cx| store.open(path, lang, text, cx));
         }
+    }
+
+    /// Read the text as code of the language called `name`, with no file
+    /// to tell it by: its syntax tree, and how it comments a line.
+    pub(crate) fn set_language(&mut self, name: &str) {
+        let Some(lang) = crate::syntax::lang_named(name) else {
+            return;
+        };
+        self.lang = Some(lang);
+        self.syntax = Syntax::new(lang, &self.buf);
+        self.vim_lang.line_comment = lang.line_comment.map(str::to_string);
     }
 
     /// Attach the buffer to a file: language, syntax tree, language server.
@@ -3843,28 +3872,215 @@ impl Editor {
                 Ok(Some(response)) => crate::lsp::locations(response),
                 _ => Vec::new(),
             };
-            this.update(cx, |_, cx| match found.as_slice() {
-                [] => cx.emit(EditorEvent::Message(format!("No {what} found"))),
-                [only] => match uri_to_path(&only.uri) {
-                    Some(path) => {
-                        cx.emit(EditorEvent::PushJump(from));
-                        cx.emit(EditorEvent::OpenLocation {
-                            path,
-                            position: only.range.start,
-                        });
-                    }
-                    None => cx.emit(EditorEvent::Message(format!("No {what} found"))),
-                },
-                _ => cx.emit(EditorEvent::Locations {
-                    what,
-                    places: found
-                        .into_iter()
-                        .map(|location| Place {
-                            location,
-                            label: None,
-                        })
-                        .collect(),
+            this.update(cx, |_, cx| Self::go_to(found, from, what, cx))
+                .ok();
+        }));
+    }
+
+    /// Go to the one place `found`, as a jump from `from`, or list the
+    /// several there are to choose from: `what` they are, in the plural.
+    fn go_to(found: Vec<lsp::Location>, from: usize, what: &'static str, cx: &mut Context<Self>) {
+        match found.as_slice() {
+            [] => cx.emit(EditorEvent::Message(format!("No {what} found"))),
+            [only] => match uri_to_path(&only.uri) {
+                Some(path) => {
+                    cx.emit(EditorEvent::PushJump(from));
+                    cx.emit(EditorEvent::OpenLocation {
+                        path,
+                        position: only.range.start,
+                    });
+                }
+                None => cx.emit(EditorEvent::Message(format!("No {what} found"))),
+            },
+            _ => cx.emit(EditorEvent::Locations {
+                what,
+                places: found
+                    .into_iter()
+                    .map(|location| Place {
+                        location,
+                        label: None,
+                    })
+                    .collect(),
+            }),
+        }
+    }
+
+    // ---- what one server alone can be asked ------------------------------
+
+    /// Show what the macro under the cursor comes to, by rust-analyzer,
+    /// in a tab of its own.
+    fn expand_macro(&mut self, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let position = self.lsp_position(self.vim.cursor);
+        let Some(request) = lsp.read(cx).expand_macro(path, position) else {
+            cx.emit(EditorEvent::Message(NO_RUST_ANALYZER.into()));
+            return;
+        };
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let found = request.await;
+            this.update(cx, |_, cx| match found {
+                Ok(Some((name, code))) => cx.emit(EditorEvent::Show {
+                    name: MACRO_EXPANSION,
+                    text: format!(
+                        "// What the macro {name} comes to.\n\n{}\n",
+                        code.trim_end()
+                    ),
+                    language: Some("rust"),
                 }),
+                Ok(None) => cx.emit(EditorEvent::Message("No macro under the cursor".into())),
+                Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
+            })
+            .ok();
+        }));
+    }
+
+    /// Open, in the browser, the page that tells of what is under the
+    /// cursor, by rust-analyzer.
+    fn open_docs(&mut self, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let position = self.lsp_position(self.vim.cursor);
+        let Some(request) = lsp.read(cx).external_docs(path, position) else {
+            cx.emit(EditorEvent::Message(NO_RUST_ANALYZER.into()));
+            return;
+        };
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let found = request.await;
+            this.update(cx, |_, cx| match found {
+                // A page of the web and nothing else: a server is not to
+                // have a program of this computer started.
+                Ok(Some(page)) if page.starts_with("https://") || page.starts_with("http://") => {
+                    cx.emit(EditorEvent::OpenUrl(page));
+                }
+                Ok(_) => cx.emit(EditorEvent::Message(
+                    "No page tells of what is under the cursor".into(),
+                )),
+                Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
+            })
+            .ok();
+        }));
+    }
+
+    /// Go to where the module the cursor is in is declared, by
+    /// rust-analyzer: the `mod` of the file, from its top.
+    fn parent_module(&mut self, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let from = self.vim.cursor;
+        let Some(request) = lsp.read(cx).parent_module(path, self.lsp_position(from)) else {
+            cx.emit(EditorEvent::Message(NO_RUST_ANALYZER.into()));
+            return;
+        };
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let found = request.await;
+            this.update(cx, |_, cx| match found {
+                Ok(found) => Self::go_to(found, from, "parent modules", cx),
+                Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
+            })
+            .ok();
+        }));
+    }
+
+    /// Go to the `Cargo.toml` of the crate the file is of, by
+    /// rust-analyzer.
+    fn open_cargo_toml(&mut self, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let from = self.vim.cursor;
+        let Some(request) = lsp.read(cx).cargo_toml(path) else {
+            cx.emit(EditorEvent::Message(NO_RUST_ANALYZER.into()));
+            return;
+        };
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let found = request.await;
+            this.update(cx, |_, cx| match found {
+                Ok(found) => Self::go_to(found.into_iter().collect(), from, "Cargo.toml", cx),
+                Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
+            })
+            .ok();
+        }));
+    }
+
+    /// List what can be run where the cursor is, by rust-analyzer, to
+    /// run one in a terminal: the test under the cursor, the tests of
+    /// its module, the program, a check of the crate.
+    fn runnables(&mut self, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let position = self.lsp_position(self.vim.cursor);
+        let Some(request) = lsp.read(cx).runnables(path, position) else {
+            cx.emit(EditorEvent::Message(NO_RUST_ANALYZER.into()));
+            return;
+        };
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let found = request.await;
+            this.update(cx, |this, cx| match found {
+                Ok(found) if found.is_empty() => {
+                    cx.emit(EditorEvent::Message("Nothing to run here".into()))
+                }
+                Ok(found) => {
+                    let actions = found
+                        .into_iter()
+                        .map(|(server, command)| {
+                            let command = lsp::CodeActionOrCommand::Command(command);
+                            Offer::of((Some(server), command))
+                        })
+                        .collect();
+                    this.menu = Some(ActionMenu {
+                        heading: None,
+                        actions,
+                        selected: 0,
+                    });
+                    cx.notify();
+                }
+                Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
+            })
+            .ok();
+        }));
+    }
+
+    /// Have rust-analyzer read the project again, or (`macros`) build its
+    /// procedural macros again.
+    fn reload_rust(&mut self, macros: bool, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let message = match (lsp.read(cx).reload_rust(path, macros), macros) {
+            (false, _) => NO_RUST_ANALYZER,
+            (true, false) => "rust-analyzer reads the project again",
+            (true, true) => "rust-analyzer builds the procedural macros again",
+        };
+        cx.emit(EditorEvent::Message(message.into()));
+    }
+
+    /// Go to the header of a source file, or the source file of a
+    /// header, by clangd.
+    fn switch_source_header(&mut self, cx: &mut Context<Self>) {
+        let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+            return;
+        };
+        let from = self.vim.cursor;
+        let Some(request) = lsp.read(cx).source_or_header(path) else {
+            cx.emit(EditorEvent::Message("No clangd serves this file".into()));
+            return;
+        };
+        self.request_task = Some(cx.spawn(async move |this, cx| {
+            let found = request.await;
+            this.update(cx, |_, cx| match found {
+                Ok(Some(other)) => {
+                    cx.emit(EditorEvent::PushJump(from));
+                    cx.emit(EditorEvent::OpenFile(other));
+                }
+                Ok(None) => cx.emit(EditorEvent::Message(
+                    "No header or source file goes with this file".into(),
+                )),
+                Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
             })
             .ok();
         }));
@@ -4074,7 +4290,7 @@ impl Editor {
             .into_iter()
             .find_map(|d| d.href.clone());
         match href {
-            Some(href) => cx.open_url(&href),
+            Some(href) => cx.emit(EditorEvent::OpenUrl(href)),
             None => cx.emit(EditorEvent::Message(
                 "No diagnostic here names a page to read".into(),
             )),
@@ -4533,7 +4749,9 @@ impl Editor {
                             target.as_str()
                         ))),
                     },
-                    Some("http" | "https" | "mailto") => cx.open_url(target.as_str()),
+                    Some("http" | "https" | "mailto") => {
+                        cx.emit(EditorEvent::OpenUrl(target.as_str().to_string()))
+                    }
                     _ => cx.emit(EditorEvent::Message(format!(
                         "{}: med does not open that",
                         target.as_str()
@@ -4856,16 +5074,7 @@ impl Editor {
                 return;
             }
             Some(Ok(crate::lsp::ClientCommand::Locations(locations))) => {
-                cx.emit(EditorEvent::Locations {
-                    what: "references",
-                    places: locations
-                        .into_iter()
-                        .map(|location| Place {
-                            location,
-                            label: None,
-                        })
-                        .collect(),
-                });
+                Self::go_to(locations, self.vim.cursor, "places", cx);
                 return;
             }
             Some(Ok(crate::lsp::ClientCommand::Run { command, cwd })) => {
@@ -7451,6 +7660,46 @@ pub(crate) fn register(commands: &mut Commands) {
         "editor.subtypes",
         "List what is made from the type under the cursor",
         E(|editor, _, cx| editor.show_types(false, cx)),
+    );
+    commands.register(
+        "editor.expand_macro",
+        "Show what the macro under the cursor comes to (rust-analyzer)",
+        E(|editor, _, cx| editor.expand_macro(cx)),
+    );
+    commands.register(
+        "editor.open_docs",
+        "Open the page that tells of what is under the cursor (rust-analyzer)",
+        E(|editor, _, cx| editor.open_docs(cx)),
+    );
+    commands.register(
+        "editor.parent_module",
+        "Go to where the module of the cursor is declared (rust-analyzer)",
+        E(|editor, _, cx| editor.parent_module(cx)),
+    );
+    commands.register(
+        "editor.open_cargo_toml",
+        "Go to the Cargo.toml of the file's crate (rust-analyzer)",
+        E(|editor, _, cx| editor.open_cargo_toml(cx)),
+    );
+    commands.register(
+        "editor.runnables",
+        "List what can be run where the cursor is, to run one (rust-analyzer)",
+        E(|editor, _, cx| editor.runnables(cx)),
+    );
+    commands.register(
+        "editor.reload_project",
+        "Have rust-analyzer read the project again",
+        E(|editor, _, cx| editor.reload_rust(false, cx)),
+    );
+    commands.register(
+        "editor.rebuild_macros",
+        "Have rust-analyzer build the procedural macros again",
+        E(|editor, _, cx| editor.reload_rust(true, cx)),
+    );
+    commands.register(
+        "editor.switch_source_header",
+        "Go to the header of a source file, or the source file of a header (clangd)",
+        E(|editor, _, cx| editor.switch_source_header(cx)),
     );
     commands.register(
         "editor.select_larger",

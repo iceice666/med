@@ -77,6 +77,10 @@ harness = false
 name = "lsp_config"
 harness = false
 
+[[test]]
+name = "lsp_rust"
+harness = false
+
 [dev-dependencies]
 # gpui-kit's own `test-support` feature drags in an unpublished gpui-fast;
 # enabling it on the underlying GPUI crate is enough for `#[gpui::test]`.

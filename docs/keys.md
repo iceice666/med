@@ -49,6 +49,11 @@ any case.
 | `gx` | go where the text under the cursor leads, as the server sees it: the file it names is opened, an address in the browser |
 | `+` / `_` (visual) | select the next part around the selection, as the server sees the text: a name, the call it is in, the statement, the function / go back to what was selected before |
 | `space l` | the lenses of the file (run a test, its references…), to run one |
+| `space c m` | rust-analyzer: what the macro under the cursor comes to, in a tab of its own |
+| `space c p` | rust-analyzer: where the module of the cursor is declared |
+| `space c r` | rust-analyzer: what can be run where the cursor is (a test, the tests of a module, the program), to run one in a terminal |
+| `space c k` | rust-analyzer: open the page that tells of the name under the cursor, as on docs.rs |
+| `space c h` | clangd: the header of a source file, or the source file of a header |
 | `]d` / `[d` | next / previous diagnostic |
 | `:editor.diagnostic_related` | the other places the diagnostic under the cursor is about, to go to one |
 | `:editor.diagnostic_help` | open the page that tells of the diagnostic under the cursor |
@@ -605,6 +610,27 @@ by themselves, so that a key meant for the text does not choose one. A
 question waits until it is answered, and the list can be opened again.
 When more than one server asks, the oldest question is answered first,
 and the next is shown after it.
+
+Some things are asked of one server alone, as they are not of the
+protocol all servers speak. The server is known by what it says it is,
+or by its program or its name in `lsp-server`; with no such server for
+the file, the status line says so. Of rust-analyzer: `space c m` shows
+what the macro under the cursor comes to, in the tab `macro expansion`,
+which the next macro asked about takes over; `space c p` goes to the
+`mod` that declares the module the cursor is in; `space c r` lists what
+can be run where the cursor is, as `space l` does the lenses, and runs
+the one chosen in a terminal, from the directory of its crate; `space c
+k` opens the page of the name under the cursor in the browser.
+`:editor.open_cargo_toml` goes to the `Cargo.toml` of the file's crate.
+`:editor.reload_project` has rust-analyzer read the project again, as
+after a change to a `Cargo.toml` it did not see, and
+`:editor.rebuild_macros` has it build the procedural macros again. What
+rust-analyzer says is wrong with it (`experimental/serverStatus`), as a
+project it could not read, stays after its name in the status line, its
+first line, until it is right again, and all of it is in
+`:workspace.lsp_log`. Of clangd: `space c h` goes to the header of a
+source file, or to the source file of a header, where the cursor last
+was in it.
 
 A server can ask to be told of files that change on disk
 (`workspace/didChangeWatchedFiles`), as gopls does for the files of a

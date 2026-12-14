@@ -86,6 +86,11 @@ struct Server {
     /// Whether it can say what a type is made from, and what is made
     /// from it. lsp-types does not keep that of what a server can do.
     type_hierarchy: bool,
+    /// What it says it is, in small letters: `rust-analyzer`, `clangd`.
+    says_it_is: Option<String>,
+    /// What it says is wrong with it, when anything is
+    /// (`experimental/serverStatus`).
+    health: Option<String>,
     /// The characters after which it would set the text just typed
     /// right, when it does that.
     on_type: Vec<char>,
@@ -244,6 +249,7 @@ impl EventEmitter<LspEvent> for LspStore {}
 pub const CLIENT_COMMANDS: &[&str] = &[
     "rust-analyzer.runSingle",
     "rust-analyzer.showReferences",
+    "rust-analyzer.gotoLocation",
     "editor.action.showReferences",
 ];
 
@@ -252,7 +258,12 @@ fn client_capabilities() -> lsp::ClientCapabilities {
         "general": { "positionEncodings": ["utf-16"] },
         // The commands of lenses med runs itself; rust-analyzer offers
         // those lenses only to a client that says so.
-        "experimental": { "commands": { "commands": CLIENT_COMMANDS } },
+        // And what rust-analyzer says is wrong with it is shown: it then
+        // says so as its status, not as a message.
+        "experimental": {
+            "commands": { "commands": CLIENT_COMMANDS },
+            "serverStatusNotification": true,
+        },
         "window": {
             "workDoneProgress": true,
             // The answer chosen goes back as the server sent it.
@@ -588,6 +599,8 @@ impl LspStore {
                 signature_retriggers: Vec::new(),
                 inlay_hints: false,
                 type_hierarchy: false,
+                says_it_is: None,
+                health: None,
                 on_type: Vec::new(),
                 semantic: None,
                 watched: Vec::new(),
@@ -642,6 +655,10 @@ impl LspStore {
             .unwrap_or_default();
         server.inlay_hints = offers(&caps.inlay_hint_provider);
         server.type_hierarchy = type_hierarchy;
+        server.says_it_is = result
+            .server_info
+            .as_ref()
+            .map(|info| info.name.to_lowercase());
         server.on_type = caps
             .document_on_type_formatting_provider
             .as_ref()
@@ -740,6 +757,30 @@ impl LspStore {
                             cx.emit(LspEvent::Status);
                         }
                     }
+                }
+                // How rust-analyzer is: what is wrong, when anything is,
+                // stays in the status line until it is right again, and
+                // is logged. An error is shown as a message too.
+                "experimental/serverStatus" => {
+                    let health = params["health"].as_str().unwrap_or("ok");
+                    let message = params["message"].as_str().map(str::trim);
+                    let message = message.filter(|message| !message.is_empty());
+                    let wrong = (health != "ok").then(|| message.unwrap_or(health).to_string());
+                    let Some(server) = self.servers.get_mut(program) else {
+                        return;
+                    };
+                    if server.health == wrong {
+                        return;
+                    }
+                    server.health = wrong.clone();
+                    if let Some(wrong) = wrong {
+                        self.log(program, health, &wrong);
+                        if health == "error" {
+                            let line = wrong.lines().next().unwrap_or_default();
+                            cx.emit(LspEvent::Message(format!("{program}: {line}")));
+                        }
+                    }
+                    cx.emit(LspEvent::Status);
                 }
                 // Logged, and shown too unless it is only for the log.
                 "window/showMessage" => self.said(program, &params, true, cx),
@@ -1500,9 +1541,19 @@ impl LspStore {
             .iter()
             .filter_map(|name| {
                 let server = self.servers.get(name)?;
-                Some(match &server.status {
-                    Some(status) => format!("{name}: {status}"),
-                    None => name.to_string(),
+                // What it is doing, before what is wrong with it: the
+                // first line of that, and not all of a long one.
+                let wrong = server.health.as_deref().map(|wrong| {
+                    let line = wrong.lines().next().unwrap_or_default();
+                    match line.char_indices().nth(60) {
+                        Some((cut, _)) => format!("{}…", &line[..cut]),
+                        None => line.to_string(),
+                    }
+                });
+                Some(match (&server.status, wrong) {
+                    (Some(status), _) => format!("{name}: {status}"),
+                    (None, Some(wrong)) => format!("{name}: {wrong}"),
+                    (None, None) => name.to_string(),
                 })
             })
             .collect();
@@ -2706,6 +2757,208 @@ impl LspStore {
     }
 }
 
+// ---- what one server alone can be asked ---------------------------------
+//
+// Questions that are not of the protocol, each asked of the server that
+// takes it, known by what it says it is, or by its program or its name
+// here: rust-analyzer's, and clangd's.
+
+/// A question by the name its server knows it by.
+macro_rules! question {
+    ($name:ident, $method:literal, $params:ty, $result:ty) => {
+        enum $name {}
+
+        impl lsp::request::Request for $name {
+            type Params = $params;
+            type Result = $result;
+            const METHOD: &'static str = $method;
+        }
+    };
+}
+
+type At = lsp::TextDocumentPositionParams;
+question!(ExpandMacro, "rust-analyzer/expandMacro", At, Option<Value>);
+question!(ExternalDocs, "experimental/externalDocs", At, Value);
+question!(
+    ParentModule,
+    "experimental/parentModule",
+    At,
+    Option<lsp::GotoDefinitionResponse>
+);
+question!(
+    OpenCargoToml,
+    "experimental/openCargoToml",
+    Value,
+    Option<lsp::Location>
+);
+question!(
+    Runnables,
+    "experimental/runnables",
+    Value,
+    Option<Vec<Value>>
+);
+question!(ReloadWorkspace, "rust-analyzer/reloadWorkspace", (), Value);
+question!(
+    RebuildProcMacros,
+    "rust-analyzer/rebuildProcMacros",
+    (),
+    Value
+);
+question!(
+    SwitchSourceHeader,
+    "textDocument/switchSourceHeader",
+    lsp::TextDocumentIdentifier,
+    Option<String>
+);
+
+/// The name rust-analyzer goes by, and clangd.
+const RUST_ANALYZER: &str = "rust-analyzer";
+const CLANGD: &str = "clangd";
+
+impl LspStore {
+    /// The ready server of `path` that is a `kind`: it says so, or its
+    /// program or its name here does.
+    fn server_called(&self, path: &Path, kind: &str) -> Option<&Server> {
+        self.ready_servers(path).find(|server| {
+            let said = server.says_it_is.as_deref();
+            let program = Path::new(&server.config.command).file_name();
+            let program = program.map(|name| name.to_string_lossy().to_lowercase());
+            said.is_some_and(|said| said.contains(kind))
+                || program.is_some_and(|program| program.contains(kind))
+                || server.config.name.to_lowercase().contains(kind)
+        })
+    }
+
+    /// What the macro used at `position` comes to, by rust-analyzer: the
+    /// name of the macro, and the code it makes.
+    pub fn expand_macro(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+    ) -> Option<impl Future<Output = anyhow::Result<Option<(String, String)>>> + use<>> {
+        let server = self.server_called(path, RUST_ANALYZER)?;
+        let request = server
+            .client
+            .request::<ExpandMacro>(Self::position_params(path, position)?);
+        Some(async move {
+            let Some(expanded) = request.await? else {
+                return Ok(None);
+            };
+            let text = |key: &str| expanded[key].as_str().map(String::from);
+            Ok(text("expansion").map(|code| (text("name").unwrap_or_default(), code)))
+        })
+    }
+
+    /// The page of the web that tells of what is at `position`, by
+    /// rust-analyzer: its documentation, as on docs.rs.
+    pub fn external_docs(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+    ) -> Option<impl Future<Output = anyhow::Result<Option<String>>> + use<>> {
+        let server = self.server_called(path, RUST_ANALYZER)?;
+        let request = server
+            .client
+            .request::<ExternalDocs>(Self::position_params(path, position)?);
+        Some(async move {
+            // The address, or the address with another beside it.
+            let answer = request.await?;
+            let page = answer.as_str().or(answer["web"].as_str());
+            Ok(page.filter(|page| !page.is_empty()).map(String::from))
+        })
+    }
+
+    /// Where the module `position` is in is declared, by rust-analyzer.
+    pub fn parent_module(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+    ) -> Option<impl Future<Output = anyhow::Result<Vec<lsp::Location>>> + use<>> {
+        let server = self.server_called(path, RUST_ANALYZER)?;
+        let request = server
+            .client
+            .request::<ParentModule>(Self::position_params(path, position)?);
+        Some(async move { Ok(request.await?.map(locations).unwrap_or_default()) })
+    }
+
+    /// The `Cargo.toml` of the crate `path` is of, by rust-analyzer.
+    pub fn cargo_toml(
+        &self,
+        path: &Path,
+    ) -> Option<impl Future<Output = anyhow::Result<Option<lsp::Location>>> + use<>> {
+        let server = self.server_called(path, RUST_ANALYZER)?;
+        let params = json!({ "textDocument": { "uri": path_to_uri(path)? } });
+        Some(server.client.request::<OpenCargoToml>(params))
+    }
+
+    /// What can be run at `position`, by rust-analyzer: a test, the
+    /// tests of a module, a program. Each as the command med runs itself
+    /// when a lens asks for it, called what rust-analyzer calls it.
+    pub fn runnables(
+        &self,
+        path: &Path,
+        position: lsp::Position,
+    ) -> Option<impl Future<Output = anyhow::Result<Vec<(ServerName, lsp::Command)>>> + use<>> {
+        let server = self.server_called(path, RUST_ANALYZER)?;
+        let params = json!({
+            "textDocument": { "uri": path_to_uri(path)? },
+            "position": position,
+        });
+        let request = server.client.request::<Runnables>(params);
+        let name = server.config.name.clone();
+        Some(async move {
+            let found = request.await?.unwrap_or_default();
+            Ok(found
+                .into_iter()
+                .filter_map(|runnable| {
+                    let command = lsp::Command {
+                        title: runnable["label"].as_str()?.to_string(),
+                        command: "rust-analyzer.runSingle".into(),
+                        arguments: Some(vec![runnable]),
+                    };
+                    Some((name.clone(), command))
+                })
+                .collect())
+        })
+    }
+
+    /// Have rust-analyzer read the project again, as after a change to
+    /// a `Cargo.toml` it did not see; or (`macros`) build its procedural
+    /// macros again. Whether there was a rust-analyzer to ask.
+    pub fn reload_rust(&self, path: &Path, macros: bool) -> bool {
+        let Some(server) = self.server_called(path, RUST_ANALYZER) else {
+            return false;
+        };
+        // On its way, and nothing waits for the answer.
+        match macros {
+            true => drop(server.client.request_kept::<RebuildProcMacros>(())),
+            false => drop(server.client.request_kept::<ReloadWorkspace>(())),
+        }
+        true
+    }
+
+    /// The file that goes with `path`, by clangd: the header of a
+    /// source file, or the source file of a header. `None` when clangd
+    /// knows of none.
+    pub fn source_or_header(
+        &self,
+        path: &Path,
+    ) -> Option<impl Future<Output = anyhow::Result<Option<PathBuf>>> + use<>> {
+        let server = self.server_called(path, CLANGD)?;
+        let request = server
+            .client
+            .request::<SwitchSourceHeader>(lsp::TextDocumentIdentifier {
+                uri: path_to_uri(path)?,
+            });
+        Some(async move {
+            let other = request.await?.filter(|uri| !uri.is_empty());
+            Ok(other
+                .and_then(|uri| uri.parse::<lsp::Uri>().ok())
+                .and_then(|uri| uri_to_path(&uri)))
+        })
+    }
+}
+
 // The questions about a type. What a server says of one goes back to it
 // as it came: lsp-types reads less of it than a server may send.
 
@@ -2856,6 +3109,22 @@ pub fn client_command(command: &lsp::Command) -> Option<Result<ClientCommand, St
         ),
         // What a completion asks for once it is put in, by the names
         // servers use for it whatever the editor.
+        // One place, as a link to it or as the place itself.
+        "rust-analyzer.gotoLocation" => {
+            let place = arguments.first().and_then(|value| {
+                let link = serde_json::from_value::<lsp::LocationLink>(value.clone());
+                let link = link.map(|link| lsp::Location {
+                    uri: link.target_uri,
+                    range: link.target_selection_range,
+                });
+                link.or_else(|_| serde_json::from_value(value.clone())).ok()
+            });
+            Some(
+                place
+                    .map(|place| ClientCommand::Locations(vec![place]))
+                    .ok_or_else(|| format!("{}: no place to go to", command.command)),
+            )
+        }
         "editor.action.triggerSuggest" => Some(Ok(ClientCommand::Complete)),
         "editor.action.triggerParameterHints" => Some(Ok(ClientCommand::Signature)),
         _ => None,
@@ -3853,6 +4122,31 @@ mod tests {
             Some(Err(_))
         ));
         assert_eq!(client_command(&command("clangd.applyFix", json!([]))), None);
+
+        // One place to go to, as a link to it or as the place itself.
+        let range = json!({
+            "start": { "line": 3, "character": 1 },
+            "end": { "line": 3, "character": 4 },
+        });
+        let link = json!({
+            "targetUri": "file:///p/a.rs",
+            "targetRange": range,
+            "targetSelectionRange": range,
+        });
+        let place = json!({ "uri": "file:///p/a.rs", "range": range });
+        for argument in [link, place] {
+            let goes = client_command(&command("rust-analyzer.gotoLocation", json!([argument])));
+            let Some(Ok(ClientCommand::Locations(places))) = goes else {
+                panic!("no place to go to: {goes:?}");
+            };
+            assert_eq!(places.len(), 1);
+            assert_eq!(places[0].uri.as_str(), "file:///p/a.rs");
+            assert_eq!(places[0].range.start, lsp::Position::new(3, 1));
+        }
+        assert!(matches!(
+            client_command(&command("rust-analyzer.gotoLocation", json!([]))),
+            Some(Err(_))
+        ));
     }
 
     #[test]

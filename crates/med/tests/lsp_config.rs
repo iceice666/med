@@ -11,7 +11,8 @@
 //! is around a place, the types a type is made from, where the text
 //! leads, the colors written in it, what can be folded, the parts that
 //! are to be the same, to set right what was typed, and the tokens of a
-//! part of a file.
+//! part of a file. And last what one server alone is asked, of the one
+//! that says it is rust-analyzer and the one that says it is clangd.
 //!
 //! Its own binary with `harness = false`, as `tests/lsp.rs` is: the servers
 //! talk from other threads.
@@ -869,6 +870,100 @@ async fn scenario(
         return Err(format!("the tokens of the part were {tokens:?}"));
     }
     println!("ok  the tokens of a part of the file");
+
+    // 24. What is asked of one server alone goes to the one that says it
+    //     is that server: fake-a says it is rust-analyzer, and fake-b
+    //     that it is clangd.
+    editor.update(cx, |editor, cx| {
+        editor.press(Key::Char('g'), cx);
+        editor.press(Key::Char('g'), cx);
+    });
+    for (command, done) in [
+        (
+            "editor.expand_macro",
+            "macro expansion as Some(\"rust\"): \
+             // What the macro m-of-fake-a comes to.\n\nfn made_by_fake_a() {}\n",
+        ),
+        (
+            "editor.open_docs",
+            "browsed https://example.com/docs/fake-a/0",
+        ),
+        ("editor.parent_module", "opened main.fake at 1:0"),
+        ("editor.open_cargo_toml", "opened Cargo.toml at 0:0"),
+        ("editor.switch_source_header", "went to main.header"),
+    ] {
+        shown.borrow_mut().clear();
+        run_command(&editor, command, cx);
+        for _ in 0..200 {
+            if shown.borrow().iter().any(|line| line == done) {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        if !shown.borrow().iter().any(|line| line == done) {
+            return Err(format!("{command} came to {:?}", shown.borrow()));
+        }
+    }
+    println!("ok  what rust-analyzer alone is asked, and clangd");
+
+    // 25. What can be run at the cursor is listed, and the one chosen is
+    //     a command for a terminal, each word as a shell reads it.
+    shown.borrow_mut().clear();
+    run_command(&editor, "editor.runnables", cx);
+    let offered = vec!["test by fake-a".to_string()];
+    wait_for("what can be run to be listed", &editor, cx, |e| {
+        e.code_action_titles() == offered
+    })
+    .await?;
+    editor.update(cx, |editor, cx| editor.press(Key::Enter, cx));
+    let run = "ran cargo test --package p -- 'two words' --exact in Some(\"/somewhere\")";
+    if !shown.borrow().iter().any(|line| line == run) {
+        return Err(format!("what was run: {:?}", shown.borrow()));
+    }
+    println!("ok  what can be run at the cursor, run");
+
+    // 26. rust-analyzer reads the project again when told to, and what
+    //     it then says is wrong with it stays in the status line, its
+    //     first line, until it says it is well.
+    let status = |cx: &mut AsyncApp| {
+        let path = editor.read_with(cx, |e, _| e.path.clone());
+        store.read_with(cx, |store, _| store.status(&path?))
+    };
+    for (command, ran, said) in [
+        (
+            "editor.reload_project",
+            "reloaded",
+            "fake-a: fake-a is not well, fake-b",
+        ),
+        ("editor.rebuild_macros", "rebuilt", "fake-a, fake-b"),
+    ] {
+        run_command(&editor, command, cx);
+        wait_for("rust-analyzer to do as told", &editor, cx, |e| {
+            let ran_by = |server: usize| told(e)[server]["ran"].to_string();
+            ran_by(0).contains(ran) && !ran_by(1).contains(ran)
+        })
+        .await?;
+        let mut status_now = None;
+        for _ in 0..200 {
+            status_now = status(cx);
+            if status_now.as_deref() == Some(said) {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        if status_now.as_deref() != Some(said) {
+            return Err(format!("after {command} the status was {status_now:?}"));
+        }
+    }
+    let log = store.read_with(cx, |store, _| store.log_text());
+    if !log.contains("fake-a is not well") || !log.contains("and more") {
+        return Err(format!("what was wrong is not in the log: {log:?}"));
+    }
+    println!("ok  rust-analyzer told to read the project again, and how it is");
     Ok(())
 }
 
@@ -954,6 +1049,27 @@ fn main() {
                     places
                         .borrow_mut()
                         .push(format!("opened {name} at {line}:{column}"));
+                }
+                // A page is the window's to have opened, which here none is.
+                EditorEvent::OpenUrl(url) => places.borrow_mut().push(format!("browsed {url}")),
+                EditorEvent::OpenFile(path) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    places.borrow_mut().push(format!("went to {name}"));
+                }
+                // The text to show is the window's to put in a tab.
+                EditorEvent::Show {
+                    name,
+                    text,
+                    language,
+                } => places
+                    .borrow_mut()
+                    .push(format!("{name} as {language:?}: {text}")),
+                // And the program to run is its to give a terminal.
+                EditorEvent::Run { command, cwd } => places
+                    .borrow_mut()
+                    .push(format!("ran {command} in {cwd:?}")),
+                EditorEvent::Message(message) => {
+                    places.borrow_mut().push(format!("said: {message}"))
                 }
                 _ => {}
             },

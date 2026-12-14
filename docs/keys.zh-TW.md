@@ -26,6 +26,11 @@ med 本身不綁定任何按鍵：沒有初始化檔時，除了 `:` 之外沒�
 | `gx` | 前往游標下文字所指向的地方（依語言伺服器的判斷）：檔案會被開啟，網址在瀏覽器開啟 |
 | `+` / `_`（visual） | 依語言伺服器對文字的理解，選取包住目前選取範圍的下一層：名稱、它所在的呼叫、陳述式、函式 / 回到前一次的選取 |
 | `space l` | 列出檔案中的 lens（執行測試、它的參照等），選一個執行 |
+| `space c m` | rust-analyzer：在獨立的分頁顯示游標下巨集展開的結果 |
+| `space c p` | rust-analyzer：前往宣告游標所在模組的地方 |
+| `space c r` | rust-analyzer：列出游標處可以執行的東西（測試、模組的測試、程式），選一個在終端機執行 |
+| `space c k` | rust-analyzer：開啟說明游標下名稱的網頁（例如 docs.rs） |
+| `space c h` | clangd：原始檔的標頭檔，或標頭檔的原始檔 |
 | `]d` / `[d` | 下一個 / 上一個診斷 |
 | `:editor.diagnostic_related` | 列出游標下的診斷提到的其他位置，選一個前往 |
 | `:editor.diagnostic_help` | 開啟說明游標下診斷的網頁 |
@@ -296,6 +301,8 @@ med 不認得的語言用 `deflanguage` 命名，讓這些檔案在 `buffer-lang
 伺服器要求顯示的訊息（`window/showMessage`）會顯示在狀態列，只顯示第一行。`:workspace.lsp_log` 會開一個分頁，列出 med 啟動以來伺服器說過的一切：這些訊息、只寫進 log 的訊息，以及寫到 stderr 的內容，每一行前面是伺服器的名稱。啟動失敗或自己結束的伺服器也會記在裡面。分頁的內容是開啟當下的內容；要看之後的內容，再執行一次指令。
 
 伺服器也可以問問題並提供幾個答案讓人選（`window/showMessageRequest`），例如 rust-analyzer 想重新載入專案的時候。這時狀態列會顯示是哪個伺服器在問，以及問題的第一行。`:workspace.lsp_answer` 會在正在編輯的檔案上列出完整的問題和它的答案，最後多一項「以上皆非」（`None of these`）：`j`/`k` 移動，`Enter` 或該列的數字選擇，其他按鍵關閉清單。答案不會自己彈出來，這樣打字時按的鍵才不會誤選。問題在回答之前會一直等著，清單可以再打開。有多個伺服器在問時，先回答最早的問題，回答後才顯示下一個。
+
+有些功能只問特定的伺服器，因為它們不屬於所有伺服器共通的協定。med 依伺服器自稱的名稱，或它的程式名稱、它在 `lsp-server` 裡的名稱來認它；檔案沒有這樣的伺服器時，狀態列會說明。rust-analyzer：`space c m` 在 `macro expansion` 分頁顯示游標下巨集展開的結果，下一次問的巨集會取代它；`space c p` 前往宣告游標所在模組的 `mod`；`space c r` 列出游標處可以執行的東西（像 `space l` 列出 lens 那樣），選定的會在終端機裡從它的 crate 目錄執行；`space c k` 在瀏覽器開啟游標下名稱的說明頁。`:editor.open_cargo_toml` 前往檔案所屬 crate 的 `Cargo.toml`。`:editor.reload_project` 讓 rust-analyzer 重新讀取專案（例如它沒注意到 `Cargo.toml` 的變動時），`:editor.rebuild_macros` 讓它重新建置程序巨集。rust-analyzer 回報自己有問題時（`experimental/serverStatus`，例如專案讀不進來），問題的第一行會留在狀態列它的名稱後面，直到恢復正常為止，完整內容在 `:workspace.lsp_log`。clangd：`space c h` 前往原始檔的標頭檔，或標頭檔的原始檔，游標停在上次在那個檔案裡的位置。
 
 伺服器可以要求在磁碟上的檔案變動時收到通知（`workspace/didChangeWatchedFiles`），例如 gopls 對 module 裡的檔案。這時 med 會監看專案目錄（`.git` 除外），不論是什麼改了檔案（`git checkout`、產生程式碼的工具），都會把伺服器問過的檔案告訴它。第一個伺服器提出要求時才開始監看。
 
