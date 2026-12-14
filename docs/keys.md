@@ -190,7 +190,7 @@ changed, and a red tick where lines were taken out. It follows the text
 as it is typed, a moment after. What is staged is still a change from
 HEAD, and keeps its mark until it is committed. HEAD is read again when
 the window comes to the front and after `workspace.sync`, which the git
-screen runs after each thing it does. A file git does not have, or a
+tab runs after each thing it does. A file git does not have, or a
 file in no repository, has no marks. `]h` and `[h`
 (`editor.next_hunk`, `editor.prev_hunk`) go to the first line of the
 next and the previous change, around the ends of the file, and say
@@ -332,7 +332,7 @@ run at startup, or from the command line with `:eval`:
 (bind 'insert "jk" "insert.escape")
 (bind '(normal visual) "gh" "editor.hover")   ; several modes at once
 (bind-keys 'normal "Y" "y$")                  ; keys typed in place of others
-(bind 'git.files "x" "git.discard")           ; a panel's keys
+(bind 'plugins.installed "x" "plugins.close") ; a panel's keys
 (bind 'app "cmd-shift-t" "tree.toggle")       ; a shortcut of the window's
 (unbind 'normal "gt")
 (set-option 'font-size 16)                    ; also font-family, the font settings
@@ -378,7 +378,8 @@ theme's `rem`, 16 unless the theme file says otherwise, and the window's
 own text is 13 at 16.
 
 The modes are `normal`, `visual`, `operator` and `insert`. A panel's table
-goes by the panel's name, or by its name and a part of it (`git.files`).
+goes by the panel's name, or by its name and a part of it
+(`plugins.installed`).
 `app` is the table of the shortcuts that work wherever the keyboard is,
 written as the window system has them (`cmd-shift-p`). `bind` refuses a
 command that does not exist.

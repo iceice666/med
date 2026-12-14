@@ -5,7 +5,7 @@ English | [繁體中文](examples.zh-TW.md)
 ## The example panels
 
 An editor with no init file is the editor alone, without even its keys.
-The directory editor, the file tree, the picker, the git screen and the list of keys that can
+The directory editor, the file tree, the picker, the git tab and the list of keys that can
 come next are programs in [`examples/`](../examples), each a plugin, and
 an init file uses the ones it wants:
 
@@ -37,7 +37,8 @@ commands and its keys:
 | | `space S` / `⌘T` | find a symbol of the project, as the language servers running know them |
 | | `space p` / `⌘⌥O` | open a project opened before, in a window of its own |
 | `structural.mlisp` | `space R` / `⌘⇧R` | find code by its shape, and replace it (below) |
-| `git.mlisp` | `space g` / `⌘⇧G` | git screen |
+| `git.mlisp` | `space g` / `⌘⇧G` | the repository as a tab of text (below) |
+| | `space b` | who last changed each line of the file, in a tab |
 | `plugins.mlisp` | `space P` | the plugins: those used, to update and turn off, and those found on GitHub (see [Plugins](plugins.md#the-plugins-screen)) |
 | `which-key.mlisp` | | the keys that can come next, after a pause |
 | | `g ?` | in an oil listing: all of its keys at once (as `init.mlisp` sets it up) |
@@ -144,8 +145,67 @@ is there already, another line's included, so two files trade names in
 two writes. `C-c C-k` gives the changes up. There are no subdirectories
 inserted into a listing, and no searching or replacing in the files.
 
-Git screen (as in lazygit): `1`–`5` or `tab` switch panel, `j`/`k` move,
-`J`/`K` scroll the diff, `space` stage / checkout / apply, `a` stage all,
-`c` commit, `A` amend, `d` discard / delete / drop (asks first), `n` new
-branch, `s` stash, `g` pop stash, `p` pull, `P` push, `f` fetch, `enter` open
-file, `q` close.
+Git, with `git.mlisp`, is a tab of text: what git stopped in the middle
+of, the files with conflicts, the changes not staged, those staged, the
+stashes, the branches, those of the remotes, the tags and the last
+commits. The motions, the search and
+`y` are vim's, and each other key does one thing to what the cursor is
+on. The text is git's own: it is read again after each thing done, and
+when the files change on disk.
+
+| Key | Does |
+| --- | --- |
+| `tab`, `za` | shows the file's diff under it, or hides it; on a heading, what is under it |
+| `s`, `u` | stages, unstages: the file, or in its diff the hunk the cursor is in; on the heading, all of them |
+| `S`, `U` | stages everything (but the files with conflicts), unstages everything |
+| `x` | discards the change, deletes the branch or the tag, drops the stash: after asking |
+| `enter`, `o` | opens the file, at the line of the diff; checks the branch out; shows the commit's changes, or the stash's or the tag's, in a tab (`q` closes it, `enter` opens the file at the line) |
+| `a`, `A` | brings it here: cherry-picks the commit, merges the branch or the tag (after asking), applies the stash; `A` applies the stash and drops it |
+| `O`, `T` | settles a file with conflicts as our side has it, or theirs; `s` says they are seen to |
+| `cc`, `ca`, `ce` | commits what is staged; amends the last commit; puts what is staged into it, its message kept |
+| `cb`, `cs` | a new branch, at the commit or branch on the line; stashes every change |
+| `ct` | a new tag, for the commit, branch or tag on the line, or for the last commit: its name, and after a space a message, for a tag with a message of its own |
+| `ri`, `ro` | does the commits again from the one on the line, by a list; rebases onto the branch or commit on the line (after asking) |
+| `rv`, `rs` `rm` `rh` | reverts the commit; resets to it, soft, mixed or hard (which asks first) |
+| `rc`, `ra`, `rk` | when git stopped in the middle (a rebase, a merge, a cherry-pick, a revert): goes on, gives up (after asking), skips |
+| `p`, `P`, `f` | pull, push, fetch; on a tag, `P` sends that tag |
+| `g r`, `q`, `g ?` | reads the repository again; closes the tab; lists these keys, with `which-key.mlisp` |
+
+To stage only some lines of a diff, select them first: `V`, `j`, `s`
+stages those lines and no others, and `u` and `x` go by a selection the
+same way. A selection that has a file's own line is the whole file.
+
+`cc` and `ca` open the message as text in a pane below, with what is
+staged listed in lines that start with `#`, which are left out. It is
+as many lines as it takes, and `:w` commits; closing the tab gives it
+up. A message git would not take is offered again the next time. `ri`
+opens the list of commits the same way, the first done first, one to a
+line with `pick` before it: put the lines in another order, take one
+away to drop its commit, or change the word to `edit` (git stops
+there: `ca` changes the commit, `rc` goes on), `squash` or `fixup`
+(the commit goes into the one above), and `:w` does it.
+
+Under Remotes are the branches of the remotes, as the last fetch left
+them. One is a branch for `a`, `ro`, `cb` and the resets; `enter` goes
+to the branch here that follows it, made first if there is none, and
+`x` deletes it on the remote itself, after asking. `x` on a tag deletes
+it here: a remote that has it keeps it. Remotes and Tags have nothing
+shown under them until `tab` on the heading opens them;
+`git/git-folded` is the list of the headings that start so, `'(remotes
+tags)`.
+
+`space b` in a file puts who last changed each of its lines in a tab:
+before each line the commit it is from and the day, and after the first
+line of each run of one commit's, the author and what the commit says.
+There `enter` shows the commit of the line, `o` opens the file at the
+line and `q` closes the tab. `~` blames the file again as it was before
+the line's commit, by the name it had then: who wrote what the line
+took the place of. In the tab of the repository, `space b` is for the
+file on the line. The lines are those written to disk, not what is
+being edited.
+
+What git says of the last thing done is under the branch at the top,
+until the next: a failed push, or which files conflict. The keys are
+after each heading; `(set! git/git-hints false)` leaves them out.
+`git/git-log-limit` is how many commits are listed (40), and
+`git/git-diff-limit` how many lines of one file's diff (2000).

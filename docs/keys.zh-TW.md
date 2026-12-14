@@ -92,7 +92,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 `(set-option 'sticky-scroll true)` 會把畫面頂端所在的函式、型別與模組的第一行固定在畫面頂端，一層疊一層，如同 VS Code 的 sticky scroll；在 markdown 中則是各段落的標題。它依語法樹而定，沒有語法的檔案不會顯示；閉包不算在內。當某個範圍的結尾捲上來時，它的那一行會被推出畫面。最多佔畫面的三分之一、至多五行，且不會蓋住游標所在行。點一下會跳到該行。也可以用 `set-buffer-option` 只對單一分頁設定。
 
-行號旁邊會用一條線標出與 HEAD（最後一次 commit）不同的行：綠色是新增的行，藍色是修改的行，紅色的短橫線則表示那裡有行被刪除。它會在打字停下片刻後跟著文字更新。已 stage 的變更仍然是相對於 HEAD 的變更，在 commit 之前都會保留標記。視窗回到前景時，以及執行 `workspace.sync` 之後（git 畫面每做完一件事都會執行它），會重新讀取 HEAD。git 沒有追蹤的檔案，或不在任何 repository 裡的檔案，不會有標記。`]h` 與 `[h`（`editor.next_hunk`、`editor.prev_hunk`）會跳到下一個與上一個變更的第一行，到檔案頭尾時會繞回另一端，並顯示目前是第幾個、共幾個。`(set-option 'git-gutter false)` 可以關閉；也可以只對單一分頁設定。
+行號旁邊會用一條線標出與 HEAD（最後一次 commit）不同的行：綠色是新增的行，藍色是修改的行，紅色的短橫線則表示那裡有行被刪除。它會在打字停下片刻後跟著文字更新。已 stage 的變更仍然是相對於 HEAD 的變更，在 commit 之前都會保留標記。視窗回到前景時，以及執行 `workspace.sync` 之後（git 分頁每做完一件事都會執行它），會重新讀取 HEAD。git 沒有追蹤的檔案，或不在任何 repository 裡的檔案，不會有標記。`]h` 與 `[h`（`editor.next_hunk`、`editor.prev_hunk`）會跳到下一個與上一個變更的第一行，到檔案頭尾時會繞回另一端，並顯示目前是第幾個、共幾個。`(set-option 'git-gutter false)` 可以關閉；也可以只對單一分頁設定。
 
 `(set-option 'inlay-hints true)` 會在行內顯示語言伺服器提供的提示，以較淡的顏色顯示在對應的位置：例如變數的型別、引數所對應的參數名稱。文字停止變動片刻後才會向伺服器取得提示，伺服器表示有新提示時也會重新取得；在那之前，提示會隨著編輯的文字移動。換列時不顯示。也可以用 `set-buffer-option` 只對單一分頁設定。`:editor.inlay_hint_insert` 會把游標所在行最靠近游標的提示寫進文字裡（例如變數的型別），`:editor.inlay_hint_goto` 會跳到那個提示指的地方（例如型別的定義）。提示如果只帶了顯示的文字，會先向伺服器要完整的內容。
 
@@ -153,7 +153,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 (bind 'insert "jk" "insert.escape")
 (bind '(normal visual) "gh" "editor.hover")   ; 一次多個模式
 (bind-keys 'normal "Y" "y$")                  ; 按下時改為輸入其他按鍵
-(bind 'git.files "x" "git.discard")           ; 面板的按鍵
+(bind 'plugins.installed "x" "plugins.close") ; 面板的按鍵
 (bind 'app "cmd-shift-t" "tree.toggle")       ; 視窗的快捷鍵
 (unbind 'normal "gt")
 (set-option 'font-size 16)                    ; 另有 font-family、下方的字型設定、
@@ -191,7 +191,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 `font-size` 是檔案文字的字級：編輯器、Markdown 預覽，以及編輯器上的 popup（略小一些，隨它縮放）。`ui-font-size` 是其餘部分的字級：分頁、標題列與狀態列、面板，以及它們的間距。它就是主題的 `rem`，除非主題檔另有設定，否則為 16；視窗本身的文字在 16 時為 13。
 
-模式有 `normal`、`visual`、`operator` 和 `insert`。面板的表以面板名稱命名，或以名稱加上面板的某個部分命名（`git.files`）。`app` 是不論鍵盤焦點在哪裡都有效的快捷鍵表，以視窗系統的寫法書寫（`cmd-shift-p`）。`bind` 會拒絕不存在的命令。
+模式有 `normal`、`visual`、`operator` 和 `insert`。面板的表以面板名稱命名，或以名稱加上面板的某個部分命名（`plugins.installed`）。`app` 是不論鍵盤焦點在哪裡都有效的快捷鍵表，以視窗系統的寫法書寫（`cmd-shift-p`）。`bind` 會拒絕不存在的命令。
 
 分頁可以有自己的按鍵，放在程式用 `defkeys` 命名的表中。分頁會先在自己的表中查找按鍵，這些表都不認得的鍵，再到它所在模式的表中查找：
 

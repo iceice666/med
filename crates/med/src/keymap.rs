@@ -3,7 +3,7 @@
 //! An editor's keys go through the vim engine and its
 //! [`Keymap`](med_vim::Keymap). A panel has no modes or operators, just
 //! key sequences bound to commands, kept here by context name: the
-//! panel's own, or one it says it is in (`git`, `git.files`…).
+//! panel's own, or one it says it is in (`plugins`, `plugins.installed`…).
 
 use crate::editor::translate_key;
 use gpui::{App, Global, Keystroke, SharedString};

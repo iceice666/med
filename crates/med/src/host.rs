@@ -76,21 +76,57 @@
 //!
 //! What `git` can be asked, each followed by the function to call:
 //! - `'status`: the changed files, each `(:path :file :index :worktree
-//!   :staged :unstaged :untracked :orig)`. `:path` is the whole path and
-//!   `:file` the path in the repository; `:index` and `:worktree` are
-//!   git's letters for the file.
-//! - `'head`: `(:name :detached :upstream :ahead :behind :root)`.
+//!   :staged :unstaged :untracked :conflicted :orig)`. `:path` is the
+//!   whole path and `:file` the path in the repository; `:index` and
+//!   `:worktree` are git's letters for the file.
+//! - `'head`: `(:name :detached :upstream :ahead :behind :root :doing
+//!   :step :steps)`. `:doing` is what git stopped in the middle of,
+//!   `'rebase`, `'merge`, `'cherry-pick` or `'revert`, and `:step` of
+//!   `:steps` how far a rebase is; nil when there is nothing of the kind.
+//! - `'overview limit`: all of it in one go, `(:head :files :branches
+//!   :remotes :tags :commits :stashes)`, with the last `limit` commits.
 //! - `'branches`: each `(:name :current :upstream :track :date :subject)`.
+//! - `'remotes`: the branches of the remotes as the last fetch left them,
+//!   each `(:name :remote :branch :date :subject)`: `:name` is git's for
+//!   it here (`"origin/main"`), `:branch` the remote's own (`"main"`).
+//! - `'tags`: each `(:name :annotated :date :subject)`.
+//! - `'blame path revision`: who last changed each line of a file, as it
+//!   is at `revision` (nil for as it is on disk), each `(:hash :short
+//!   :author :date :summary :path :previous :previous-path :text)`.
+//!   `:hash` is nil for a line no commit has yet, `:path` what the file
+//!   was called in that commit, and `:previous` the commit before it, in
+//!   which the file was `:previous-path`: nil if it was not there.
 //! - `'log revision limit`: the commits from `revision` (nil for where the
 //!   repository is), each `(:hash :short :author :date :refs :subject)`.
 //! - `'stashes`: each `(:index :date :message)`.
 //! - `'diff file staged`, `'diff-all`, `'show revision`, `'stash-show
-//!   index`: text. `file` is one of `'status`'s.
+//!   index`, `'message revision` (a commit's whole message): text. `file`
+//!   is one of `'status`'s.
 //! - `'stage path`, `'unstage path`, `'stage-all`, `'unstage-all`,
-//!   `'discard file`, `'commit message`, `'amend message`, `'checkout
-//!   branch`, `'create-branch name`, `'delete-branch name`, `'fetch`,
-//!   `'pull`, `'push`, `'stash`, `'stash-apply index`, `'stash-pop index`,
-//!   `'stash-drop index`: what git printed.
+//!   `'discard file`, `'commit message`, `'amend message`, `'extend` (what
+//!   is staged into the last commit, its message kept), `'checkout
+//!   branch`, `'create-branch name [start]`, `'delete-branch name`,
+//!   `'fetch`, `'pull`, `'push`, `'stash`, `'stash-apply index`,
+//!   `'stash-pop index`, `'stash-drop index`: what git printed.
+//! - `'track name` (go to the local branch that follows a remote's, made
+//!   first if there is none), `'delete-remote-branch name` (on the remote
+//!   itself), `'create-tag name start message` (`start` nil for where the
+//!   repository is; with a `message` that is not nil, a tag with a message
+//!   of its own), `'delete-tag name`, `'push-tag name`: what git printed.
+//! - `'apply diff from to how`: only the changes on some lines of a diff
+//!   that `'diff` gave, the lines counted from 0 through its text, from
+//!   `from` up to but not `to`. `how` is `'stage` (of a diff of what is
+//!   not staged), `'unstage` (of one of what is) or `'discard` (out of the
+//!   file itself, of a diff of what is not staged). A changed line that is
+//!   not among them stays as it is.
+//! - `'take path side`: a file both sides changed, settled as `'ours` or
+//!   `'theirs` has it.
+//! - `'cherry-pick revision`, `'revert revision`, `'reset revision keep`
+//!   (`'soft`, `'mixed` or `'hard`), `'merge revision`, `'rebase onto`,
+//!   `'rebase-interactive from todo` (the commits from `from` on, done
+//!   again as the list `todo` says, which is what `git rebase -i` would
+//!   open in an editor), and for what git stopped in the middle of,
+//!   `'continue`, `'abort` and `'skip`: what git printed.
 
 use crate::buffer_api::field;
 use crate::env::{EnvCell, ProjectEnv};
@@ -100,7 +136,10 @@ use crate::search::{self, Hit};
 use crate::{structural, syntax};
 use anyhow::Context as _;
 use gpui::App;
-use med_git::{Branch, Commit, FileStatus, Head, Repo, Stash};
+use med_git::{
+    Apply, BlameLine, Branch, Commit, FileStatus, Head, Overview, RemoteBranch, Repo, Reset, Stash,
+    Tag,
+};
 use med_lisp::{Arity, Error, ErrorKind, Interp, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1120,8 +1159,12 @@ enum Reply {
     Status(PathBuf, Vec<FileStatus>),
     Head(PathBuf, Head),
     Branches(Vec<Branch>),
+    Remotes(Vec<RemoteBranch>),
+    Tags(Vec<Tag>),
+    Blame(Vec<BlameLine>),
     Commits(Vec<Commit>),
     Stashes(Vec<Stash>),
+    Overview(PathBuf, Overview),
 }
 
 type Job = Box<dyn FnOnce(&Repo) -> anyhow::Result<Reply> + Send>;
@@ -1139,6 +1182,7 @@ fn file_value(root: &Path, file: &FileStatus) -> Value {
         ("staged", Value::Bool(file.has_staged())),
         ("unstaged", Value::Bool(file.has_unstaged())),
         ("untracked", Value::Bool(file.is_untracked())),
+        ("conflicted", Value::Bool(file.is_conflicted())),
         ("orig", text_or_nil(file.orig_path.as_deref())),
     ])
 }
@@ -1165,48 +1209,135 @@ fn file_status(value: &Value) -> Result<FileStatus, Error> {
     })
 }
 
+fn head_value(root: &Path, head: Head) -> Value {
+    let step = |pick: fn((usize, usize)) -> usize| {
+        let step = head.progress.and_then(|progress| progress.step);
+        step.map_or(Value::Nil, |step| Value::Int(pick(step) as i64))
+    };
+    record([
+        ("name", Value::from(head.name)),
+        ("detached", Value::Bool(head.detached)),
+        ("upstream", text_or_nil(head.upstream.as_deref())),
+        ("ahead", Value::Int(head.ahead as i64)),
+        ("behind", Value::Int(head.behind as i64)),
+        ("root", path_value(root)),
+        (
+            "doing",
+            head.progress.map_or(Value::Nil, |progress| {
+                Value::symbol(progress.operation.name())
+            }),
+        ),
+        ("step", step(|step| step.0)),
+        ("steps", step(|step| step.1)),
+    ])
+}
+
+fn files_value(root: &Path, files: &[FileStatus]) -> Value {
+    Value::list(files.iter().map(|file| file_value(root, file)))
+}
+
+fn branches_value(branches: Vec<Branch>) -> Value {
+    Value::list(branches.into_iter().map(|branch| {
+        record([
+            ("name", Value::from(branch.name)),
+            ("current", Value::Bool(branch.current)),
+            ("upstream", text_or_nil(branch.upstream.as_deref())),
+            ("track", Value::from(branch.track)),
+            ("date", Value::from(branch.date)),
+            ("subject", Value::from(branch.subject)),
+        ])
+    }))
+}
+
+fn remotes_value(branches: Vec<RemoteBranch>) -> Value {
+    Value::list(branches.into_iter().map(|branch| {
+        record([
+            ("name", Value::from(branch.name)),
+            ("remote", Value::from(branch.remote)),
+            ("branch", Value::from(branch.branch)),
+            ("date", Value::from(branch.date)),
+            ("subject", Value::from(branch.subject)),
+        ])
+    }))
+}
+
+fn tags_value(tags: Vec<Tag>) -> Value {
+    Value::list(tags.into_iter().map(|tag| {
+        record([
+            ("name", Value::from(tag.name)),
+            ("annotated", Value::Bool(tag.annotated)),
+            ("date", Value::from(tag.date)),
+            ("subject", Value::from(tag.subject)),
+        ])
+    }))
+}
+
+fn blame_value(lines: Vec<BlameLine>) -> Value {
+    Value::list(lines.into_iter().map(|line| {
+        let committed = line.is_committed();
+        let short = line.hash.get(..8).unwrap_or(&line.hash);
+        let (previous, previous_path) = match &line.previous {
+            Some((hash, path)) => (Value::from(hash.as_str()), Value::from(path.as_str())),
+            None => (Value::Nil, Value::Nil),
+        };
+        record([
+            ("hash", text_or_nil(committed.then_some(line.hash.as_str()))),
+            ("short", text_or_nil(committed.then_some(short))),
+            ("author", Value::from(line.author.as_str())),
+            ("date", Value::from(line.date.as_str())),
+            ("summary", Value::from(line.summary.as_str())),
+            ("path", Value::from(line.path.as_str())),
+            ("previous", previous),
+            ("previous-path", previous_path),
+            ("text", Value::from(line.text.as_str())),
+        ])
+    }))
+}
+
+fn commits_value(commits: Vec<Commit>) -> Value {
+    Value::list(commits.into_iter().map(|commit| {
+        record([
+            ("hash", Value::from(commit.hash)),
+            ("short", Value::from(commit.short)),
+            ("author", Value::from(commit.author)),
+            ("date", Value::from(commit.date)),
+            ("refs", Value::from(commit.refs)),
+            ("subject", Value::from(commit.subject)),
+        ])
+    }))
+}
+
+fn stashes_value(stashes: Vec<Stash>) -> Value {
+    Value::list(stashes.into_iter().map(|stash| {
+        record([
+            ("index", Value::Int(stash.index as i64)),
+            ("date", Value::from(stash.date)),
+            ("message", Value::from(stash.message)),
+        ])
+    }))
+}
+
 impl Reply {
     fn into_value(self) -> Value {
         match self {
             Reply::Text(text) => Value::from(text),
-            Reply::Status(root, files) => {
-                Value::list(files.iter().map(|file| file_value(&root, file)))
-            }
-            Reply::Head(root, head) => record([
-                ("name", Value::from(head.name)),
-                ("detached", Value::Bool(head.detached)),
-                ("upstream", text_or_nil(head.upstream.as_deref())),
-                ("ahead", Value::Int(head.ahead as i64)),
-                ("behind", Value::Int(head.behind as i64)),
-                ("root", path_value(&root)),
+            Reply::Status(root, files) => files_value(&root, &files),
+            Reply::Head(root, head) => head_value(&root, head),
+            Reply::Branches(branches) => branches_value(branches),
+            Reply::Remotes(branches) => remotes_value(branches),
+            Reply::Tags(tags) => tags_value(tags),
+            Reply::Blame(lines) => blame_value(lines),
+            Reply::Commits(commits) => commits_value(commits),
+            Reply::Stashes(stashes) => stashes_value(stashes),
+            Reply::Overview(root, overview) => record([
+                ("head", head_value(&root, overview.head)),
+                ("files", files_value(&root, &overview.files)),
+                ("branches", branches_value(overview.branches)),
+                ("remotes", remotes_value(overview.remotes)),
+                ("tags", tags_value(overview.tags)),
+                ("commits", commits_value(overview.commits)),
+                ("stashes", stashes_value(overview.stashes)),
             ]),
-            Reply::Branches(branches) => Value::list(branches.into_iter().map(|branch| {
-                record([
-                    ("name", Value::from(branch.name)),
-                    ("current", Value::Bool(branch.current)),
-                    ("upstream", text_or_nil(branch.upstream.as_deref())),
-                    ("track", Value::from(branch.track)),
-                    ("date", Value::from(branch.date)),
-                    ("subject", Value::from(branch.subject)),
-                ])
-            })),
-            Reply::Commits(commits) => Value::list(commits.into_iter().map(|commit| {
-                record([
-                    ("hash", Value::from(commit.hash)),
-                    ("short", Value::from(commit.short)),
-                    ("author", Value::from(commit.author)),
-                    ("date", Value::from(commit.date)),
-                    ("refs", Value::from(commit.refs)),
-                    ("subject", Value::from(commit.subject)),
-                ])
-            })),
-            Reply::Stashes(stashes) => Value::list(stashes.into_iter().map(|stash| {
-                record([
-                    ("index", Value::Int(stash.index as i64)),
-                    ("date", Value::from(stash.date)),
-                    ("message", Value::from(stash.message)),
-                ])
-            })),
         }
     }
 }
@@ -1240,6 +1371,17 @@ fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
         ("status", []) => Box::new(|repo| Ok(Reply::Status(repo.root.clone(), repo.status()?))),
         ("head", []) => Box::new(|repo| Ok(Reply::Head(repo.root.clone(), repo.head()?))),
         ("branches", []) => Box::new(|repo| Ok(Reply::Branches(repo.branches()?))),
+        ("remotes", []) => Box::new(|repo| Ok(Reply::Remotes(repo.remote_branches()?))),
+        ("tags", []) => Box::new(|repo| Ok(Reply::Tags(repo.tags()?))),
+        ("blame", [path, revision]) => {
+            let described = "a path, and a revision or nil";
+            let path = text(path, described)?;
+            let revision = match revision {
+                Value::Nil => None,
+                revision => Some(text(revision, described)?),
+            };
+            Box::new(move |repo| Ok(Reply::Blame(repo.blame(&path, revision.as_deref())?)))
+        }
         ("log", [revision, limit]) => {
             let revision = match revision {
                 Value::Nil => None,
@@ -1249,6 +1391,10 @@ fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
             Box::new(move |repo| Ok(Reply::Commits(repo.log(revision.as_deref(), limit)?)))
         }
         ("stashes", []) => Box::new(|repo| Ok(Reply::Stashes(repo.stashes()?))),
+        ("overview", [limit]) => {
+            let limit = index(limit, "a count of commits")?;
+            Box::new(move |repo| Ok(Reply::Overview(repo.root.clone(), repo.overview(limit)?)))
+        }
 
         ("diff", [file, staged]) => {
             let (file, staged) = (file_status(file)?, staged.is_truthy());
@@ -1264,6 +1410,33 @@ fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
             said(move |repo| repo.stash_show(stash))
         }
 
+        ("message", [revision]) => {
+            let revision = text(revision, "a revision")?;
+            said(move |repo| repo.message(&revision))
+        }
+
+        ("apply", [diff, from, to, how]) => {
+            let described = "a diff, the lines from and to, and 'stage, 'unstage or 'discard";
+            let diff = text(diff, described)?;
+            let lines = index(from, described)?..index(to, described)?;
+            let how = match word(how).as_deref() {
+                Some("stage") => Apply::Stage,
+                Some("unstage") => Apply::Unstage,
+                Some("discard") => Apply::Discard,
+                _ => return Err(expects(described)),
+            };
+            done(move |repo| repo.apply_lines(&diff, lines, how))
+        }
+        ("take", [path, side]) => {
+            let described = "a path, and 'ours or 'theirs";
+            let path = text(path, described)?;
+            let theirs = match word(side).as_deref() {
+                Some("ours") => false,
+                Some("theirs") => true,
+                _ => return Err(expects(described)),
+            };
+            done(move |repo| repo.take(&path, theirs))
+        }
         ("stage", [path]) => {
             let path = text(path, "a path")?;
             done(move |repo| repo.stage(&path))
@@ -1290,13 +1463,45 @@ fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
             let branch = text(branch, "a branch")?;
             said(move |repo| repo.checkout(&branch))
         }
+        ("extend", []) => said(|repo| repo.extend()),
         ("create-branch", [name]) => {
             let name = text(name, "a name")?;
             said(move |repo| repo.create_branch(&name))
         }
+        ("create-branch", [name, start]) => {
+            let described = "a name, and where it starts";
+            let (name, start) = (text(name, described)?, text(start, described)?);
+            said(move |repo| repo.create_branch_at(&name, Some(&start)))
+        }
         ("delete-branch", [name]) => {
             let name = text(name, "a name")?;
             said(move |repo| repo.delete_branch(&name, false))
+        }
+        ("track", [name]) => {
+            let name = text(name, "a branch of a remote")?;
+            said(move |repo| repo.track(&name))
+        }
+        ("delete-remote-branch", [name]) => {
+            let name = text(name, "a branch of a remote")?;
+            said(move |repo| repo.delete_remote_branch(&name))
+        }
+        ("create-tag", [name, start, message]) => {
+            let described = "a name, where it is or nil, and a message or nil";
+            let name = text(name, described)?;
+            let optional = |value: &Value| match value {
+                Value::Nil => Ok(None),
+                value => text(value, described).map(Some),
+            };
+            let (start, message) = (optional(start)?, optional(message)?);
+            said(move |repo| repo.create_tag(&name, start.as_deref(), message.as_deref()))
+        }
+        ("delete-tag", [name]) => {
+            let name = text(name, "a name")?;
+            said(move |repo| repo.delete_tag(&name))
+        }
+        ("push-tag", [name]) => {
+            let name = text(name, "a name")?;
+            said(move |repo| repo.push_tag(&name))
         }
         ("fetch", []) => said(|repo| repo.fetch()),
         ("pull", []) => said(|repo| repo.pull()),
@@ -1314,6 +1519,42 @@ fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
             let stash = index(stash, "which stash")?;
             said(move |repo| repo.stash_drop(stash))
         }
+
+        ("cherry-pick", [revision]) => {
+            let revision = text(revision, "a revision")?;
+            said(move |repo| repo.cherry_pick(&revision))
+        }
+        ("revert", [revision]) => {
+            let revision = text(revision, "a revision")?;
+            said(move |repo| repo.revert(&revision))
+        }
+        ("reset", [revision, keep]) => {
+            let described = "a revision, and 'soft, 'mixed or 'hard";
+            let revision = text(revision, described)?;
+            let keep = match word(keep).as_deref() {
+                Some("soft") => Reset::Soft,
+                Some("mixed") => Reset::Mixed,
+                Some("hard") => Reset::Hard,
+                _ => return Err(expects(described)),
+            };
+            said(move |repo| repo.reset(&revision, keep))
+        }
+        ("merge", [revision]) => {
+            let revision = text(revision, "a revision")?;
+            said(move |repo| repo.merge(&revision))
+        }
+        ("rebase", [onto]) => {
+            let onto = text(onto, "a revision")?;
+            said(move |repo| repo.rebase(&onto))
+        }
+        ("rebase-interactive", [from, todo]) => {
+            let described = "the first commit to do again, and the list of what to do";
+            let (from, todo) = (text(from, described)?, text(todo, described)?);
+            said(move |repo| repo.rebase_interactive(&from, &todo))
+        }
+        ("continue", []) => said(|repo| repo.proceed()),
+        ("abort", []) => said(|repo| repo.abort()),
+        ("skip", []) => said(|repo| repo.skip()),
         _ => {
             return Err(failed(format!(
                 "git: {what} with {} argument(s) is nothing it can be asked",

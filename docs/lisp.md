@@ -212,7 +212,7 @@ A panel with the keyboard looks its keys up in the table of its own name:
 
 `:contexts` names other tables, most specific first: a list, or a function
 that gives one, for a panel whose keys depend on what it is showing. The
-git screen's is `(fn () (list (str "git." git-section) "git"))`. After
+plugins screen's is `(fn () (list (str "plugins." plugins-tab) "plugins"))`. After
 them every panel but a popup looks in `panel`, a table they all share: the
 example keys bind `:` there to `workspace.command_line`, which opens the
 command line of the pane being edited. A key that types a character skips
@@ -474,7 +474,7 @@ then with
 
 | Name | Is |
 | --- | --- |
-| `:tables` | the key tables the next key is looked up in, the first to know it deciding: a tab's own and then its mode's, `("normal")` or `("listing.insert" "insert")`, or a panel's, `("git.files" "git")` |
+| `:tables` | the key tables the next key is looked up in, the first to know it deciding: a tab's own and then its mode's, `("normal")` or `("listing.insert" "insert")`, or a panel's, `("plugins.installed" "plugins")` |
 | `:keys` | the start of a binding typed so far, `"<Space>"`; `""` after a count or an operator, when any binding of the table can follow |
 | `:typed` | every key of the command so far, `"2dg"` |
 | `:awaiting` | `'register`, `'char`, `'text-object`, `'mark` or `'flash` when the next key is not looked up but taken as it is (after `"`, `f` or `r`, `di`, `m`, `s`) |

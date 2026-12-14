@@ -16,7 +16,7 @@ English | [繁體中文](README.zh-TW.md)
   go through, rename, code actions, formatting; servers, their settings
   and several to a file set up from the init file
 - No built-in keys. The vim layout, an oil.nvim-style directory editor,
-  the fuzzy finder, a lazygit-style git screen and which-key are Lisp
+  the fuzzy finder, git as a tab of text and which-key are Lisp
   programs in
   [`examples/`](examples) that you load, change or replace
 
@@ -145,7 +145,7 @@ from a checkout as they are, not installed.
 | `oil.mlisp` | directories as buffers to edit, as oil.nvim (`space e`, `space -`) |
 | `picker.mlisp` | fuzzy file finder, project search, project symbols and recent projects (`space f`, `space /`, `space S`, `space p`) |
 | `structural.mlisp` | structural search and replace, as IntelliJ IDEA has it: code found by its shape (`space R`) |
-| `git.mlisp` | lazygit-style git screen (`space g`) |
+| `git.mlisp` | the repository as a tab of text, a key for each thing to do (`space g`) |
 | `plugins.mlisp` | a screen to see, update and find plugins (`space P`) |
 | `which-key.mlisp` | the keys that can come next, after a pause |
 | `todo.mlisp` | signs on TODO/FIXME/NOTE lines, `]T` / `[T` |
@@ -235,7 +235,6 @@ a licence not in `about.toml` stops the packaging until it is added there.
   built on
 - [Vim](https://www.vim.org/), whose modal editing `med-vim` follows
 - [oil.nvim](https://github.com/stevearc/oil.nvim),
-  [lazygit](https://github.com/jesseduffield/lazygit),
   [which-key.nvim](https://github.com/folke/which-key.nvim) and Emacs's
   dired, whose ideas the programs in [`examples/`](examples) take
 - [tree-sitter](https://tree-sitter.github.io/) and its grammars

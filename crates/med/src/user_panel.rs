@@ -256,7 +256,7 @@ impl UserPanels {
     }
 
     /// Whether `context` is a key table of one of the panels: its name, or
-    /// its name and a part after a dot (`git.files`).
+    /// its name and a part after a dot (`plugins.installed`).
     pub fn has_context(&self, context: &str) -> bool {
         context == TAB_TABLE
             || context == PANEL_TABLE

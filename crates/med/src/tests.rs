@@ -214,6 +214,10 @@ fn lisp(source: &str, cx: &mut VisualTestContext) -> String {
     }
 }
 
+fn shown_panel(panel: &str, cx: &mut VisualTestContext) -> bool {
+    shown(panel, cx)
+}
+
 fn shown(panel: &str, cx: &mut VisualTestContext) -> bool {
     let ws = workspace_id(cx);
     cx.update(|_, cx| cx.global::<UserPanels>().is_shown(panel, ws))
@@ -6223,9 +6227,8 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "oil-confirm",
             "picker",
             "structural",
-            "git",
+            "git-confirm",
             "git-prompt",
-            "git-commit",
             "statusline",
             "titlebar",
             "titlebar-branches",
@@ -6330,9 +6333,8 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "oil-confirm",
             "picker",
             "structural",
-            "git",
+            "git-confirm",
             "git-prompt",
-            "git-commit",
             "statusline",
             "titlebar",
             "titlebar-branches",
@@ -6347,13 +6349,10 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
     cx.simulate_keystrokes("space g");
-    cx.run_until_parked();
-    assert!(shown("git", cx));
-    // This is no repository, and the screen says so rather than fail.
-    assert!(wait_for(cx, |cx| lisp("(in-module git) git-repo", cx) == "false"));
-    cx.simulate_keystrokes("q");
-    cx.run_until_parked();
-    assert!(!shown("git", cx));
+    // This is no repository: git says so, and no tab is opened for it.
+    assert!(wait_for(cx, |cx| message(&ws, cx).contains("not a git repository")));
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "b.txt"]);
 }
 
 #[gpui::test]
@@ -6598,171 +6597,814 @@ fn a_help_key_lists_every_key_at_once(cx: &mut TestAppContext) {
     assert_eq!(lisp("tree-selected", cx), "2");
 }
 
+/// The line of the tab being edited that is `line`, counted from 1: the
+/// first one, or the first after the line that is `after`.
+fn line_of(
+    ws: &Entity<Workspace>,
+    after: Option<&str>,
+    line: &str,
+    cx: &mut VisualTestContext,
+) -> Option<usize> {
+    let text = text(ws, cx);
+    let lines: Vec<&str> = text.lines().collect();
+    let from = match after {
+        Some(after) => lines.iter().position(|other| *other == after)? + 1,
+        None => 0,
+    };
+    let at = lines[from..].iter().position(|other| *other == line)?;
+    Some(from + at + 1)
+}
+
+/// Put the cursor on that line of the git tab.
+fn git_goto(ws: &Entity<Workspace>, after: Option<&str>, line: &str, cx: &mut VisualTestContext) {
+    let Some(at) = line_of(ws, after, line, cx) else {
+        panic!("no line {line:?} in\n{}", text(ws, cx));
+    };
+    eval_here(ws, &format!("(set-cursor {at} 1)"), cx);
+    assert_eq!(cursor(ws, cx).0, at);
+}
+
+/// Whether the tab being edited has that line.
+fn has_line(ws: &Entity<Workspace>, line: &str, cx: &mut VisualTestContext) -> bool {
+    line_of(ws, None, line, cx).is_some()
+}
+
 #[gpui::test]
-fn stages_and_commits_from_the_git_screen(cx: &mut TestAppContext) {
+fn stages_and_commits_from_the_git_tab(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "one\n")]);
     project.git_init();
     project.git(&["add", "-A"]);
     project.git(&["commit", "-q", "-m", "first"]);
+    fs::write(project.path("a.txt"), "one\ntwo\n").unwrap();
+    fs::write(project.path("new.txt"), "new\n").unwrap();
+    let repo = med_git::Repo::discover(&project.0).unwrap();
+    let code = |name: &str| {
+        let status = repo.status().unwrap();
+        status
+            .iter()
+            .find(|file| file.path == name)
+            .map(|f| f.code())
+    };
+
+    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let tab = format!("git: {}", project.0.display());
+    // Nothing is going on, and nothing is waiting to be drawn.
+    let busy = format!("(git-of \"{}\" :busy)", project.0.display());
+    let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
+
+    // space g opens the repository as text, the cursor on the first file.
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (2)", cx)));
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", tab.as_str()]);
+    let shown = text(&ws, cx);
+    assert!(
+        shown.starts_with("main\n\nNot staged (2)\nM a.txt\n? new.txt\n\nBranches (1)\n* main\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("\nCommits (1)\n"), "{shown}");
+    assert!(shown.trim_end().ends_with(" first"), "{shown}");
+    assert_eq!(cursor(&ws, cx), (4, 1));
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+
+    // tab shows the file's diff under it, and tab again hides it.
+    cx.simulate_keystrokes("tab");
+    assert!(wait_for(cx, |cx| has_line(&ws, "  +two", cx)));
+    assert!(has_line(&ws, "  @@ -1 +1,2 @@", cx));
+    assert_eq!(cursor(&ws, cx), (4, 1));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(!has_line(&ws, "  +two", cx));
+
+    // s stages the file the cursor is on, which goes under Staged; the
+    // cursor is on the next one, to go on with.
+    cx.simulate_keystrokes("s");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Staged (1)", cx)));
+    assert_eq!(code("a.txt").as_deref(), Some("M "));
+    assert!(wait_for(cx, settled));
+    assert_eq!(cursor(&ws, cx), (4, 1));
+    assert!(
+        text(&ws, cx).starts_with("main\n\nNot staged (1)\n? new.txt\n\nStaged (1)\nM a.txt\n")
+    );
+    // u on the staged one takes it back, and S stages them all.
+    git_goto(&ws, Some("Staged (1)"), "M a.txt", cx);
+    cx.simulate_keystrokes("u");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (2)", cx)));
+    assert_eq!(code("a.txt").as_deref(), Some(" M"));
+    assert!(wait_for(cx, settled));
+    cx.simulate_keystrokes("shift-s");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Staged (2)", cx)));
+    assert!(wait_for(cx, settled));
+    // An edit is none of git's keys, and the text is as git has it.
+    cx.simulate_keystrokes("d d");
+    cx.run_until_parked();
+    assert!(message(&ws, cx).contains("not to be edited"));
+    assert!(has_line(&ws, "Staged (2)", cx));
+
+    // cc opens the message as text in a pane below: as many lines as it
+    // takes, and :w commits.
+    cx.simulate_keystrokes("c c");
+    cx.run_until_parked();
+    assert_eq!(eval_here(&ws, "(length (panes))", cx), "2");
+    assert!(text(&ws, cx).starts_with("\n# The message of the commit: :w commits.\n"));
+    assert!(text(&ws, cx).contains("#   M a.txt\n#   A new.txt\n"));
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("second commit");
+    cx.simulate_keystrokes("enter enter");
+    cx.simulate_input("with a body");
+    cx.simulate_keystrokes("escape : w enter");
+    assert!(wait_for(cx, |_| repo.log(None, 10).unwrap().len() == 2));
+    assert_eq!(
+        repo.message("HEAD").unwrap(),
+        "second commit\n\nwith a body"
+    );
+    // The message's pane goes with it, and the tab has the new commit.
+    assert!(wait_for(cx, |cx| has_line(&ws, "Commits (2)", cx)));
+    assert_eq!(eval_here(&ws, "(length (panes))", cx), "1");
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", tab.as_str()]);
+    assert!(has_line(&ws, "Nothing changed", cx));
+    assert!(wait_for(cx, settled));
+
+    // With nothing staged there is nothing to commit, and no message.
+    cx.simulate_keystrokes("c c");
+    cx.run_until_parked();
+    assert!(message(&ws, cx).starts_with("Nothing is staged"));
+    assert_eq!(eval_here(&ws, "(length (panes))", cx), "1");
+
+    // cb asks for a name, makes the branch and goes to it.
+    cx.simulate_keystrokes("c b");
+    cx.run_until_parked();
+    assert!(shown_panel("git-prompt", cx));
+    cx.simulate_input("feature");
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |cx| has_line(&ws, "* feature", cx)));
+    assert_eq!(repo.head().unwrap().name, "feature");
+    assert!(!shown_panel("git-prompt", cx));
+    assert!(wait_for(cx, settled));
+
+    // x asks before it deletes a branch, and an n leaves it be.
+    git_goto(&ws, None, "  main", cx);
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert!(shown_panel("git-confirm", cx));
+    assert_eq!(
+        lisp("(get git-asking :text)", cx),
+        "\"Delete the branch main?\""
+    );
+    cx.simulate_keystrokes("n");
+    cx.run_until_parked();
+    assert!(!shown_panel("git-confirm", cx));
+    assert_eq!(repo.branches().unwrap().len(), 2);
+    cx.simulate_keystrokes("x y");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Branches (1)", cx)));
+    assert_eq!(repo.branches().unwrap().len(), 1);
+    assert!(wait_for(cx, settled));
+
+    // What changes on disk shows once the editor has read it again.
+    fs::write(project.path("a.txt"), "one\ntwo\nthree\n").unwrap();
+    eval_here(&ws, "(run \"workspace.sync\")", cx);
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+
+    // q closes the tab, back to the file; space g closes it too.
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+    cx.simulate_keystrokes("shift-g");
+    assert_eq!(cursor(&ws, cx), (3, 1));
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+    cx.simulate_keystrokes("space g");
+    cx.run_until_parked();
+    assert_eq!(tab_titles(&ws, cx), ["a.txt"]);
+}
+
+#[gpui::test]
+fn stages_lines_and_shows_commits_from_the_git_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\ntwo\nthree\n")]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    fs::write(project.path("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+    let repo = med_git::Repo::discover(&project.0).unwrap();
+    let staged = || {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project.0)
+            .args(["show", ":a.txt"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let code = || repo.status().unwrap().first().map(|file| file.code());
+
+    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let busy = format!("(git-of \"{}\" :busy)", project.0.display());
+    let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
+
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+    cx.simulate_keystrokes("z a");
+    assert!(wait_for(cx, |cx| has_line(&ws, "  +four", cx)));
+
+    // V selects lines of the diff, and s stages those and no others.
+    git_goto(&ws, None, "  +four", cx);
+    cx.simulate_keystrokes("shift-v s");
+    assert!(wait_for(cx, |_| staged() == "one\ntwo\nthree\nfour\n"));
+    assert_eq!(code().as_deref(), Some("MM"));
+    assert!(wait_for(cx, |cx| has_line(&ws, "Staged (1)", cx)));
+    assert!(wait_for(cx, settled));
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+    // The diff on show is of what is left.
+    assert!(wait_for(cx, |cx| !has_line(&ws, "  +four", cx)));
+    assert!(has_line(&ws, "  +TWO", cx));
+
+    // The staged one has a diff of its own, and u on a line of it
+    // unstages its hunk.
+    git_goto(&ws, Some("Staged (1)"), "M a.txt", cx);
+    cx.simulate_keystrokes("tab");
+    assert!(wait_for(cx, |cx| has_line(&ws, "  +four", cx)));
+    git_goto(&ws, Some("Staged (1)"), "  +four", cx);
+    cx.simulate_keystrokes("u");
+    assert!(wait_for(cx, |_| staged() == "one\ntwo\nthree\n"));
+    assert!(wait_for(cx, |cx| !has_line(&ws, "Staged (1)", cx)));
+    assert!(wait_for(cx, settled));
+
+    // s on a line of a diff, with nothing selected, is its whole hunk.
+    assert!(wait_for(cx, |cx| has_line(&ws, "  +four", cx)));
+    git_goto(&ws, None, "  -two", cx);
+    cx.simulate_keystrokes("s");
+    assert!(wait_for(cx, |_| staged() == "one\nTWO\nthree\nfour\n"));
+    assert!(wait_for(cx, |cx| has_line(&ws, "Staged (1)", cx)));
+    assert!(wait_for(cx, settled));
+    cx.simulate_keystrokes("shift-u");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+    assert!(wait_for(cx, settled));
+
+    // x asks, and discards only the lines selected. The file was all
+    // staged for a while, so its diff is to be shown again.
+    git_goto(&ws, None, "M a.txt", cx);
+    cx.simulate_keystrokes("tab");
+    assert!(wait_for(cx, |cx| has_line(&ws, "  +four", cx)));
+    git_goto(&ws, None, "  +four", cx);
+    cx.simulate_keystrokes("shift-v x");
+    cx.run_until_parked();
+    assert!(shown_panel("git-confirm", cx));
+    assert_eq!(
+        lisp("(get git-asking :text)", cx),
+        "\"Discard the lines selected of a.txt? This cannot be undone.\""
+    );
+    cx.simulate_keystrokes("y");
+    assert!(wait_for(cx, |_| project.read("a.txt") == "one\nTWO\nthree\n"));
+    assert!(wait_for(cx, settled));
+
+    // enter on a line of the diff opens the file there.
+    assert!(wait_for(cx, |cx| has_line(&ws, "  +TWO", cx)
+        && !has_line(&ws, "  +four", cx)));
+    git_goto(&ws, None, "  +TWO", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+    assert_eq!(cursor(&ws, cx).0, 2);
+
+    // enter on a commit shows its changes in a tab of text, where enter
+    // opens the file at the line, and q closes the tab.
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Commits (1)", cx)));
+    cx.simulate_keystrokes("shift-g enter");
+    assert!(wait_for(cx, |cx| has_line(&ws, "+three", cx)));
+    let titles = tab_titles(&ws, cx);
+    assert!(titles[2].starts_with("commit ") && titles[2].ends_with(" first"));
+    git_goto(&ws, None, "+three", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+    assert_eq!(cursor(&ws, cx).0, 3);
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Commits (1)", cx)));
+    cx.simulate_keystrokes("shift-g enter");
+    assert!(wait_for(cx, |cx| has_line(&ws, "+three", cx)));
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert_eq!(tab_titles(&ws, cx).len(), 2);
+}
+
+#[gpui::test]
+fn rebases_and_merges_from_the_git_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    project.git_init();
+    for name in ["a", "b", "c"] {
+        fs::write(project.path(&format!("{name}.txt")), name).unwrap();
+        project.git(&["add", "-A"]);
+        project.git(&["commit", "-q", "-m", name]);
+    }
+    let repo = med_git::Repo::discover(&project.0).unwrap();
+    let subjects = || -> Vec<String> {
+        let log = repo.log(None, 10).unwrap();
+        log.into_iter().map(|commit| commit.subject).collect()
+    };
+    // The line of the commit with that subject.
+    let commit_line = |subject: &str, ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let text = text(ws, cx);
+        let line = text
+            .lines()
+            .find(|line| line.ends_with(&format!(" {subject}")));
+        line.unwrap_or_else(|| panic!("no commit {subject} in\n{text}"))
+            .to_string()
+    };
+
+    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let busy = format!("(git-of \"{}\" :busy)", project.0.display());
+    let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
+
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Commits (3)", cx)));
+
+    // ri lists the commits from the line's on as text, the first done
+    // first; a line taken away is a commit left out, and :w does it.
+    let line = commit_line("b", &ws, cx);
+    git_goto(&ws, None, &line, cx);
+    cx.simulate_keystrokes("r i");
+    cx.run_until_parked();
+    let todo = text(&ws, cx);
+    let picks: Vec<&str> = todo.lines().take(3).collect();
+    assert!(
+        picks[0].starts_with("pick ") && picks[0].ends_with(" b"),
+        "{todo}"
+    );
+    assert!(
+        picks[1].starts_with("pick ") && picks[1].ends_with(" c"),
+        "{todo}"
+    );
+    assert!(picks[2].starts_with("# The commits to do again"), "{todo}");
+    cx.simulate_keystrokes("d d : w enter");
+    assert!(wait_for(cx, |_| subjects() == ["c", "a"]));
+    assert!(wait_for(cx, |cx| has_line(&ws, "Commits (2)", cx)));
+    assert!(wait_for(cx, settled));
+    assert!(!project.path("b.txt").exists());
+
+    // Two branches change the same line.
+    project.git(&["checkout", "-q", "-b", "feature"]);
+    fs::write(project.path("a.txt"), "theirs\n").unwrap();
+    project.git(&["commit", "-q", "-am", "theirs"]);
+    project.git(&["checkout", "-q", "main"]);
+    fs::write(project.path("a.txt"), "ours\n").unwrap();
+    project.git(&["commit", "-q", "-am", "ours"]);
+    cx.simulate_keystrokes("g r");
+    assert!(wait_for(cx, |cx| has_line(&ws, "  feature", cx)));
+
+    // a on a branch merges it, after asking. Git stops for the conflict,
+    // and the tab says so.
+    git_goto(&ws, None, "  feature", cx);
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    assert_eq!(
+        lisp("(get git-asking :text)", cx),
+        "\"Merge feature into main?\""
+    );
+    cx.simulate_keystrokes("y");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Merge in progress", cx)));
+    assert!(wait_for(cx, settled));
+    assert!(has_line(&ws, "Conflicts (1)", cx));
+    assert!(has_line(&ws, "UU a.txt", cx));
+    // rc will not go on while there are conflicts.
+    cx.simulate_keystrokes("r c");
+    cx.run_until_parked();
+    assert!(message(&ws, cx).starts_with("There are conflicts still"));
+    // T settles the file as their side has it, and rc goes on.
+    git_goto(&ws, None, "UU a.txt", cx);
+    cx.simulate_keystrokes("shift-t");
+    assert!(wait_for(cx, |cx| !has_line(&ws, "Conflicts (1)", cx)));
+    assert!(wait_for(cx, settled));
+    assert_eq!(project.read("a.txt"), "theirs\n");
+    cx.simulate_keystrokes("r c");
+    assert!(wait_for(cx, |_| repo.progress().is_none()));
+    assert!(wait_for(cx, |cx| !has_line(&ws, "Merge in progress", cx)));
+    assert!(wait_for(cx, settled));
+    assert!(subjects()[0].starts_with("Merge"));
+
+    // rh resets to the commit on the line, after asking.
+    let line = commit_line("ours", &ws, cx);
+    git_goto(&ws, None, &line, cx);
+    cx.simulate_keystrokes("r h");
+    cx.run_until_parked();
+    assert!(shown_panel("git-confirm", cx));
+    cx.simulate_keystrokes("y");
+    assert!(wait_for(cx, |_| subjects()[0] == "ours"));
+    assert!(wait_for(cx, settled));
+    assert_eq!(project.read("a.txt"), "ours\n");
+
+    // ro rebases onto the branch on the line, after asking. The two
+    // conflict: git stops, the tab says how far it is, and ra gives the
+    // rebase up, after asking again.
+    cx.simulate_keystrokes("g r");
+    assert!(wait_for(cx, settled));
+    git_goto(&ws, None, "  feature", cx);
+    cx.simulate_keystrokes("r o y");
+    assert!(wait_for(cx, |cx| has_line(
+        &ws,
+        "Rebase in progress, stopped at 1 of 1",
+        cx
+    )));
+    assert!(wait_for(cx, settled));
+    cx.simulate_keystrokes("r a");
+    cx.run_until_parked();
+    assert_eq!(
+        lisp("(get git-asking :text)", cx),
+        "\"Give up the rebase? All is as before it.\""
+    );
+    cx.simulate_keystrokes("y");
+    assert!(wait_for(cx, |_| repo.progress().is_none()));
+    assert!(wait_for(cx, |cx| !has_line(
+        &ws,
+        "Rebase in progress, stopped at 1 of 1",
+        cx
+    )));
+    assert_eq!(subjects()[0], "ours");
+}
+
+#[gpui::test]
+fn follows_remotes_and_names_tags_from_the_git_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    // A remote with a branch that is not here, and a tag.
+    let remote = project.0.with_extension("remote");
+    let made = Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(&remote)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    project.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    project.git(&["push", "-q", "-u", "origin", "main"]);
+    project.git(&["checkout", "-q", "-b", "feature"]);
+    fs::write(project.path("b.txt"), "b\n").unwrap();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "add b"]);
+    project.git(&["push", "-q", "-u", "origin", "feature"]);
+    project.git(&["checkout", "-q", "main"]);
+    project.git(&["branch", "-q", "-D", "feature"]);
+    project.git(&["tag", "v1"]);
+    let repo = med_git::Repo::discover(&project.0).unwrap();
+    // What the remote itself has.
+    let there = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&remote)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let busy = format!("(git-of \"{}\" :busy)", project.0.display());
+    let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
+    let asked = |cx: &mut VisualTestContext| lisp("(get git-asking :text)", cx);
+
+    // The branches of the remote and the tags have their headings, with
+    // nothing under them until tab opens one.
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Tags (1)", cx)));
+    assert!(has_line(&ws, "Remotes (2)", cx));
+    assert!(!has_line(&ws, "  origin/feature", cx));
+    assert!(!has_line(&ws, "  v1 first", cx));
+    git_goto(&ws, None, "Remotes (2)", cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(has_line(&ws, "  origin/feature", cx));
+    assert!(has_line(&ws, "  origin/main", cx));
+
+    // enter on a branch of the remote makes the branch here that follows
+    // it, and goes to it.
+    git_goto(&ws, None, "  origin/feature", cx);
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |cx| has_line(&ws, "* feature", cx)));
+    assert!(wait_for(cx, settled));
+    let head = repo.head().unwrap();
+    assert_eq!(head.name, "feature");
+    assert_eq!(head.upstream.as_deref(), Some("origin/feature"));
+    assert!(project.path("b.txt").exists());
+    // a merges it, after asking, as it does a branch here.
+    git_goto(&ws, None, "  origin/main", cx);
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    assert_eq!(asked(cx), "\"Merge origin/main into feature?\"");
+    cx.simulate_keystrokes("n");
+    cx.run_until_parked();
+
+    // ct names what is on the line: a name, and after a space the
+    // message of a tag that has one of its own.
+    git_goto(&ws, None, "  main", cx);
+    cx.simulate_keystrokes("c t");
+    cx.run_until_parked();
+    assert!(shown_panel("git-prompt", cx));
+    assert_eq!(
+        lisp("(get git-naming :label)", cx),
+        "\"New tag at main: a name, then a message if it has one\""
+    );
+    cx.simulate_input("v2 the second");
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Tags (2)", cx)));
+    assert!(wait_for(cx, settled));
+    let tags = repo.tags().unwrap();
+    let made = tags.iter().find(|tag| tag.name == "v2").unwrap();
+    assert!(made.annotated);
+    assert_eq!(made.subject, "the second");
+    assert_eq!(
+        repo.log(Some("refs/tags/v2"), 1).unwrap()[0].subject,
+        "first"
+    );
+
+    // P on a tag sends that tag, and nothing else, to the remote.
+    git_goto(&ws, None, "Tags (2)", cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(has_line(&ws, "  v1 first", cx));
+    git_goto(&ws, None, "  v2 the second", cx);
+    cx.simulate_keystrokes("shift-p");
+    assert!(wait_for(cx, |_| there(&["tag", "--list"]) == "v2"));
+    assert!(wait_for(cx, settled));
+    // enter shows it in a tab of its own, which q closes.
+    git_goto(&ws, None, "  v2 the second", cx);
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |cx| tab_titles(&ws, cx)
+        .last()
+        .is_some_and(|title| title == "tag v2")));
+    assert!(text(&ws, cx).contains("the second"));
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert!(has_line(&ws, "Tags (2)", cx));
+
+    // x deletes the tag here, after asking.
+    git_goto(&ws, None, "  v1 first", cx);
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert_eq!(
+        asked(cx),
+        "\"Delete the tag v1? A remote that has it keeps it.\""
+    );
+    cx.simulate_keystrokes("y");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Tags (1)", cx)));
+    assert!(wait_for(cx, settled));
+    assert_eq!(repo.tags().unwrap().len(), 1);
+
+    // And on a branch of the remote, it is the remote's that goes.
+    git_goto(&ws, None, "  origin/feature", cx);
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert_eq!(
+        asked(cx),
+        "\"Delete feature on origin itself? It is gone for everyone who uses the remote.\""
+    );
+    assert_eq!(there(&["branch", "--list", "feature"]), "feature");
+    cx.simulate_keystrokes("y");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Remotes (1)", cx)));
+    assert!(wait_for(cx, settled));
+    assert_eq!(there(&["branch", "--list", "feature"]), "");
+    assert!(!has_line(&ws, "  origin/feature", cx));
+    let _ = fs::remove_dir_all(&remote);
+}
+
+#[gpui::test]
+fn blames_a_file_in_a_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\ntwo\nthree\n")]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    fs::write(project.path("a.txt"), "one\nTWO\nthree\n").unwrap();
+    project.git(&["commit", "-q", "-am", "shout"]);
+    // And a line no commit has yet.
+    fs::write(project.path("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+    let repo = med_git::Repo::discover(&project.0).unwrap();
+    let log = repo.log(None, 10).unwrap();
+    let (second, first) = (&log[0].hash[..8], &log[1].hash[..8]);
+    let day = repo.blame("a.txt", None).unwrap()[0].date.clone();
+    let here =
+        |ws: &Entity<Workspace>, cx: &mut VisualTestContext| eval_here(ws, "(scratch-name)", cx);
+
+    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    // space b in a file: each of its lines with its commit and the day
+    // before it, the cursor on the line it was on.
+    cx.simulate_keystrokes("j space b");
+    assert!(wait_for(cx, |cx| tab_titles(&ws, cx) == ["a.txt", "blame a.txt"]));
+    assert_eq!(
+        text(&ws, cx),
+        format!(
+            "{first} {day} │ one\n{second} {day} │ TWO\n{first} {day} │ three\n        uncommitted │ four\n"
+        )
+    );
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+
+    // enter shows the commit of the line; a line with none says so.
+    cx.simulate_keystrokes("shift-g enter");
+    cx.run_until_parked();
+    assert_eq!(message(&ws, cx), "No commit has this line yet");
+    cx.simulate_keystrokes("g g j enter");
+    let title = format!("commit {second} shout");
+    assert!(wait_for(cx, |cx| tab_titles(&ws, cx)
+        .last()
+        .is_some_and(|last| *last == title)));
+    assert!(text(&ws, cx).contains("\n+TWO\n"));
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert_eq!(here(&ws, cx), "\"blame a.txt\"");
+
+    // ~ blames the file as it was before the line's commit: what the
+    // line took the place of. Lines of one commit that follow each other
+    // name it once.
+    assert_eq!(cursor(&ws, cx).0, 2);
+    cx.simulate_keystrokes("~");
+    let before = format!("blame a.txt @ {first}");
+    assert!(wait_for(cx, |cx| tab_titles(&ws, cx)
+        .last()
+        .is_some_and(|last| *last == before)));
+    let blank = " ".repeat(19);
+    assert_eq!(
+        text(&ws, cx),
+        format!("{first} {day} │ one\n{blank} │ two\n{blank} │ three\n")
+    );
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    // Before the first commit, there was no file.
+    cx.simulate_keystrokes("~");
+    cx.run_until_parked();
+    assert_eq!(
+        message(&ws, cx),
+        "The file was not there before this commit"
+    );
+
+    // o opens the file at the line.
+    cx.simulate_keystrokes("j o");
+    cx.run_until_parked();
+    assert_eq!(here(&ws, cx), "nil");
+    assert_eq!(cursor(&ws, cx).0, 3);
+
+    // In the tab of the repository, space b is for the file on the line.
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+    git_goto(&ws, None, "M a.txt", cx);
+    cx.simulate_keystrokes("space b");
+    assert!(wait_for(cx, |cx| here(&ws, cx) == "\"blame a.txt\""));
+    assert_eq!(cursor(&ws, cx), (1, 1));
+    // And q closes the tab.
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert!(!tab_titles(&ws, cx).contains(&"blame a.txt".to_string()));
+}
+
+#[gpui::test]
+fn stashes_and_amends_from_the_git_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    project.git(&["checkout", "-q", "-b", "feature"]);
+    fs::write(project.path("b.txt"), "b\n").unwrap();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "add b"]);
+    project.git(&["checkout", "-q", "main"]);
     fs::write(project.path("a.txt"), "one\ntwo\n").unwrap();
     let repo = med_git::Repo::discover(&project.0).unwrap();
 
     let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
-    // The letters git has for the file the keys act on.
-    let code = |cx: &mut VisualTestContext| {
-        lisp(
-            "(let ((file (git-current))) (str (get file :index) (get file :worktree)))",
-            cx,
-        )
-    };
-    // Nothing is going on, and nothing is waiting to be drawn.
-    let settled = |cx: &mut VisualTestContext| lisp("git-busy", cx) == "nil";
-
+    let busy = format!("(git-of \"{}\" :busy)", project.0.display());
+    let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
     cx.simulate_keystrokes("space g");
-    cx.run_until_parked();
-    assert!(shown("git", cx));
-    assert!(wait_for(cx, |cx| code(cx) == "\" M\""));
-    // The preview is the file's diff.
-    assert!(wait_for(cx, |cx| {
-        lisp("(member? \"+two\" git-preview)", cx) == "true"
-    }));
-    assert_eq!(lisp("git-preview-title", cx), "\"a.txt\"");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
 
-    // space stages the selected file.
-    cx.simulate_keystrokes("space");
-    assert!(wait_for(cx, |cx| code(cx) == "\"M \""));
-    assert_eq!(repo.status().unwrap()[0].code(), "M ");
+    // cs stashes every change; enter on the stash shows it as text.
+    cx.simulate_keystrokes("c s");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Stashes (1)", cx)));
     assert!(wait_for(cx, settled));
-    assert_eq!(lisp("git-message", cx), "(\"stage: done\" false)");
-
-    // c opens the message prompt; enter commits.
-    cx.simulate_keystrokes("c");
-    cx.run_until_parked();
-    assert!(shown("git-prompt", cx));
-    cx.simulate_input("second commit");
+    assert!(has_line(&ws, "Nothing changed", cx));
+    assert_eq!(project.read("a.txt"), "one\n");
+    let stash = "stash@{0} WIP on main";
+    let stash_line = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let text = text(ws, cx);
+        text.lines()
+            .find(|line| line.starts_with(stash))
+            .map(str::to_string)
+    };
+    let line = stash_line(&ws, cx).unwrap();
+    git_goto(&ws, None, &line, cx);
     cx.simulate_keystrokes("enter");
-    assert!(wait_for(cx, |cx| lisp("git-files", cx) == "nil"));
-    assert!(!shown("git-prompt", cx));
+    assert!(wait_for(cx, |cx| has_line(&ws, "+two", cx)));
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert!(has_line(&ws, "Stashes (1)", cx));
+
+    // a applies it and keeps it, x drops it after asking, and A, on
+    // another one, applies and drops at once.
+    cx.simulate_keystrokes("a");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+    assert!(wait_for(cx, settled));
+    assert_eq!(project.read("a.txt"), "one\ntwo\n");
+    git_goto(&ws, None, &line, cx);
+    cx.simulate_keystrokes("x y");
+    assert!(wait_for(cx, |cx| !has_line(&ws, "Stashes (1)", cx)));
+    assert!(wait_for(cx, settled));
+    cx.simulate_keystrokes("c s");
+    assert!(wait_for(cx, |cx| stash_line(&ws, cx).is_some()));
+    assert!(wait_for(cx, settled));
+    git_goto(&ws, None, &stash_line(&ws, cx).unwrap(), cx);
+    cx.simulate_keystrokes("shift-a");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+    assert!(wait_for(cx, settled));
+    assert!(repo.stashes().unwrap().is_empty());
+
+    // ce puts what is staged into the last commit, its message kept.
+    git_goto(&ws, None, "M a.txt", cx);
+    cx.simulate_keystrokes("s");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Staged (1)", cx)));
+    assert!(wait_for(cx, settled));
+    cx.simulate_keystrokes("c e");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Nothing changed", cx)));
+    assert!(wait_for(cx, settled));
     let log = repo.log(None, 10).unwrap();
-    assert_eq!(log.len(), 2);
-    assert_eq!(log[0].subject, "second commit");
-    assert!(wait_for(cx, |cx| lisp("(length git-commits)", cx) == "2"));
+    assert_eq!((log.len(), log[0].subject.as_str()), (1, "first"));
+
+    // ca opens the last commit's message to change, and :w amends.
+    cx.simulate_keystrokes("c a");
+    assert!(wait_for(cx, |cx| text(&ws, cx)
+        .starts_with("first\n# The message of the last commit")));
+    cx.simulate_keystrokes("shift-a");
+    cx.simulate_input(", again");
+    cx.simulate_keystrokes("escape : w enter");
+    assert!(wait_for(cx, |_| repo.log(None, 10).unwrap()[0].subject
+        == "first, again"));
+    assert!(wait_for(cx, |cx| has_line(&ws, "Commits (1)", cx)));
     assert!(wait_for(cx, settled));
+    assert_eq!(repo.log(None, 10).unwrap().len(), 1);
 
-    // n in the branches panel creates and checks out a branch. The keys
-    // are the screen's again once the prompt is gone.
-    cx.simulate_keystrokes("3 n");
-    cx.run_until_parked();
-    assert_eq!(lisp("git-section", cx), "branches");
-    cx.simulate_input("feature");
-    cx.simulate_keystrokes("enter");
-    assert!(wait_for(cx, |cx| {
-        lisp("(get git-head :name)", cx) == "\"feature\""
-    }));
-    assert_eq!(repo.head().unwrap().name, "feature");
-    assert!(wait_for(cx, settled));
-
-    // d asks before it deletes a branch, and an n leaves it be.
-    assert!(wait_for(cx, |cx| lisp("(length git-branches)", cx) == "2"));
-    let on_other = "(not (get (git-current) :current))";
-    if lisp(on_other, cx) == "false" {
-        let down = lisp("(= (git-index 'branches) 0)", cx) == "true";
-        cx.simulate_keystrokes(if down { "j" } else { "k" });
-        cx.run_until_parked();
-    }
-    assert_eq!(lisp(on_other, cx), "true");
-    cx.simulate_keystrokes("d");
-    cx.run_until_parked();
-    assert_eq!(
-        lisp("(get git-question :text)", cx),
-        "\"Delete branch main?\""
-    );
-    // While it waits, the other keys do nothing.
-    cx.simulate_keystrokes("2 n");
-    cx.run_until_parked();
-    assert_eq!(
-        lisp("(list git-section git-question)", cx),
-        "(branches nil)"
-    );
-    assert_eq!(repo.branches().unwrap().len(), 2);
-    cx.simulate_keystrokes("d y");
-    assert!(wait_for(cx, |cx| lisp("(length git-branches)", cx) == "1"));
-    assert_eq!(repo.branches().unwrap().len(), 1);
-    assert!(wait_for(cx, settled));
-
-    // q closes the screen and returns to the editor.
-    cx.simulate_keystrokes("q");
-    cx.run_until_parked();
-    assert!(!shown("git", cx));
-    cx.simulate_keystrokes("shift-g");
-    assert_eq!(cursor(&ws, cx), (2, 1));
-}
-
-#[gpui::test]
-fn opens_commits_side_by_side_from_the_git_screen(cx: &mut TestAppContext) {
-    let project = Project::new(&[("a.txt", "one\n")]);
-    project.git_init();
+    // A message that git would not take is there the next time: with
+    // nothing staged, a commit fails, and cc offers what was written.
+    project.git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+    fs::write(project.path("a.txt"), "one\ntwo\nthree\n").unwrap();
     project.git(&["add", "-A"]);
-    project.git(&["commit", "-q", "-m", "first"]);
-    fs::write(project.path("a.txt"), "one\ntwo\n").unwrap();
-    project.git(&["commit", "-q", "-am", "second"]);
-
-    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
-    // Whose hash the tab being edited has: 0 for the last commit.
-    let on = |n: usize, ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        let form = format!("(= (get (panel-tab) :arg) (get (nth {n} git-commits) :hash))");
-        eval_here(ws, &form, cx) == "true"
-    };
-
-    cx.simulate_keystrokes("space g");
-    assert!(wait_for(cx, |cx| lisp("(length git-commits)", cx) == "2"));
-    // enter in the commits opens the selected one in a tab, here, and
-    // leaves the git screen.
-    cx.simulate_keystrokes("4 enter");
+    cx.simulate_keystrokes("g r");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Staged (1)", cx)));
+    cx.simulate_keystrokes("c c");
     cx.run_until_parked();
-    assert!(!shown("git", cx));
-    assert!(on(0, &ws, cx));
-    assert!(eval_here(&ws, "(get (panel-tab) :title)", cx).contains("second"));
-    assert!(wait_for(cx, |cx| {
-        lisp(
-            "(member? \"+two\" (get git-commit-texts (get (nth 0 git-commits) :hash)))",
-            cx,
-        ) == "true"
-    }));
-    // The tab has the keys: j scrolls it.
-    cx.simulate_keystrokes("j j k");
-    cx.run_until_parked();
-    assert_eq!(lisp("(nth 1 git-commit-tops)", cx), "1");
-
-    // v opens the other one in a pane to the right, to compare.
-    cx.simulate_keystrokes("cmd-shift-g");
-    cx.run_until_parked();
-    assert!(shown("git", cx));
-    cx.simulate_keystrokes("j v");
-    assert!(wait_for(cx, |cx| lisp("(length git-commit-texts)", cx) == "4"));
-    assert!(on(1, &ws, cx));
-    assert_eq!(eval_here(&ws, "(length (panes))", cx), "2");
-    assert_eq!(eval_here(&ws, "(length (panel-tabs))", cx), "2");
-    // Opened again, a commit is the tab it has.
-    cx.simulate_keystrokes("cmd-shift-g");
-    cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert!(on(1, &ws, cx));
-    assert_eq!(eval_here(&ws, "(length (panel-tabs))", cx), "2");
-
-    // q closes the tab, and what was kept for it goes.
-    cx.simulate_keystrokes("q");
-    cx.run_until_parked();
-    assert_eq!(eval_here(&ws, "(length (panel-tabs))", cx), "1");
-    assert_eq!(lisp("(length git-commit-texts)", cx), "2");
-    assert_eq!(
-        lisp(
-            "(= (first git-commit-texts) (get (nth 0 git-commits) :hash))",
-            cx
-        ),
-        "true"
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("lost?");
+    // Nothing is staged any more by the time it is written.
+    project.git(&["reset", "-q"]);
+    cx.simulate_keystrokes("escape : w enter");
+    assert!(wait_for(cx, |cx| message(&ws, cx).starts_with("commit failed: ")));
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+    assert!(wait_for(cx, settled));
+    assert_eq!(repo.log(None, 10).unwrap()[0].subject, "empty");
+    // What git said of it is under the branch, for as long as it matters.
+    assert!(
+        text(&ws, cx).contains("\ngit commit: "),
+        "{}",
+        text(&ws, cx)
     );
+    git_goto(&ws, None, "M a.txt", cx);
+    cx.simulate_keystrokes("s");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Staged (1)", cx)));
+    assert!(wait_for(cx, settled));
+    cx.simulate_keystrokes("c c");
+    cx.run_until_parked();
+    assert!(text(&ws, cx).starts_with("lost?\n# The message of the commit"));
+    cx.simulate_keystrokes(": w enter");
+    assert!(wait_for(cx, |_| repo.log(None, 10).unwrap()[0].subject == "lost?"));
+    assert!(wait_for(cx, settled));
+
+    // a on a commit of another branch makes its changes here.
+    cx.simulate_keystrokes("g r");
+    assert!(wait_for(cx, |cx| has_line(&ws, "  feature", cx)));
+    git_goto(&ws, None, "  feature", cx);
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |cx| has_line(&ws, "* feature", cx)));
+    assert!(wait_for(cx, settled));
+    let add_b = repo.log(None, 10).unwrap()[0].hash.clone();
+    git_goto(&ws, None, "  main", cx);
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |cx| has_line(&ws, "* main", cx)));
+    assert!(wait_for(cx, settled));
+    assert!(!project.path("b.txt").exists());
+    eval_here(
+        &ws,
+        &format!("(git-do (project-root) \"cherry-pick\" (list 'cherry-pick \"{add_b}\"))"),
+        cx,
+    );
+    assert!(wait_for(cx, |_| project.path("b.txt").exists()));
+    assert!(wait_for(cx, settled));
+    // rv on its line undoes it with a commit of its own.
+    let text_now = text(&ws, cx);
+    // Not what git said of the cherry-pick, which is on show too.
+    let line = text_now
+        .lines()
+        .find(|line| line.ends_with(") add b"))
+        .unwrap();
+    git_goto(&ws, None, line, cx);
+    cx.simulate_keystrokes("r v");
+    let reverted = wait_for(cx, |_| !project.path("b.txt").exists());
+    assert!(reverted, "{}\n{}", message(&ws, cx), text(&ws, cx));
+    assert!(wait_for(cx, settled));
+    assert!(repo.log(None, 10).unwrap()[0].subject.starts_with("Revert"));
 }
 
 #[gpui::test]

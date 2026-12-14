@@ -7,7 +7,7 @@
 - 自有的編輯核心：具分組復原的 rope 緩衝區（`med-core`），以及不需 UI 就能執行的 vim 引擎（`med-vim`）
 - 約 35 種語言的 Tree-sitter 語法高亮，以及依循語法樹的文字物件與移動（函式、型別、引數、註解）
 - LSP：診斷、自動完成、懸停說明、簽章提示、跳至定義、宣告、型別定義與實作、參照、標示游標下名稱的其他位置、呼叫階層、檔案與專案符號、語意 token、code lens、可逐一填寫位置的 snippet、重新命名、程式碼動作、格式化；伺服器、其設定與同一檔案的多個伺服器都在 init 檔中設定
-- 沒有內建按鍵。vim 按鍵配置、oil.nvim 風格的目錄編輯器、模糊搜尋器、lazygit 風格的 git 畫面和 which-key 都是 [`examples/`](examples) 裡的 Lisp 程式，由你載入、修改或替換
+- 沒有內建按鍵。vim 按鍵配置、oil.nvim 風格的目錄編輯器、模糊搜尋器、以文字分頁呈現的 git 和 which-key 都是 [`examples/`](examples) 裡的 Lisp 程式，由你載入、修改或替換
 
 ## 安裝
 
@@ -93,7 +93,7 @@ med completions zsh       # shell 補完（或 bash、fish）
 | `oil.mlisp` | 把目錄當成緩衝區來編輯，如同 oil.nvim（`space e`、`space -`） |
 | `picker.mlisp` | 模糊檔案搜尋、專案搜尋、專案符號與最近的專案（`space f`、`space /`、`space S`、`space p`） |
 | `structural.mlisp` | 像 IntelliJ IDEA 那樣的 structural search and replace：依結構找程式碼（`space R`） |
-| `git.mlisp` | lazygit 風格的 git 畫面（`space g`） |
+| `git.mlisp` | 把 repository 呈現為一個文字分頁，每個動作一個按鍵（`space g`） |
 | `plugins.mlisp` | 查看、更新與尋找插件的畫面（`space P`） |
 | `which-key.mlisp` | 停頓片刻後，列出接下來可按的鍵 |
 | `todo.mlisp` | 在 TODO/FIXME/NOTE 行旁加上標示，`]T` / `[T` |
@@ -124,7 +124,7 @@ med completions zsh       # shell 補完（或 bash、fish）
 程式也能加入面板、讀取與編輯緩衝區、裝飾行，以及回應 hook。參考文件在 `docs/`：
 
 - [按鍵與命令](docs/keys.zh-TW.md)：預設按鍵、按鍵表、`bind`、`defcommand`、選項、語言伺服器（`lsp-server`、`deflanguage`）
-- [範例程式](docs/examples.zh-TW.md)：oil、檔案樹、搜尋器、git 畫面、which-key 與 dired 的詳細說明
+- [範例程式](docs/examples.zh-TW.md)：oil、檔案樹、搜尋器、git 分頁、which-key 與 dired 的詳細說明
 - [腳本](docs/lisp.zh-TW.md)：面板、版面、狀態列與標題列、宿主函式、hook、緩衝區 API 以及 Lisp 本身
 - [插件](docs/plugins.zh-TW.md)：`use`、安裝與更新插件、插件畫面，以及在 GitHub 上找插件
 - [命令列](docs/cli.zh-TW.md)：從 shell 開檔、給 `EDITOR` 用的 `-w`、stdin、不開視窗的命令、補完和環境變數
@@ -161,7 +161,7 @@ cargo packager -p med --release --formats deb,appimage --out-dir "$PWD/dist"   #
 
 - [GPUI](https://www.gpui.rs/) 與 [Zed](https://zed.dev/)：med 建構於其上
 - [Vim](https://www.vim.org/)：`med-vim` 依循它的模式式編輯
-- [oil.nvim](https://github.com/stevearc/oil.nvim)、[lazygit](https://github.com/jesseduffield/lazygit)、[which-key.nvim](https://github.com/folke/which-key.nvim) 與 Emacs 的 dired：[`examples/`](examples) 裡的程式取用了它們的想法
+- [oil.nvim](https://github.com/stevearc/oil.nvim)、[which-key.nvim](https://github.com/folke/which-key.nvim) 與 Emacs 的 dired：[`examples/`](examples) 裡的程式取用了它們的想法
 - [tree-sitter](https://tree-sitter.github.io/) 及其語法
 - [Catppuccin](https://github.com/catppuccin/palette)：佈景主題的配色（MIT）
 

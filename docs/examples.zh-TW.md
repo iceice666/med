@@ -4,7 +4,7 @@
 
 ## 範例面板
 
-沒有初始化檔的編輯器就只是編輯器本身，連按鍵都沒有。目錄編輯器、檔案樹、搜尋器、git 畫面與接下來可按按鍵的清單，都是 [`examples/`](../examples) 裡的程式，每個都是一個插件，由初始化檔使用它想要的部分：
+沒有初始化檔的編輯器就只是編輯器本身，連按鍵都沒有。目錄編輯器、檔案樹、搜尋器、git 分頁與接下來可按按鍵的清單，都是 [`examples/`](../examples) 裡的程式，每個都是一個插件，由初始化檔使用它想要的部分：
 
 ```lisp
 ; ~/.config/med/init.mlisp
@@ -29,7 +29,8 @@
 | | `space S` / `⌘T` | 搜尋專案中的符號（由執行中的語言伺服器提供） |
 | | `space p` / `⌘⌥O` | 在新視窗中開啟以前開過的專案 |
 | `structural.mlisp` | `space R` / `⌘⇧R` | 依結構找程式碼並取代（見下文） |
-| `git.mlisp` | `space g` / `⌘⇧G` | git 畫面 |
+| `git.mlisp` | `space g` / `⌘⇧G` | 把 repository 呈現為文字分頁（見下文） |
+| | `space b` | 在分頁中顯示檔案每一行最後是誰改的 |
 | `plugins.mlisp` | `space P` | 插件：用到的插件（可更新、停用），和在 GitHub 上找到的插件（見[插件](plugins.zh-TW.md#插件畫面)） |
 | `which-key.mlisp` | | 停頓片刻後，列出接下來可按的鍵 |
 | | `g ?` | 在 oil 清單中：立即列出它的所有按鍵（由 `init.mlisp` 設定） |
@@ -60,4 +61,32 @@
 
 `i`（或 `C-x C-q`）會進入名稱編輯，如同 wdired。改掉一個名稱後按 `:w`（或 `C-x C-s`）就會重新命名該檔案；名稱中含有 `/` 會移動檔案，必要時會建立目錄。空白行會把該行的檔案移到垃圾桶，這需要 `:w!`。除非全部都能完成，否則什麼都不會做：行數必須和檔案數相同，新名稱也不能是已存在的名稱（包括其他行的名稱），因此兩個檔案互換名稱需要寫入兩次。`C-c C-k` 放棄變更。清單中不會插入子目錄，也不支援在檔案中搜尋或取代。
 
-git 畫面（如同 lazygit）：`1`–`5` 或 `tab` 切換面板，`j`/`k` 移動，`J`/`K` 捲動差異，`space` 暫存 / checkout / 套用，`a` 全部暫存，`c` commit，`A` amend，`d` 捨棄 / 刪除 / drop（會先詢問），`n` 新分支，`s` stash，`g` pop stash，`p` pull，`P` push，`f` fetch，`enter` 開啟檔案，`q` 關閉。
+有了 `git.mlisp`，git 就是一個文字分頁：git 做到一半停下來的事、有衝突的檔案、尚未暫存的變更、已暫存的變更、stash、分支、remote 的分支、tag，以及最近的 commit。移動、搜尋與 `y` 都是 vim 的，其他每個按鍵只對游標所在的東西做一件事。這些文字是 git 的：每做完一件事，以及磁碟上的檔案改變時，都會重新讀取。
+
+| 按鍵 | 作用 |
+| --- | --- |
+| `tab`、`za` | 在檔案下方顯示它的差異，或收起來；在標題上則是標題底下的內容 |
+| `s`、`u` | 暫存、取消暫存：整個檔案，或在差異中游標所在的 hunk；在標題上則是全部 |
+| `S`、`U` | 暫存全部（有衝突的檔案除外）、取消暫存全部 |
+| `x` | 捨棄變更、刪除分支或 tag、drop stash：會先詢問 |
+| `enter`、`o` | 開啟檔案，並跳到差異所在的那一行；checkout 分支；在分頁中顯示 commit、stash 或 tag 的變更（`q` 關閉，`enter` 開啟檔案到該行） |
+| `a`、`A` | 帶到這裡：cherry-pick 該 commit、合併該分支或 tag（會先詢問）、套用該 stash；`A` 套用 stash 並 drop |
+| `O`、`T` | 把有衝突的檔案定為我方或對方的版本；`s` 表示衝突已處理 |
+| `cc`、`ca`、`ce` | commit 已暫存的內容；amend 上一個 commit；把已暫存的內容併入上一個 commit，訊息不變 |
+| `cb`、`cs` | 在該行的 commit 或分支上建立新分支；stash 所有變更 |
+| `ct` | 替該行的 commit、分支或 tag（否則是最後一個 commit）建立新 tag：輸入名稱，空格之後若還有文字，就是帶訊息的 tag 的訊息 |
+| `ri`、`ro` | 從該行的 commit 開始，依一份清單重做；rebase 到該行的分支或 commit 上（會先詢問） |
+| `rv`、`rs` `rm` `rh` | revert 該 commit；reset 到它：soft、mixed 或 hard（hard 會先詢問） |
+| `rc`、`ra`、`rk` | git 停在半途時（rebase、merge、cherry-pick、revert）：繼續、放棄（會先詢問）、跳過 |
+| `p`、`P`、`f` | pull、push、fetch；在 tag 上，`P` 只推送那個 tag |
+| `g r`、`q`、`g ?` | 重新讀取 repository；關閉分頁；用 `which-key.mlisp` 列出這些按鍵 |
+
+只想暫存差異中的某幾行時，先選取它們：`V`、`j`、`s` 只暫存選取的那幾行，`u` 與 `x` 也一樣依選取範圍動作。選取範圍包含檔案自己的那一行時，就是整個檔案。
+
+`cc` 與 `ca` 會在下方的窗格以文字開啟 commit 訊息，並用 `#` 開頭的行列出已暫存的內容，這些行不會進入訊息。訊息要幾行就寫幾行，`:w` 送出 commit；關閉分頁就是放棄。git 不接受的訊息，下次會再提供。`ri` 以同樣方式開啟 commit 清單，最先做的在最上面，每行一個，前面是 `pick`：可以調換行的順序、刪掉一行來丟棄那個 commit，或把那個字改成 `edit`（git 會停在那裡：`ca` 修改該 commit，`rc` 繼續）、`squash` 或 `fixup`（併入上面那個 commit），然後 `:w` 執行。
+
+Remotes 底下是各個 remote 的分支，內容是上次 fetch 時的樣子。它在 `a`、`ro`、`cb` 與各種 reset 中都當作分支使用；`enter` 會切到本地追蹤它的分支，沒有的話先建立；`x` 會在詢問後刪除 remote 上的那個分支。在 tag 上按 `x` 只刪除本地的 tag，remote 上的仍會留著。Remotes 與 Tags 一開始是收起來的，在標題上按 `tab` 才展開；`git/git-folded` 是一開始收起來的標題清單，預設為 `'(remotes tags)`。
+
+在檔案中按 `space b`，會開一個分頁顯示每一行最後是誰改的：每行前面是它來自的 commit 與日期，同一個 commit 連續的幾行只在第一行標示，該行後面附上作者與 commit 的標題。在那個分頁中，`enter` 顯示該行的 commit，`o` 開啟檔案到該行，`q` 關閉分頁。`~` 會以該行的 commit 之前的版本（用檔案當時的名稱）重新 blame：看這一行取代掉的內容是誰寫的。在 repository 的分頁中，`space b` 對該行的檔案動作。顯示的是已寫入磁碟的內容，不是正在編輯而尚未寫入的。
+
+git 對上一件事說了什麼，會顯示在最上方的分支底下，直到下一件事為止：例如 push 失敗，或哪些檔案有衝突。每個標題後面列有按鍵；`(set! git/git-hints false)` 可以不顯示。`git/git-log-limit` 是列出幾個 commit（40），`git/git-diff-limit` 是單一檔案的差異最多顯示幾行（2000）。
