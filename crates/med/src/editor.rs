@@ -755,6 +755,15 @@ pub struct Editor {
     tokens_task: Option<Task<()>>,
     /// What programs marked on the text, by the group they gave.
     decorations: Vec<(SharedString, Vec<Decoration>)>,
+    /// A program's layout, when the text is one (`render-view`).
+    pub(crate) view: Option<crate::text_view::TextView>,
+    /// The columns and lines the text has room for, once drawn, or as
+    /// guessed before that.
+    pub(crate) view_cells: Option<(u16, u16)>,
+    /// Whether the text has been drawn, and `view_cells` is what it is.
+    pub(crate) view_drawn: bool,
+    /// Laying the view out again for another width, once it settles.
+    pub(crate) view_task: Option<Task<()>>,
     completion: Option<CompletionMenu>,
     completion_task: Option<Task<()>>,
     /// The completion last put in, and the asking of its server for what
@@ -1129,6 +1138,69 @@ fn detect_indent(text: &str) -> Option<(bool, usize)> {
     min_spaces.map(|n| (true, n.min(8)))
 }
 
+/// `shaped` moved onto a grid of cells `char_width` wide, as a program's
+/// view (`render-view`) is laid out: each char on the cells it starts at,
+/// a wide one (Chinese, Japanese, Korean) on two, its glyph in the middle
+/// of them. A font's wide glyphs, often from another font, are seldom just
+/// two cells wide, and the columns after them would not be in line.
+fn on_cells(shaped: &mut ShapedLine, char_width: Pixels) {
+    // Where each char starts, its cell and how many cells it takes.
+    let mut chars = Vec::new();
+    let mut cells = 0;
+    for (byte, ch) in shaped.text.char_indices() {
+        let width = med_layout::char_width(ch);
+        chars.push((byte, cells, width));
+        cells += width;
+    }
+    let char_at = |byte: usize| {
+        let at = chars.partition_point(|&(start, ..)| start <= byte);
+        at.checked_sub(1)
+            .map_or((0, 1), |at| (chars[at].1, chars[at].2))
+    };
+    let xs: Vec<(usize, Pixels)> = shaped
+        .runs
+        .iter()
+        .flat_map(|run| {
+            run.glyphs
+                .iter()
+                .map(|glyph| (glyph.index, glyph.position.x))
+        })
+        .collect();
+    let mut runs = shaped.runs.clone();
+    // The char being placed: its byte, where it was and where it goes.
+    let mut placing: Option<(usize, Pixels, Pixels)> = None;
+    for (nth, glyph) in runs
+        .iter_mut()
+        .flat_map(|run| run.glyphs.iter_mut())
+        .enumerate()
+    {
+        let was = glyph.position.x;
+        if placing.is_none_or(|(byte, ..)| byte != glyph.index) {
+            let (cell, width) = char_at(glyph.index);
+            let mut x = char_width * cell as f32;
+            if width == 2 {
+                let next = xs[nth..]
+                    .iter()
+                    .find(|(byte, _)| *byte != glyph.index)
+                    .map_or(shaped.width, |&(_, x)| x);
+                x += ((char_width * 2. - (next - was)) / 2.).max(px(0.));
+            }
+            placing = Some((glyph.index, was, x));
+        }
+        let (_, from, to) = placing.expect("just set");
+        glyph.position.x = to + (was - from);
+    }
+    let layout = LineLayout {
+        font_size: shaped.font_size,
+        width: char_width * cells as f32,
+        ascent: shaped.ascent,
+        descent: shaped.descent,
+        runs,
+        len: shaped.len,
+    };
+    *std::ops::DerefMut::deref_mut(shaped) = Arc::new(layout);
+}
+
 /// Where a line's things go on screen: each of its rows starts at an x of
 /// the line laid out on one row, and is drawn `line_height` below the
 /// last. Unwrapped, one row starts where the view is scrolled to.
@@ -1438,6 +1510,10 @@ impl Editor {
             tokens_part: None,
             tokens_task: None,
             decorations: Vec::new(),
+            view: None,
+            view_cells: None,
+            view_drawn: false,
+            view_task: None,
             completion: None,
             completion_task: None,
             completed: None,
@@ -6229,9 +6305,12 @@ impl Editor {
             underline: None,
             strikethrough: None,
         };
-        let shaped = window
+        let mut shaped = window
             .text_system()
             .shape_line(display.into(), m.font_size, &[run], None);
+        if self.view.is_some() {
+            on_cells(&mut shaped, m.char_width);
+        }
         // The x in the line laid out on one row: where the row starts in it.
         let row_x = shaped.x_for_index(offsets[breaks[row]] as usize);
         let x = (position.x - m.text_origin.x + self.scroll_left).max(px(0.)) + row_x;
@@ -6434,6 +6513,8 @@ impl Editor {
             })
         });
 
+        // A program's view is on a grid of cells, as it was laid out.
+        let on_grid = self.view.is_some();
         let buf = &self.buf;
         let line_count = buf.line_count();
         let digits = line_count.to_string().len().max(3);
@@ -6463,6 +6544,9 @@ impl Editor {
             font_size,
             font: base_font.clone(),
         });
+        // The room a program's view has, told once the frame is laid out.
+        let columns = (text_width / char_width).floor().clamp(1., u16::MAX as f32) as u16;
+        let room = (columns, visible.min(u16::MAX as usize) as u16);
         self.scroll_top = self.scroll_top.clamp(0., (line_count - 1) as f32);
         let by_rows = self.by_rows();
         if by_rows {
@@ -6886,7 +6970,10 @@ impl Editor {
                 runs.push(plain(lens.len(), muted));
                 display.push_str(lens);
             }
-            let shaped = text_system.shape_line(display.into(), font_size, &runs, None);
+            let mut shaped = text_system.shape_line(display.into(), font_size, &runs, None);
+            if on_grid {
+                on_cells(&mut shaped, char_width);
+            }
             let x_of = |col: usize| shaped.x_for_index(offsets[col.min(nchars)] as usize);
             let starts = match wrap_cells {
                 Some(cells) => wrap_breaks(&text, tab_width, cells)
@@ -7123,7 +7210,6 @@ impl Editor {
                 let x = text_end + char_width * 3.;
                 frame.lines.push((fold.at(x), shaped, None));
             }
-
             // Gutter: line number, tinted by the worst diagnostic. Counted
             // from the cursor's, a closed fold is a line.
             let number = match relative_number && line != cursor_line {
@@ -7254,7 +7340,10 @@ impl Editor {
                 if hint_bytes[nchars] > 0 {
                     runs.push(plain(hint_bytes[nchars] as usize, muted));
                 }
-                let shaped = text_system.shape_line(display.into(), font_size, &runs, None);
+                let mut shaped = text_system.shape_line(display.into(), font_size, &runs, None);
+                if on_grid {
+                    on_cells(&mut shaped, char_width);
+                }
                 let number = line_number(line, cursor_line, relative_number, digits);
                 let run = plain(number.len(), line_number_color);
                 let number = text_system.shape_line(number.into(), font_size, &[run], None);
@@ -7300,6 +7389,7 @@ impl Editor {
             ));
         }
         self.sticky = sticky;
+        self.view_has_room(room, cx);
         frame
     }
 
@@ -8328,7 +8418,7 @@ pub(crate) fn register(commands: &mut Commands) {
 mod tests {
     use super::{
         Buffer, Diag, Fold, Related, apply_edits, completion_deprecated, completion_doc,
-        expand_tabs, hovers_markdown, insert_labels, insert_texts, whitespace_columns,
+        expand_tabs, hovers_markdown, insert_labels, insert_texts, on_cells, whitespace_columns,
     };
     use gpui::{point, px};
     use lsp_types as lsp;
@@ -8476,6 +8566,45 @@ mod tests {
         );
         assert_eq!(hovers_markdown(vec![markup("")]), None);
         assert_eq!(hovers_markdown(Vec::new()), None);
+    }
+
+    #[test]
+    fn a_view_is_drawn_on_cells() {
+        use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedLine, ShapedRun, point};
+        // "a中b": the wide char's glyph from a font where it is 17 wide,
+        // not the two cells of 10 its place in the columns needs.
+        let glyph = |index: usize, x: f32| ShapedGlyph {
+            id: GlyphId(0),
+            position: point(px(x), px(0.)),
+            index,
+            is_emoji: false,
+        };
+        let mut shaped = ShapedLine::default();
+        shaped.text = "a中b".into();
+        *std::ops::DerefMut::deref_mut(&mut shaped) = std::sync::Arc::new(LineLayout {
+            font_size: px(14.),
+            width: px(37.),
+            ascent: px(10.),
+            descent: px(3.),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs: vec![glyph(0, 0.), glyph(1, 10.), glyph(4, 27.)],
+            }],
+            len: 5,
+        });
+        on_cells(&mut shaped, px(10.));
+        // The wide char in the middle of its two cells, what is after it
+        // on the cell after them.
+        let xs: Vec<f32> = shaped.runs[0]
+            .glyphs
+            .iter()
+            .map(|glyph| f32::from(glyph.position.x))
+            .collect();
+        assert_eq!(xs, [0., 11.5, 30.]);
+        assert_eq!(shaped.width, px(40.));
+        assert_eq!(shaped.x_for_index(4), px(30.));
+        assert_eq!(shaped.closest_index_for_x(px(29.)), 4);
+        assert_eq!(shaped.closest_index_for_x(px(13.)), 1);
     }
 
     #[test]

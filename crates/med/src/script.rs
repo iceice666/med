@@ -375,6 +375,7 @@ fn new_interp() -> Interp {
     crate::user_panel::define_functions(&mut interp);
     crate::host::define_functions(&mut interp);
     crate::buffer_api::define_functions(&mut interp);
+    crate::text_view::define_functions(&mut interp);
     crate::lsp_config::define_functions(&mut interp);
     crate::plugins::define_functions(&mut interp);
     interp.set_module_loader(Some(crate::plugins::load_for_import));

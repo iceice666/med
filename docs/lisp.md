@@ -112,6 +112,7 @@ panel is drawn and describes it.
 | --- | --- |
 | `(row styles... children...)`, `(col ...)` | a row or a column of its children |
 | `(text value styles...)` | text |
+| `(grid :columns list styles... rows...)`, `(grid-row styles... cells...)` | rows of boxes lined up in columns: each row a `grid-row` with a box for each column; see [A layout as text](#a-layout-as-text) |
 | `(rows list styles... function)` | a list that scrolls; the function describes a row |
 | `(input name styles...)` | a line to type in |
 | `(markdown value styles...)` | text read as Markdown: headings, lists, code, tables, links |
@@ -126,7 +127,8 @@ leaving what is around it where it is), `gap`, `align` and
 `justify` (`'start` `'center` `'end`, and `'between`), `bg`, `color`,
 `border` `border-top` `border-right` `border-bottom` `border-left`,
 `border-color`, `rounded`, `size` (of text), `bold`, `underline`, `mono`,
-`nowrap`, `clip`; `hover`, a list of styles for under the pointer, as in
+`nowrap`, `clip`, `truncate` (in a tab of text: on one line, cut short
+with `…`); `hover`, a list of styles for under the pointer, as in
 `(list :bg 'list-hover)`; `on-click`, a command's name or a function; and
 `on-scroll` and `on-drag`, functions called with `dx` and `dy`, how far in
 pixels a wheel or trackpad scrolled the box, or the pointer moved with
@@ -589,6 +591,64 @@ that pane shows the tab before it. `(panes)` says what each pane shows,
 from the top left, and `(with-pane n f)` calls `f` with the `n`th of them
 (from 0) as the one being edited, the keys staying where they are: dired
 reads every listing up again with it.
+
+### A layout as text
+
+A layout can also be the text of a program's tab (`open-scratch`), laid
+out on the tab's cells as a terminal program draws its screen. The
+cursor moves over it, `/` finds in it and `y` copies it as any text.
+
+| Function | Does, or gives |
+| --- | --- |
+| `(render-view layout)` | shows `layout` as the text of the tab up, which must be a program's; nil |
+| `(view-item)` | what the box at the cursor stands for, its `:item`, or nil |
+| `(view-items from to)` | what the boxes on the lines from one place to another stand for, in the column the cursor is in |
+| `(view-place key)` | where the box with that `:key` starts, `(line column)` from 1, or nil if there is none: for `set-cursor` |
+| `(view-size)` | `(columns lines)` the tab up has room for, or nil if that is not known yet |
+
+```lisp
+(open-scratch "log")
+(render-view
+  (col
+    (row :justify 'between (text "Commits" :color 'info) (text "enter show"))
+    (grid :columns (list 8 '(grow 1) 'auto 'auto) :gap 1
+      (map (fn (c)
+             (grid-row :item c
+               (text (get c :hash) :color 'warning)
+               (text (get c :subject) :truncate true)
+               (text (get c :author))
+               (text (get c :date) :color 'muted-foreground)))
+           commits))))
+```
+
+The layout is written as a panel's, with these differences:
+
+- Widths, heights, padding and gaps are in cells, not pixels: a cell
+  is as wide as a letter, and a char of Chinese, Japanese or Korean
+  takes two. Borders are lines of `─│┌┐└┘`.
+- A grid's `:columns` says how wide each column is: a number of cells,
+  `'auto` (as wide as the widest of what is in it), or `'(grow n)` (`n`
+  shares of the room left over; `'grow` is one share).
+- Text wraps between words, unless it is `:clip` (cut at the edge of
+  its box), `:nowrap` (on one line however long, past the right edge of
+  the tab if it must: for code, last on its line) or `:truncate`, which
+  gives up its room before anything else does. A tab goes on to the next
+  fourth cell. The tab is as wide as it is on screen, and the layout is
+  laid out again when that changes.
+- `:item` on a box says what it stands for, for `view-item` and
+  `view-items`; on a `grid-row`, the whole row stands for it, the gaps
+  too. Drawn again, the cursor stays on the box with the same `:key`
+  (its `:item`, if it has none), as far into it as it was.
+- `rows` is every row, one under another. Inputs, pictures and the caret
+  are empty boxes, and `markdown` is its text as written. Sizes of text,
+  `bold`, `rounded` and what the pointer does are left out.
+
+The colors are decorations of the group `render-view`, apart from the
+program's own. Each char is drawn on its cells, a wide one in the middle
+of its two, so that columns stay in line whatever the font. In a panel,
+a grid's columns are as wide as what is in them: its `:columns` counts
+only in a tab. `open-scratch` with text of its own makes the tab the
+program's text again.
 
 ## Terminals
 

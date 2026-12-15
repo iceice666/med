@@ -14,6 +14,7 @@ med-lsp = { path = "../med-lsp" }
 med-git = { path = "../med-git" }
 med-lisp = { path = "../med-lisp" }
 med-term = { path = "../med-term" }
+med-layout = { path = "../med-layout" }
 gpui.workspace = true
 anyhow.workspace = true
 # The command line: `med --help`, unknown options refused (plans/cli.md D1).

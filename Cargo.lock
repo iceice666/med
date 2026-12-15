@@ -4069,6 +4069,7 @@ dependencies = [
  "lsp-types",
  "med-core",
  "med-git",
+ "med-layout",
  "med-lisp",
  "med-lsp",
  "med-term",

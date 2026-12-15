@@ -1423,8 +1423,12 @@ impl Workspace {
         let index = match found {
             Some((pane, tab)) => self.bring_tab(pane, tab, window, cx),
             None => {
+                // As much room as the tab it is opened over, until drawn: a
+                // layout is laid out for that, most often rightly.
+                let room = self.active_editor().and_then(|e| e.read(cx).view_cells);
                 let editor = cx.new(|cx| {
                     let mut editor = Editor::new(None, "", None, cx);
+                    editor.view_cells = room;
                     editor.scratch = Some(Scratch {
                         name: SharedString::from(name.to_string()),
                         on_save: None,
@@ -1445,6 +1449,8 @@ impl Workspace {
                 scratch.on_save = Some(on_save);
             }
             if let Some(text) = text {
+                // The program's own text now, not a layout's.
+                editor.forget_view(cx);
                 editor.replace_text(text, cx);
             }
         });

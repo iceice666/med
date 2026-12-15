@@ -7875,6 +7875,132 @@ fn programs_decorate_the_file(cx: &mut TestAppContext) {
     assert_eq!(decoration_lines(&ws, "other", cx), [2]);
 }
 
+/// A layout shown as the text of a program's tab: laid out on its cells,
+/// what is at the cursor found again, and the cursor kept on its box.
+#[gpui::test]
+fn programs_lay_a_view_out_in_a_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_here(&ws, source, cx);
+
+    // Not in a file's tab.
+    assert!(eval("(render-view (text \"x\"))", cx).contains("the tab up is a file's"));
+
+    let program = r#"
+      (def commits
+        (list (list :hash 'c1 :subject "a long subject that goes on" :who "Ada")
+              (list :hash 'c2 :subject "修正：中文標題" :who "段先生")
+              (list :hash 'c3 :subject "first" :who "Bo")))
+      (defn show (commits)
+        (render-view
+          (col
+            (row :justify 'between (text "Commits" :color 'info) (text "enter show"))
+            (grid :columns (list 4 '(grow 1) 'auto) :gap 1
+              (map (fn (c)
+                     (grid-row :item (get c :hash)
+                       (text (str (get c :hash)) :color 'warning)
+                       (text (get c :subject) :truncate true)
+                       (text (get c :who))))
+                   commits)))))
+      (open-scratch "log")
+      (show commits)"#;
+    eval(program, cx);
+    // Drawn, and laid out again for the tab's width once that settles.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    let size = eval("(view-size)", cx);
+    let columns: usize = size
+        .trim_matches(|c| c == '(' || c == ')')
+        .split(' ')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("a size, not {size}"));
+    let shown = text(&ws, cx);
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines.len(), 4, "{shown}");
+    // The heading's two ends at the two sides of the tab.
+    assert!(
+        lines[0].starts_with("Commits") && lines[0].ends_with("enter show"),
+        "{shown}"
+    );
+    assert_eq!(med_layout::width(lines[0]), columns, "{shown}");
+    // Who is in a column, whatever the script before it.
+    let who = |line: &str, name: &str| {
+        med_layout::cell_of(
+            line,
+            line.find(name).map_or(0, |at| line[..at].chars().count()),
+        )
+    };
+    assert_eq!(who(lines[1], "Ada"), who(lines[2], "段先生"), "{shown}");
+    assert_eq!(who(lines[1], "Ada"), who(lines[3], "Bo"), "{shown}");
+    assert!(lines[2].contains("修正：中文標題"), "{shown}");
+    assert!(!decoration_lines(&ws, "render-view", cx).is_empty());
+
+    // What the cursor is on: a commit's row anywhere along it.
+    eval("(set-cursor 3 1)", cx);
+    assert_eq!(eval("(view-item)", cx), "c2");
+    eval("(set-cursor 3 9)", cx);
+    assert_eq!(eval("(view-item)", cx), "c2");
+    eval("(set-cursor 1 1)", cx);
+    assert_eq!(eval("(view-item)", cx), "nil");
+    assert_eq!(eval("(view-items '(1 1) '(3 1))", cx), "(c1 c2)");
+    assert_eq!(eval("(view-place 'c3)", cx), "(4 1)");
+    assert_eq!(eval("(view-place 'c9)", cx), "nil");
+
+    // Drawn again with the commits the other way round, the cursor is
+    // on the same one.
+    eval("(set-cursor 3 4)", cx);
+    eval("(show (reverse commits))", cx);
+    assert_eq!(eval("(view-item)", cx), "c2");
+    eval("(set-cursor 4 1)", cx);
+    assert_eq!(eval("(view-item)", cx), "c1");
+    eval("(show (reverse commits))", cx);
+    assert_eq!(cursor(&ws, cx).0, 4);
+    eval("(show commits)", cx);
+    assert_eq!(cursor(&ws, cx).0, 2);
+    assert_eq!(eval("(view-item)", cx), "c1");
+
+    // Narrower, it is laid out again: the long subject is cut shorter.
+    let before = text(&ws, cx);
+    cx.simulate_resize(gpui::size(px(280.), px(400.)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    let after = text(&ws, cx);
+    assert_ne!(before, after);
+    assert!(after.lines().nth(1).unwrap().contains('…'), "{after}");
+    assert_eq!(eval("(view-item)", cx), "c1");
+
+    // A list's rows, its function called for each, with or without where.
+    let said = eval(
+        "(render-view (rows (list 1 2) (fn (x) (text (str \"n\" x)))))",
+        cx,
+    );
+    assert_eq!(said, "nil");
+    assert_eq!(text(&ws, cx), "n1\nn2\n");
+    eval(
+        "(render-view (rows (list 'a 'b) (fn (x i) (text (str i \":\" x)))))",
+        cx,
+    );
+    assert_eq!(text(&ws, cx), "0:a\n1:b\n");
+    eval("(show commits)", cx);
+
+    // Mistakes are explained, and the tab is left as it was.
+    let shown = text(&ws, cx);
+    assert!(eval("(render-view (grid (grid-row (text \"x\"))))", cx).contains("expected :columns"));
+    assert!(eval("(render-view (grid :columns (list 1) (text \"x\")))", cx).contains("grid-row"));
+    assert!(eval("(render-view (grid :columns (list 'wide)))", cx).contains("'auto or (grow n)"));
+    assert!(eval("(render-view 12)", cx).contains("render-view: expected a layout"));
+    assert_eq!(text(&ws, cx), shown);
+
+    // Given text of its own, the tab is a view no more.
+    eval("(open-scratch \"log\" \"plain\")", cx);
+    assert_eq!(eval("(view-item)", cx), "nil");
+    assert!(decoration_lines(&ws, "render-view", cx).is_empty());
+}
+
 /// The feed reader of `examples/rss.mlisp`, on feeds that curl reads from
 /// the disk rather than from YouTube.
 #[gpui::test]

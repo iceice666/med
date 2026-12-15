@@ -35,6 +35,7 @@ pub mod syntax;
 pub mod terminal;
 #[cfg(test)]
 mod tests;
+mod text_view;
 pub mod theme;
 pub mod undo_file;
 pub mod user_panel;

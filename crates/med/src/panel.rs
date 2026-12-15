@@ -53,12 +53,24 @@ pub struct Node {
     /// Called with how far the pointer moved with the button held down
     /// on it, `(dx dy)`, from where it was the last time.
     on_drag: Option<Value>,
+    /// What the box stands for, in a tab of text (`view-item`).
+    item: Option<Value>,
+    /// What tells it apart from the others when the tab is drawn again,
+    /// the cursor staying on it: its item, if not given.
+    key: Option<Value>,
     content: Content,
 }
 
 enum Content {
     Row(Vec<Rc<Node>>),
     Col(Vec<Rc<Node>>),
+    /// Rows of boxes lined up in columns: each row a `GridRow`.
+    Grid {
+        columns: Vec<med_layout::Track>,
+        rows: Vec<Rc<Node>>,
+    },
+    /// A row of a grid, a box for each column. Anywhere else, a row.
+    GridRow(Vec<Rc<Node>>),
     Text(SharedString),
     /// A list of which only the rows in view are drawn: `item` is called
     /// for each value, and where in the list it is, to say how it looks.
@@ -189,11 +201,13 @@ struct Style {
     nowrap: bool,
     /// Cut off what does not fit.
     clip: bool,
+    /// In a tab of text, on one line, cut short with an ellipsis.
+    truncate: bool,
 }
 
 const STYLES: &str = "width height grow shrink padding-x padding-y padding-left padding-right \
      offset-x offset-y gap align justify bg color border border-top border-right border-bottom border-left \
-     border-color rounded size bold underline mono nowrap clip";
+     border-color rounded size bold underline mono nowrap clip truncate";
 
 /// Pixels, or `'full` for all of the parent.
 enum Size {
@@ -457,6 +471,7 @@ impl Style {
             "mono" => self.mono = value.is_truthy(),
             "nowrap" => self.nowrap = value.is_truthy(),
             "clip" => self.clip = value.is_truthy(),
+            "truncate" => self.truncate = value.is_truthy(),
             _ => {
                 return Err(Error::new(
                     ErrorKind::Raised,
@@ -491,6 +506,8 @@ impl Node {
             on_click: None,
             on_scroll: None,
             on_drag: None,
+            item: None,
+            key: None,
             content,
         }
     }
@@ -533,6 +550,8 @@ impl Node {
                 (key @ ("on-scroll" | "on-drag"), other) => {
                     return Err(wrong(key, "a function", other));
                 }
+                ("item", value) => self.item = Some(value.clone()),
+                ("key", value) => self.key = Some(value.clone()),
                 (key, value) => {
                     if !option(key, value)? {
                         self.style.set(key, value)?;
@@ -548,7 +567,10 @@ impl Node {
     /// list: a row comes and goes as the list is scrolled.
     pub(crate) fn inputs<'a>(&'a self, into: &mut Vec<&'a InputSpec>) {
         match &self.content {
-            Content::Row(children) | Content::Col(children) => {
+            Content::Row(children)
+            | Content::Col(children)
+            | Content::GridRow(children)
+            | Content::Grid { rows: children, .. } => {
                 children.iter().for_each(|child| child.inputs(into));
             }
             Content::Input(spec) => into.push(spec),
@@ -610,6 +632,34 @@ fn children(args: &[Value], into: &mut Vec<Rc<Node>>) -> Result<(), Error> {
     Ok(())
 }
 
+/// The columns of a grid: each a number of cells, `'auto`, as wide as
+/// what is in it, or `(grow n)`, a share of the room left over.
+fn tracks(value: &Value) -> Result<Vec<med_layout::Track>, Error> {
+    let expected = "a list of columns: numbers of cells, 'auto or (grow n)";
+    let list = value
+        .to_vec()
+        .map_err(|_| wrong("columns", expected, value))?;
+    list.iter()
+        .map(|column| match column {
+            Value::Int(cells) if (0..=u16::MAX as i64).contains(cells) => {
+                Ok(med_layout::Track::Cells(*cells as u16))
+            }
+            _ if word(column).as_deref() == Some("auto") => Ok(med_layout::Track::Auto),
+            _ if word(column).as_deref() == Some("grow") => Ok(med_layout::Track::Grow(1.)),
+            Value::Pair(_) => match column.to_vec()?.as_slice() {
+                [name, share] if word(name).as_deref() == Some("grow") => {
+                    match number("columns", share)? {
+                        share if share > 0. => Ok(med_layout::Track::Grow(share)),
+                        _ => Err(wrong("columns", expected, value)),
+                    }
+                }
+                _ => Err(wrong("columns", expected, value)),
+            },
+            _ => Err(wrong("columns", expected, value)),
+        })
+        .collect()
+}
+
 fn container(args: &[Value], content: fn(Vec<Rc<Node>>) -> Content) -> Result<Value, Error> {
     let mut node = Node::new(Content::Text(SharedString::default()));
     let rest = node.take_styles(args, no_options)?;
@@ -619,12 +669,217 @@ fn container(args: &[Value], content: fn(Vec<Rc<Node>>) -> Content) -> Result<Va
     Ok(Value::foreign(node))
 }
 
+// ---- the tree as text, for a tab (`render-view`) --------------------------
+
+/// What a box drawn in a tab of text stands for, and what tells it apart
+/// when the tab is drawn again.
+#[derive(Clone)]
+pub(crate) struct Tag {
+    pub item: Value,
+    pub key: Value,
+}
+
+/// A layout as boxes of character cells. Its colors are their places in
+/// the palette that goes with it.
+pub(crate) type TextTree = med_layout::Node<usize, Tag>;
+
+/// Calls a program's function, from a function of its own.
+pub(crate) type Caller<'a> = dyn FnMut(&Value, &[Value]) -> Result<Value, Error> + 'a;
+
+/// A node and what is in it as boxes of cells, `rows` called for each of
+/// theirs with `call`. What has no text (an input, a picture, the caret)
+/// is an empty box; Markdown is its text as written.
+pub(crate) fn text_tree(
+    node: &Node,
+    palette: &mut Vec<Color>,
+    cx: &mut Caller,
+) -> Result<TextTree, Error> {
+    use med_layout::{Content as C, GridRow, Run};
+    let style = node.style.in_cells(palette);
+    let text = |text: &str| {
+        C::Text(vec![Run {
+            text: text.to_string(),
+            color: None,
+        }])
+    };
+    let content = match &node.content {
+        Content::Row(children) | Content::GridRow(children) => {
+            C::Row(text_trees(children, palette, cx)?)
+        }
+        Content::Col(children) => C::Col(text_trees(children, palette, cx)?),
+        Content::Grid { columns, rows } => {
+            let mut laid = Vec::with_capacity(rows.len());
+            for row in rows {
+                let Content::GridRow(cells) = &row.content else {
+                    continue;
+                };
+                // What the row says of its look is said of each cell.
+                let look = row.style.in_cells(palette);
+                let mut cells = text_trees(cells, palette, cx)?;
+                for cell in &mut cells {
+                    cell.style.color = cell.style.color.or(look.color);
+                    cell.style.bg = cell.style.bg.or(look.bg);
+                }
+                laid.push(GridRow {
+                    item: tag(row),
+                    cells,
+                });
+            }
+            C::Grid {
+                columns: columns.clone(),
+                rows: laid,
+            }
+        }
+        Content::Text(words) => text(words),
+        Content::Markdown { text: words, .. } => text(words),
+        Content::Rows { values, item, .. } => {
+            let with_index = item.arity().is_some_and(|arity| !arity.allows(1));
+            let mut rows = Vec::with_capacity(values.len());
+            for (index, value) in values.iter().enumerate() {
+                let args = [value.clone(), Value::Int(index as i64)];
+                let args = if with_index { &args[..] } else { &args[..1] };
+                let row = layout_of(&cx(item, args)?)?;
+                rows.push(text_tree(&row, palette, cx)?);
+            }
+            C::Col(rows)
+        }
+        Content::Input(_) | Content::Caret | Content::Image { .. } => C::Col(Vec::new()),
+    };
+    Ok(TextTree {
+        style,
+        item: tag(node),
+        content,
+    })
+}
+
+fn text_trees(
+    nodes: &[Rc<Node>],
+    palette: &mut Vec<Color>,
+    cx: &mut Caller,
+) -> Result<Vec<TextTree>, Error> {
+    nodes
+        .iter()
+        .map(|node| text_tree(node, palette, cx))
+        .collect()
+}
+
+/// What a node stands for, if anything: its key its item, unless given.
+fn tag(node: &Node) -> Option<Tag> {
+    let item = node.item.clone()?;
+    let key = node.key.clone().unwrap_or_else(|| item.clone());
+    Some(Tag { item, key })
+}
+
+impl Style {
+    /// The style in cells: what is in pixels in a panel is a number of
+    /// cells, its colors put in `palette`. What a tab of text cannot show
+    /// (rounded corners, sizes of text, bold) is left out.
+    fn in_cells(&self, palette: &mut Vec<Color>) -> med_layout::Style<usize> {
+        let mut paint = |color: Option<Color>| {
+            color.map(|color| {
+                palette.push(color);
+                palette.len() - 1
+            })
+        };
+        let cells = |value: f32| value.max(0.).round().min(u16::MAX as f32) as u16;
+        let size = |size: &Option<Size>| {
+            size.as_ref().map(|size| match size {
+                Size::Pixels(value) => med_layout::Size::Cells(cells(*value)),
+                Size::Full => med_layout::Size::Full,
+            })
+        };
+        let side = |one: Option<f32>| one.or(self.border).is_some_and(|width| width > 0.);
+        med_layout::Style {
+            width: size(&self.width),
+            height: size(&self.height),
+            grow: self.grow,
+            shrink: self.shrink,
+            padding: med_layout::Sides {
+                top: cells(self.padding_y.unwrap_or(0.)),
+                bottom: cells(self.padding_y.unwrap_or(0.)),
+                left: cells(self.padding_left.or(self.padding_x).unwrap_or(0.)),
+                right: cells(self.padding_right.or(self.padding_x).unwrap_or(0.)),
+            },
+            gap: cells(self.gap.unwrap_or(0.)),
+            align: self.align.map(|align| match align {
+                Align::Start => med_layout::Align::Start,
+                Align::Center => med_layout::Align::Center,
+                Align::End => med_layout::Align::End,
+            }),
+            justify: self.justify.map(|justify| match justify {
+                Justify::Start => med_layout::Justify::Start,
+                Justify::Center => med_layout::Justify::Center,
+                Justify::End => med_layout::Justify::End,
+                Justify::Between => med_layout::Justify::Between,
+            }),
+            border: med_layout::Sides {
+                top: side(self.border_top),
+                right: side(self.border_right),
+                bottom: side(self.border_bottom),
+                left: side(self.border_left),
+            },
+            border_color: paint(self.border_color),
+            bg: paint(self.bg),
+            color: paint(self.color),
+            wrap: if self.truncate {
+                med_layout::Wrap::Truncate
+            } else if self.clip {
+                med_layout::Wrap::Clip
+            } else if self.nowrap {
+                med_layout::Wrap::Overflow
+            } else {
+                med_layout::Wrap::Wrap
+            },
+        }
+    }
+}
+
+/// The node a program's value stands for, to draw it in a tab of text.
+pub(crate) fn layout_node(value: &Value) -> Option<Rc<Node>> {
+    node_of(value)
+}
+
 /// The functions a layout is written with.
 pub(crate) fn define_functions(interp: &mut Interp) {
     // (row styles... children...), (col styles... children...)
     let any = Arity::at_least(0);
     interp.define_native("row", any, |_, args| container(args, Content::Row));
     interp.define_native("col", any, |_, args| container(args, Content::Col));
+
+    // (grid :columns (list 8 'auto '(grow 1)) styles... rows...): rows
+    // of boxes lined up in columns, each row a `grid-row`.
+    interp.define_native("grid", any, |_, args| {
+        let mut columns = None;
+        let mut node = Node::new(Content::Text(SharedString::default()));
+        let rest = node.take_styles(args, |key, value| {
+            match key {
+                "columns" => columns = Some(tracks(value)?),
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        let Some(columns) = columns else {
+            return Err(Error::new(
+                ErrorKind::Raised,
+                "grid: expected :columns, a list of how wide each column is",
+            ));
+        };
+        let mut rows = Vec::new();
+        children(rest, &mut rows)?;
+        if rows
+            .iter()
+            .any(|row| !matches!(row.content, Content::GridRow(_)))
+        {
+            return Err(Error::new(
+                ErrorKind::Type,
+                "grid: expected rows made with grid-row",
+            ));
+        }
+        node.content = Content::Grid { columns, rows };
+        Ok(Value::foreign(node))
+    });
+    // (grid-row styles... cells...): a row of a grid, a box for each column.
+    interp.define_native("grid-row", any, |_, args| container(args, Content::GridRow));
 
     // (text value styles...): the value as `str` would show it.
     interp.define_native("text", Arity::at_least(1), |_, args| {
@@ -967,8 +1222,12 @@ fn next(counter: &Cell<usize>) -> usize {
 
 /// Call a layout's function and take what it gives back for a node.
 fn describe(function: &Value, args: &[Value], cx: &mut App) -> Result<Rc<Node>, Error> {
-    let value = script::call_to_draw(function, args, cx)?;
-    node_of(&value).ok_or_else(|| {
+    layout_of(&script::call_to_draw(function, args, cx)?)
+}
+
+/// The node a layout function gave back.
+pub(crate) fn layout_of(value: &Value) -> Result<Rc<Node>, Error> {
+    node_of(value).ok_or_else(|| {
         Error::new(
             ErrorKind::Type,
             format!(
@@ -1029,8 +1288,10 @@ fn build(
             }
             .into_any_element();
         }
-        Content::Row(_) => div().flex(),
+        Content::Row(_) | Content::GridRow(_) => div().flex(),
         Content::Col(_) => div().flex().flex_col(),
+        // In a panel, columns as wide as the widest of what is in them.
+        Content::Grid { columns, .. } => div().grid().grid_cols_max_content(columns.len() as u16),
         Content::Text(text) => div().child(text.clone()),
         Content::Caret => {
             let workspace = view.workspace();
@@ -1068,12 +1329,23 @@ fn build(
             }
         }
     };
-    if let Content::Row(children) | Content::Col(children) = &node.content {
-        el = el.children(
-            children
-                .iter()
-                .map(|child| build(child, view, draw, None, cx)),
-        );
+    match &node.content {
+        Content::Row(children) | Content::Col(children) | Content::GridRow(children) => {
+            el = el.children(
+                children
+                    .iter()
+                    .map(|child| build(child, view, draw, None, cx)),
+            );
+        }
+        // A grid's cells are its own: its rows are no boxes in a panel.
+        Content::Grid { rows, .. } => {
+            let cells = rows.iter().flat_map(|row| match &row.content {
+                Content::GridRow(cells) => cells.as_slice(),
+                _ => &[],
+            });
+            el = el.children(cells.map(|cell| build(cell, view, draw, None, cx)));
+        }
+        _ => {}
     }
 
     // Only a node that is clicked, scrolled or dragged needs an id, and a
