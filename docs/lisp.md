@@ -120,12 +120,17 @@ panel is drawn and describes it.
 
 Styles are `:name value` pairs: `width` and `height` (pixels or `'full`),
 `grow` (`true`, or a share of the room next to others that grow), `shrink`,
-`padding-x` `padding-y` `padding-left` `padding-right`, `gap`, `align` and
+`padding-x` `padding-y` `padding-left` `padding-right`, `offset-x` and
+`offset-y` (pixels to move it right and down from where it is laid out,
+leaving what is around it where it is), `gap`, `align` and
 `justify` (`'start` `'center` `'end`, and `'between`), `bg`, `color`,
 `border` `border-top` `border-right` `border-bottom` `border-left`,
 `border-color`, `rounded`, `size` (of text), `bold`, `underline`, `mono`,
 `nowrap`, `clip`; `hover`, a list of styles for under the pointer, as in
-`(list :bg 'list-hover)`; and `on-click`, a command's name or a function. A
+`(list :bg 'list-hover)`; `on-click`, a command's name or a function; and
+`on-scroll` and `on-drag`, functions called with `dx` and `dy`, how far in
+pixels a wheel or trackpad scrolled the box, or the pointer moved with
+the button held down on it since the last call. A
 color is one of the theme's (`'sidebar`, `'muted-foreground`,
 `'list-active`, `'warning`…) or `"#rrggbb"`.
 
@@ -192,7 +197,8 @@ then it is as tall as its styles make it (`:grow true`, or a `height`) and
 scrolls the rest.
 
 A layout only describes: it cannot bind keys or run commands while it is
-being drawn, though the functions it gives `on-click` and an input can when
+being drawn, though the functions it gives `on-click`, `on-scroll`,
+`on-drag` and an input can when
 they are called. One that fails is drawn as its error message.
 
 ### The keyboard

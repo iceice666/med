@@ -76,7 +76,7 @@
 | `(image src styles...)` | 一張圖片：見「圖片」一節 |
 | `(caret styles...)` | 列畫出命令列游標的位置，供輸入法使用 |
 
-樣式是 `:name value` 成對的值：`width` 和 `height`（像素或 `'full`）、`grow`（`true`，或與其他同樣會伸展的元素分配剩餘空間時的比例）、`shrink`、`padding-x` `padding-y` `padding-left` `padding-right`、`gap`、`align` 和 `justify`（`'start` `'center` `'end`，以及 `'between`）、`bg`、`color`、`border` `border-top` `border-right` `border-bottom` `border-left`、`border-color`、`rounded`、`size`（文字大小）、`bold`、`underline`、`mono`、`nowrap`、`clip`；`hover`，滑鼠懸停時套用的樣式清單，例如 `(list :bg 'list-hover)`；以及 `on-click`，一個命令名稱或函式。顏色可以是主題中的顏色（`'sidebar`、`'muted-foreground`、`'list-active`、`'warning`…）或 `"#rrggbb"`。
+樣式是 `:name value` 成對的值：`width` 和 `height`（像素或 `'full`）、`grow`（`true`，或與其他同樣會伸展的元素分配剩餘空間時的比例）、`shrink`、`padding-x` `padding-y` `padding-left` `padding-right`、`offset-x` 和 `offset-y`（把元素從排版位置向右、向下移動的像素，周圍的元素不受影響）、`gap`、`align` 和 `justify`（`'start` `'center` `'end`，以及 `'between`）、`bg`、`color`、`border` `border-top` `border-right` `border-bottom` `border-left`、`border-color`、`rounded`、`size`（文字大小）、`bold`、`underline`、`mono`、`nowrap`、`clip`；`hover`，滑鼠懸停時套用的樣式清單，例如 `(list :bg 'list-hover)`；`on-click`，一個命令名稱或函式；以及 `on-scroll` 和 `on-drag`，以 `dx` `dy` 呼叫的函式：滑鼠滾輪或觸控板捲動這個框的像素，或按住按鍵拖曳時指標自上次呼叫以來移動的像素。顏色可以是主題中的顏色（`'sidebar`、`'muted-foreground`、`'list-active`、`'warning`…）或 `"#rrggbb"`。
 
 主題的顏色有 `accent` `accent-foreground` `background` `border` `danger` `foreground` `info` `link` `list-active` `list-hover` `muted` `muted-foreground` `popover` `popover-foreground` `primary` `selection` `sidebar` `sidebar-border` `sidebar-foreground` `status-bar` `success` `tab-bar` `title-bar` `title-bar-border` `warning`，以及主題檔的 `base.*` 顏色：`red` `green` `blue` `yellow` `magenta` `cyan`，每個都另有一個 `-light`（例如 `'red-light`）。med 自己的顏色有 `cursor-inactive`（鍵盤不在的窗格中，游標的外框）、`color-column` `indent-guide` `indent-guide-active` `fold` `search` `flash-target` `flash-label` `flash-label-foreground` `git-added` `git-modified` `git-deleted` `diagnostic-error` `diagnostic-warning` `diagnostic-info` `diagnostic-hint` `terminal-foreground` `terminal-background` `terminal-cursor` `terminal-selection` `popup-overlay`（popup 面板後方的遮罩），以及 terminal 的 16 色：`terminal-black` `terminal-red` `terminal-green` `terminal-yellow` `terminal-blue` `terminal-magenta` `terminal-cyan` `terminal-white`，每個另有 `bright-` 版本（例如 `'terminal-bright-red`）；主題檔也可以指定這些顏色（見 `docs/keys.zh-TW.md`）。版面用名字指定的顏色會隨主題改變。程式也可以讀取這些顏色，或用自己的顏色取代：
 
@@ -100,7 +100,7 @@
 
 `markdown` 的高度與它顯示的內容相同，除非給它 `:scroll true`：此時它的高度由樣式決定（`:grow true` 或 `height`），放不下的部分可以捲動。
 
-版面只負責描述：繪製期間它不能綁定按鍵或執行命令，不過它交給 `on-click` 和輸入框的函式在被呼叫時可以。出錯的版面會以其錯誤訊息的形式繪製。
+版面只負責描述：繪製期間它不能綁定按鍵或執行命令，不過它交給 `on-click`、`on-scroll`、`on-drag` 和輸入框的函式在被呼叫時可以。出錯的版面會以其錯誤訊息的形式繪製。
 
 ### 鍵盤
 

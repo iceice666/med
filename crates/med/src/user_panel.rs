@@ -717,6 +717,9 @@ pub struct PanelView {
     /// Files whose pictures changed on disk, to be dropped from `images`
     /// the next time it is drawn (that takes the window).
     stale_images: Vec<PathBuf>,
+    /// The node the pointer went down on to drag it, and where the
+    /// pointer was the last time the drag was told.
+    drag: Option<(usize, Point<Pixels>)>,
 }
 
 /// What one tab of a panel for tabs has that another of the same panel
@@ -749,6 +752,7 @@ impl PanelView {
             sources: None,
             images: RetainAllImageCache::new(cx),
             stale_images: Vec::new(),
+            drag: None,
         }
     }
 
@@ -1136,6 +1140,43 @@ impl PanelView {
             }
             Click::Function(function) => self.call(function, Vec::new(), window, cx),
         }
+    }
+
+    /// The pointer went down on node `id`, which can be dragged.
+    pub(crate) fn start_drag(&mut self, id: usize, at: Point<Pixels>) {
+        self.drag = Some((id, at));
+    }
+
+    /// How far the pointer moved since the drag of node `id` was last
+    /// told, if it is being dragged. A move with the button up ends it.
+    pub(crate) fn drag_to(&mut self, id: usize, event: &MouseMoveEvent) -> Option<Point<Pixels>> {
+        if !event.dragging() {
+            self.drag = None;
+            return None;
+        }
+        let (_, from) = self.drag.as_mut().filter(|(dragged, _)| *dragged == id)?;
+        let delta = event.position - *from;
+        *from = event.position;
+        Some(delta)
+    }
+
+    /// A node was scrolled or dragged by `delta`: its function is told
+    /// `(dx dy)` in pixels.
+    pub(crate) fn moved(
+        &mut self,
+        function: &Value,
+        delta: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if delta.x == px(0.) && delta.y == px(0.) {
+            return;
+        }
+        let args = vec![
+            Value::Float(f32::from(delta.x) as f64),
+            Value::Float(f32::from(delta.y) as f64),
+        ];
+        self.call(function.clone(), args, window, cx);
     }
 
     /// What a layout can draw from: `:name`, `:file`, `:root` and

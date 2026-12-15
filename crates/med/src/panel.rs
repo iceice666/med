@@ -48,6 +48,11 @@ pub struct Node {
     /// Style added under the pointer.
     hover: Option<Style>,
     on_click: Option<Click>,
+    /// Called with how far a wheel or a trackpad scrolled it, `(dx dy)`.
+    on_scroll: Option<Value>,
+    /// Called with how far the pointer moved with the button held down
+    /// on it, `(dx dy)`, from where it was the last time.
+    on_drag: Option<Value>,
     content: Content,
 }
 
@@ -155,6 +160,10 @@ struct Style {
     padding_y: Option<f32>,
     padding_left: Option<f32>,
     padding_right: Option<f32>,
+    /// Moved right and down by this much from where it is laid out, with
+    /// what is around it left where it is.
+    offset_x: Option<f32>,
+    offset_y: Option<f32>,
     /// Space between children.
     gap: Option<f32>,
     /// Children across the direction of the row or column.
@@ -183,7 +192,7 @@ struct Style {
 }
 
 const STYLES: &str = "width height grow shrink padding-x padding-y padding-left padding-right \
-     gap align justify bg color border border-top border-right border-bottom border-left \
+     offset-x offset-y gap align justify bg color border border-top border-right border-bottom border-left \
      border-color rounded size bold underline mono nowrap clip";
 
 /// Pixels, or `'full` for all of the parent.
@@ -410,6 +419,8 @@ impl Style {
             "padding-y" => self.padding_y = Some(number(key, value)?),
             "padding-left" => self.padding_left = Some(number(key, value)?),
             "padding-right" => self.padding_right = Some(number(key, value)?),
+            "offset-x" => self.offset_x = Some(number(key, value)?),
+            "offset-y" => self.offset_y = Some(number(key, value)?),
             "gap" => self.gap = Some(number(key, value)?),
             "align" => {
                 let choices = [
@@ -449,7 +460,7 @@ impl Style {
             _ => {
                 return Err(Error::new(
                     ErrorKind::Raised,
-                    format!("{key} is not a style ({STYLES} hover on-click)"),
+                    format!("{key} is not a style ({STYLES} hover on-click on-scroll on-drag)"),
                 ));
             }
         }
@@ -478,6 +489,8 @@ impl Node {
             style: Style::default(),
             hover: None,
             on_click: None,
+            on_scroll: None,
+            on_drag: None,
             content,
         }
     }
@@ -509,6 +522,16 @@ impl Node {
                 }
                 ("on-click", other) => {
                     return Err(wrong("on-click", "a command's name or a function", other));
+                }
+                ("on-scroll" | "on-drag", function) if is_function(function) => {
+                    let slot = match key.as_ref() {
+                        "on-scroll" => &mut self.on_scroll,
+                        _ => &mut self.on_drag,
+                    };
+                    *slot = Some(function.clone());
+                }
+                (key @ ("on-scroll" | "on-drag"), other) => {
+                    return Err(wrong(key, "a function", other));
                 }
                 (key, value) => {
                     if !option(key, value)? {
@@ -855,6 +878,12 @@ impl Style {
         if let Some(padding) = self.padding_right {
             el = el.pr(px(padding));
         }
+        if self.offset_x.is_some() || self.offset_y.is_some() {
+            el = el
+                .relative()
+                .left(px(self.offset_x.unwrap_or(0.)))
+                .top(px(self.offset_y.unwrap_or(0.)));
+        }
         if let Some(gap) = self.gap {
             el = el.gap(px(gap));
         }
@@ -1047,18 +1076,20 @@ fn build(
         );
     }
 
-    // Only a node that is clicked needs an id, and a row: without one, the
-    // ids inside two rows would be the same.
-    let id = match (row, &node.on_click) {
-        (Some(index), _) => Some(index),
-        (None, Some(_)) => Some(next(&draw.ids)),
-        (None, None) => None,
+    // Only a node that is clicked, scrolled or dragged needs an id, and a
+    // row: without one, the ids inside two rows would be the same.
+    let id = match row {
+        Some(index) => Some(index),
+        None if node.on_click.is_some() || node.on_scroll.is_some() || node.on_drag.is_some() => {
+            Some(next(&draw.ids))
+        }
+        None => None,
     };
     finish(el, node, id, cx)
 }
 
 /// What every node has: its styles, the style under the pointer, and what
-/// a click does, which needs `id`.
+/// a click, a scroll and a drag do, which need `id`.
 fn finish<E>(el: E, node: &Node, id: Option<usize>, cx: &Context<PanelView>) -> AnyElement
 where
     E: Element + Styled + InteractiveElement,
@@ -1075,6 +1106,28 @@ where
         el = el.on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
             view.click(&action, window, cx);
         }));
+    }
+    if let Some(function) = node.on_scroll.clone() {
+        el = el.on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
+            let delta = event.delta.pixel_delta(window.line_height());
+            view.moved(&function, delta, window, cx);
+        }));
+    }
+    if let Some(function) = node.on_drag.clone() {
+        el = el
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, event: &MouseDownEvent, _, _| {
+                    view.start_drag(id, event.position);
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |view, event: &MouseMoveEvent, window, cx| {
+                    if let Some(delta) = view.drag_to(id, event) {
+                        view.moved(&function, delta, window, cx);
+                    }
+                }),
+            );
     }
     el.into_any_element()
 }
@@ -1282,6 +1335,11 @@ mod tests {
 
         let click = node("(text \"x\" :on-click (fn () 1))");
         assert!(matches!(click.on_click, Some(Click::Function(_))));
+
+        let moved = node("(col :on-scroll (fn (dx dy) dx) :on-drag (fn (dx dy) dy))");
+        assert!(moved.on_scroll.is_some() && moved.on_drag.is_some());
+        let wrong = error("(col :on-drag \"images.close\")");
+        assert!(wrong.contains("on-drag: expected a function"), "{wrong}");
     }
 
     #[test]
@@ -1297,6 +1355,9 @@ mod tests {
                (map (fn (n) (text n)) '(1 2)))",
         );
         assert_eq!(row.style.padding_left, Some(52.));
+        let moved = node("(image \"a.png\" :offset-x -30 :offset-y 12.5)");
+        assert_eq!(moved.style.offset_x, Some(-30.));
+        assert_eq!(moved.style.offset_y, Some(12.5));
         assert!(row.style.bg.is_some() && row.style.color.is_none());
         let texts: Vec<&str> = inside(&row).iter().map(|child| text(child)).collect();
         assert_eq!(texts, ["on", "1", "2"]);
