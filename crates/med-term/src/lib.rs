@@ -6,6 +6,7 @@
 //! the screen to draw, in colors already worked out.
 
 mod keys;
+mod pty;
 
 pub use keys::{Modifiers, encode_key};
 
@@ -269,7 +270,7 @@ impl Terminal {
             cell_width: 1,
             cell_height: 1,
         };
-        let pty = tty::new(&tty_options, window_size, 0)?;
+        let pty = pty::Pty::new(tty::new(&tty_options, window_size, 0)?);
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let sender = event_loop.channel();
         let _ = pty_cell.set(sender.clone());

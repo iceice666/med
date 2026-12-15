@@ -10,3 +10,8 @@ description = "Terminals for med: a shell on a pty, and the screen it draws"
 anyhow.workspace = true
 futures.workspace = true
 alacritty_terminal = { version = "0.26", default-features = false }
+# The same as alacritty_terminal's, for its pty traits.
+polling = "3.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
