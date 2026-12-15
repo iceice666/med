@@ -1,0 +1,18 @@
+[package]
+name = "med-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The features GPUI already builds it with, so that it is built once.
+taffy = { version = "0.15", default-features = false, features = [
+    "std",
+    "taffy_tree",
+    "flexbox",
+    "grid",
+    "block_layout",
+    "content_size",
+] }
+unicode-width = "0.2"

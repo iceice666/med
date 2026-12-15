@@ -26,7 +26,7 @@ git_release_enable = true
 git_release_name = "v{{ version }}"
 changelog_update = true
 changelog_path = "CHANGELOG.md"
-changelog_include = ["med-core", "med-vim", "med-lsp", "med-git", "med-lisp", "med-term"]
+changelog_include = ["med-core", "med-vim", "med-lsp", "med-git", "med-lisp", "med-term", "med-layout"]
 
 [changelog]
 tag_pattern = "v[0-9].*"
