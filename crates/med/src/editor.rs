@@ -7322,28 +7322,13 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let shown = rows.len().max(4) as f32;
-        // What the one chosen says of itself at length, beside the list.
-        let doc = self.completion_doc_text().map(|text| {
-            div()
-                .id("completion-doc")
-                .occlude()
-                .w(popup_size(380., cx))
-                .max_h(popup_size(22. * shown + 10., cx))
-                .overflow_y_scroll()
-                .p_2()
-                .bg(theme.popover)
-                .text_color(theme.popover_foreground)
-                .border_1()
-                .border_color(theme.border)
-                .rounded_md()
-                .shadow_md()
-                .text_size(popup_size(12., cx))
-                .child(in_editor_font(
-                    TextView::markdown("completion-doc-text", text),
-                    popup_size(12., cx),
-                    cx,
-                ))
-        });
+        // What the one chosen says of itself goes over the line, so the
+        // list stays under the cursor; beside the list only when there
+        // is too little room over the line.
+        let doc = match self.completion_doc_room_above(cx) {
+            Some(_) => None,
+            None => self.render_completion_doc(popup_size(22. * shown + 10., cx), cx),
+        };
         Some(
             deferred(
                 anchored().position(origin).snap_to_window().child(
@@ -7372,6 +7357,50 @@ impl Editor {
                 ),
             )
             .with_priority(1),
+        )
+    }
+
+    /// How tall the chosen completion's doc may be over the cursor's
+    /// line, under the top of the window and over the signature, if one
+    /// is shown; `None` when that is too little and it goes beside the
+    /// list.
+    fn completion_doc_room_above(&self, cx: &App) -> Option<Pixels> {
+        let top = self.cell_origin(self.vim.cursor)?.y;
+        let signature = if self.signature.is_some() {
+            popup_size(SIGNATURE_HEIGHT, cx) + px(4.)
+        } else {
+            px(0.)
+        };
+        let room = top - signature - px(8.);
+        (room >= popup_size(22. * 3. + 10., cx)).then_some(room)
+    }
+
+    /// What the item chosen in the completion menu says of itself at
+    /// length, no taller than `max_h`, if the menu is up and it says
+    /// anything.
+    fn render_completion_doc(&self, max_h: Pixels, cx: &App) -> Option<Stateful<Div>> {
+        let text = self.completion_doc_text()?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("completion-doc")
+                .occlude()
+                .w(popup_size(380., cx))
+                .max_h(max_h)
+                .overflow_y_scroll()
+                .p_2()
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .border_1()
+                .border_color(theme.border)
+                .rounded_md()
+                .shadow_md()
+                .text_size(popup_size(12., cx))
+                .child(in_editor_font(
+                    TextView::markdown("completion-doc-text", text),
+                    popup_size(12., cx),
+                    cx,
+                )),
         )
     }
 
@@ -7434,10 +7463,41 @@ impl Editor {
         )
     }
 
-    /// The signature of the call being typed, over the line it is on.
+    /// Over the cursor's line: the chosen completion's doc, when there
+    /// is room for it there, and under it the signature of the call
+    /// being typed.
+    fn render_above(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let origin = self.cell_origin(self.vim.cursor)?;
+        let doc = self
+            .completion_doc_room_above(cx)
+            .and_then(|room| self.render_completion_doc(room.min(popup_size(320., cx)), cx));
+        let signature = self.render_signature(cx);
+        if doc.is_none() && signature.is_none() {
+            return None;
+        }
+        Some(
+            deferred(
+                anchored()
+                    .anchor(Anchor::BottomLeft)
+                    .position(origin)
+                    .snap_to_window()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_1()
+                            .children(doc)
+                            .children(signature),
+                    ),
+            )
+            .with_priority(1),
+        )
+    }
+
+    /// The signature of the call being typed, on one line.
     fn render_signature(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let signature = self.signature.as_ref()?;
-        let origin = self.cell_origin(self.vim.cursor)?;
         let theme = cx.theme();
         let label = &signature.label;
         let (before, active, after) = match signature.active.clone() {
@@ -7449,39 +7509,30 @@ impl Editor {
             _ => (label.clone(), String::new(), String::new()),
         };
         Some(
-            deferred(
-                anchored()
-                    .anchor(Anchor::BottomLeft)
-                    .position(origin)
-                    .snap_to_window()
-                    .child(
-                        div()
-                            .occlude()
-                            .flex()
-                            .max_w(popup_size(640., cx))
-                            .px_2()
-                            .py_1()
-                            .bg(theme.popover)
-                            .text_color(theme.muted_foreground)
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded_md()
-                            .shadow_md()
-                            .text_size(popup_size(12., cx))
-                            .font(crate::mono_font(cx))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .child(before)
-                            .child(
-                                div()
-                                    .text_color(theme.popover_foreground)
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(active),
-                            )
-                            .child(after),
-                    ),
-            )
-            .with_priority(1),
+            div()
+                .occlude()
+                .flex()
+                .max_w(popup_size(640., cx))
+                .px_2()
+                .py_1()
+                .bg(theme.popover)
+                .text_color(theme.muted_foreground)
+                .border_1()
+                .border_color(theme.border)
+                .rounded_md()
+                .shadow_md()
+                .text_size(popup_size(12., cx))
+                .font(crate::mono_font(cx))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(before)
+                .child(
+                    div()
+                        .text_color(theme.popover_foreground)
+                        .font_weight(FontWeight::BOLD)
+                        .child(active),
+                )
+                .child(after),
         )
     }
 
@@ -7534,6 +7585,9 @@ fn in_editor_font(view: TextView, size: Pixels, cx: &App) -> TextView {
         ..Default::default()
     })
 }
+
+/// About how tall the signature popup is, at the default font size.
+const SIGNATURE_HEIGHT: f32 = 30.;
 
 /// A size of a popup over the text, as it is at the default font size:
 /// the popups grow and shrink with the text they are over.
@@ -7710,7 +7764,7 @@ impl Render for Editor {
             )
             .children(self.render_completion(cx))
             .children(self.render_menu(cx))
-            .children(self.render_signature(cx))
+            .children(self.render_above(cx))
             .children(self.render_hover(cx))
             .into_any_element()
     }
