@@ -514,18 +514,29 @@ impl Workspace {
             this.activate(0, window, cx);
         }
         // What the init file had to say, or what was wrong with it; or what
-        // opening the files had to and the unsaved changes kept for other
-        // files; or, with no keys bound, how to get some.
-        let opening = this.message.take().map(String::from);
-        let opening = match (opening, this.left_unsaved_said(cx.entity_id(), cx)) {
-            (Some(opening), Some(left)) => Some(format!("{opening}; {left}")),
-            (opening, left) => opening.or(left),
-        };
-        this.message = script::take_message(cx)
+        // opening the files had to say and the unsaved changes kept for
+        // other files; or, with no keys bound, how to get some.
+        let opening = [
+            this.message.take().map(String::from),
+            this.left_unsaved_said(cx.entity_id(), cx),
+        ];
+        let opening = opening.into_iter().flatten().collect::<Vec<_>>().join("; ");
+        let said = script::take_message(cx)
             .or(session_problem)
-            .or(opening)
-            .or_else(|| defaults::no_keys_hint(cx))
-            .map(SharedString::from);
+            .or((!opening.is_empty()).then_some(opening))
+            .or_else(|| defaults::no_keys_hint(cx));
+        // The first window says the last med's panic before all that: it
+        // is said once.
+        let crashed = match cx.has_global::<crate::crash::Unsaid>() {
+            true => cx.global_mut::<crate::crash::Unsaid>().0.take(),
+            false => None,
+        };
+        let crashed = crashed.map(|log| crate::crash::message(&log));
+        let said = match (crashed, said) {
+            (Some(crashed), Some(said)) => Some(format!("{crashed}; {said}")),
+            (crashed, said) => crashed.or(said),
+        };
+        this.message = said.map(SharedString::from);
         // Kept again a moment after what is open changes, not only on
         // quitting: med may not get to quit.
         this.session_shape = this.session(cx).map(|session| session.shape());
@@ -4254,6 +4265,13 @@ pub(crate) fn register(commands: &mut Commands) {
                 ws.open_path(&from_home(&args.arg), window, cx);
             }
         }),
+    );
+    // To see what a panic leaves: never in a release.
+    #[cfg(debug_assertions)]
+    commands.register(
+        "workspace.debug_panic",
+        "Panic on purpose, as a bug would (in a debug build only)",
+        W(|_, args, _, _| panic!("workspace.debug_panic {}", args.arg)),
     );
     commands.register(
         "workspace.recover_list",

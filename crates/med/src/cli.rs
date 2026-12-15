@@ -104,7 +104,7 @@ pub struct Cli {
     #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub config_dir: Option<PathBuf>,
 
-    /// Where sessions, undo history, unsaved changes and plugins are kept (as MED_STATE_DIR)
+    /// Where sessions, undo history, unsaved changes, crash logs and plugins are kept (as MED_STATE_DIR)
     #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub state_dir: Option<PathBuf>,
 

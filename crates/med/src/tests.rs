@@ -12663,3 +12663,34 @@ fn the_session_is_kept_a_moment_after_the_tabs_change(cx: &mut TestAppContext) {
     assert_eq!(text(&restored, vcx), "a\nb\nc\n");
     assert_eq!(cursor(&restored, vcx), (3, 1));
 }
+
+#[gpui::test]
+fn the_first_window_says_the_last_panic(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    let log = project.path("crash/2026-12-08T01-20-33.log");
+    let unsaid = log.clone();
+    cx.update(|cx| {
+        crate::init(cx);
+        cx.global_mut::<crate::Settings>().lsp = false;
+        cx.set_global(crate::crash::Unsaid(Some(unsaid)));
+        bind_example_keys(cx);
+        // The init file has something to say too.
+        crate::script::eval("(message \"from the init file\")", cx).unwrap();
+    });
+    let root = project.0.clone();
+    let files = vec![project.path("a.txt")];
+    let (ws, vcx) = cx.add_window_view(|window, cx| Workspace::new(root, files, window, cx));
+    vcx.run_until_parked();
+    assert_eq!(
+        message(&ws, vcx),
+        format!(
+            "med ran into a bug last time; what it said is in {}; from the init file",
+            log.display()
+        )
+    );
+    let root = project.0.clone();
+    let (other, vcx) =
+        cx.add_window_view(|window, cx| Workspace::new(root, Vec::new(), window, cx));
+    vcx.run_until_parked();
+    assert!(!message(&other, vcx).contains("bug"));
+}

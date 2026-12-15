@@ -6,6 +6,7 @@ pub mod cli;
 pub mod cli_install;
 mod cmdline;
 pub mod commands;
+pub mod crash;
 mod curl_http;
 pub mod defaults;
 pub mod editor;
@@ -637,6 +638,13 @@ fn see_log() -> String {
 /// Start GPUI and open `start`'s window, or with none, wait to be sent
 /// one; with `listener`, take what other meds send. Blocks until quit.
 fn open_app(args: cli::Cli, start: Option<cli::Start>, listener: Option<instance::Listener>) {
+    // A panic of the last med, if none has said it yet; and this one's,
+    // kept from now on.
+    let crash_dir = state_dir().map(|dir| dir.join("crash"));
+    let crashed = crash_dir.as_deref().and_then(crash::unsaid);
+    if let Some(dir) = crash_dir {
+        crash::install(dir);
+    }
     gpui::application()
         .with_assets(gpui::assets::Assets)
         // What a Markdown preview's images on the web are fetched with.
@@ -644,6 +652,7 @@ fn open_app(args: cli::Cli, start: Option<cli::Start>, listener: Option<instance
         .run(move |cx| {
             init(cx);
             configure(&args, cx);
+            cx.set_global(crash::Unsaid(crashed));
             // The theme files, for the init file to name, and then watched:
             // a theme changed there is changed here.
             if let Some(themes) = load_themes(cx) {

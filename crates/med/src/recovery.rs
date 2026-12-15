@@ -279,20 +279,8 @@ impl Keeper {
 
 /// When `secs` was, here, as `12-08 01:20`.
 pub(crate) fn when(secs: u64) -> String {
-    #[cfg(unix)]
-    {
-        let time = secs as libc::time_t;
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        // SAFETY: both pointers are to locals that live through the call.
-        if !unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
-            return format!(
-                "{:02}-{:02} {:02}:{:02}",
-                tm.tm_mon + 1,
-                tm.tm_mday,
-                tm.tm_hour,
-                tm.tm_min
-            );
-        }
+    if let Some((_, month, day, hour, minute, _)) = crate::crash::local(secs) {
+        return format!("{month:02}-{day:02} {hour:02}:{minute:02}");
     }
     let minutes = secs / 60;
     format!("{:02}:{:02} UTC", minutes / 60 % 24, minutes % 60)

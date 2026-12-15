@@ -240,7 +240,7 @@ tab 的組成改變時（開、關、移動、分割、換作用中的 tab），
 - [x] **M1 存檔的安全**：`atomic.rs`（D1）；存檔前比對 mtime、`:w!`、`:e!`、`sync_with_disk` 的訊息（D2）。測試 1、2、3、12。這一步跟復原檔無關，可以單獨發布。
 - [x] **M2 復原檔**：`recovery.rs`、lock 檔、寫和刪的時機（D3、D4）；開檔時套用、`:recover`、`:recover!`（D5）；選項和 `MED_NO_RECOVERY`（D7）。測試 4、6、7、8、9、10。`kill -9` 的實測。
 - [x] **M3 啟動時告知與 session**：啟動時的訊息、`:workspace.recover_list`、`(recovery-files)`、清掉太舊的（D6）；延後寫 session（D8）。測試 11、13。
-- [ ] **M4 當機紀錄**：panic hook、紀錄檔、下次啟動的訊息（D9）。測試 5。故意 panic 的實測。
+- [x] **M4 當機紀錄**：panic hook、紀錄檔、下次啟動的訊息（D9）。測試 5。故意 panic 的實測。
 - [ ] **M5（可選）自動儲存**：`auto-save`、`auto-save-delay`、兩個 hook（D10）。測試 14。看 Q3 決定做不做、放不放在這份規劃裡。
 - [ ] **M6 文件與實測**：`docs/` 和 README 的兩個語言版本；§5 最後一段剩下的實測（大檔案）。
 
@@ -263,6 +263,18 @@ tab 的組成改變時（開、關、移動、分割、換作用中的 tab），
 - D8：每次 workspace 有變動（`observe_self`）時比較「開著哪些檔案、怎麼分割、哪個 tab 顯示、哪個 pane 有焦點」跟上次寫的 session 一不一樣，不一樣就 2 秒後寫。游標不算在比較裡，但寫的時候是當下的位置。寫不成功時狀態列會說。
 - 還原 session 時，修改被套用回來的檔案用復原檔裡的游標，不再被 session 的游標蓋掉（D8 的要求；之前的順序是先套用、再跳到 session 的位置）。
 - 實測（2026-12-15）：開 c.txt、a.txt、b.txt，在 c 和 b 打字，沒有結束就 `kill -9`。session 檔在 kill 之前已經有三個 tab，b 的游標在第 2 行。從 session 拿掉 c.txt 後再開：a、b 回來了，b 的修改回來了，`(recovery-files)` 回傳 `((:path "c.txt" :time … :stale false))`。
+
+### M4 做的時候多決定的事
+
+- 下次啟動的訊息改成「med ran into a bug last time; what it said is in ~/.local/state/med/crash/….log」，不說「stopped unexpectedly」：有些 panic（例如背景執行緒裡的）不一定讓 med 停下來。在 macOS 上，主執行緒的 panic 會讓 med 直接 abort（exit 134），實測就是這樣。
+- 「上次啟動之後的紀錄」用 `crash/said` 檔記：裡面是最後一個說過的紀錄的檔名，比它新的才說，說完就更新。只有第一個視窗說。啟動時的訊息跟打開檔案時的訊息用「; 」接起來。
+- 當機的訊息放在啟動時所有訊息的最前面：init 檔或 session 有話要說時也一樣會說，不會被它們蓋掉之後又被記成已經說過。
+- `--state-dir` 的說明加上 crash logs。
+- 同一秒有兩個 panic 時，第二個叫 `<時間>~01.log`，照檔名排還是在後面。
+- panic hook 只在開 GUI 的 med 裡裝（`open_app`），只把檔案送給別的 med 的那個不裝。
+- 故意 panic 的指令叫 `workspace.debug_panic`，只在 debug build 裡有。
+- 測試 5 放在 `crates/med/tests/crash.rs`，自己一個程序：hook 是整個程序共用的，放在 lib 的測試裡會收到別的測試的 panic。
+- 實測（2026-12-15）：init 檔執行 `workspace.debug_panic`，med abort，`crash/` 裡有紀錄（版本、系統、執行緒、位置、backtrace，131 行），stderr 最後一行說紀錄在哪；再開一次，`crash/said` 記下了那個紀錄。release build 預設沒有 debug info，backtrace 應該只有函式名稱、沒有行號（沒有用 release build 試過）。
 
 ## 7. 待確認
 
