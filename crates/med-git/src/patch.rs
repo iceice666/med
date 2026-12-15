@@ -3,13 +3,36 @@
 
 use std::ops::Range;
 
+/// Which lines of a diff are chosen: a range of them, or some of them.
+pub trait Chosen {
+    fn has(&self, line: usize) -> bool;
+}
+
+impl Chosen for Range<usize> {
+    fn has(&self, line: usize) -> bool {
+        self.contains(&line)
+    }
+}
+
+impl Chosen for &[usize] {
+    fn has(&self, line: usize) -> bool {
+        self.contains(&line)
+    }
+}
+
+impl Chosen for Vec<usize> {
+    fn has(&self, line: usize) -> bool {
+        self.contains(&line)
+    }
+}
+
 /// The patch that makes only the changes of `diff` on `lines`, counted
 /// from 0 through the text of the diff. A changed line that is not among
 /// them is left as it is: when the patch is to be applied as written,
 /// what would have been added is left out and what would have been taken
 /// away stays; when it is to be applied in `reverse`, the other way round.
 /// `None` when no change is on those lines.
-pub fn partial(diff: &str, lines: Range<usize>, reverse: bool) -> Option<String> {
+pub fn partial(diff: &str, lines: impl Chosen, reverse: bool) -> Option<String> {
     let all: Vec<&str> = diff.split('\n').collect();
     let mut out: Vec<String> = Vec::new();
     // The lines that say which file the hunks after them are of.
@@ -157,7 +180,7 @@ struct Part {
 
 /// The lines of one hunk, with only the changes on `chosen` made; the
 /// first of them is line `from` of the diff. `None` if none is chosen.
-fn part_of(body: &[&str], from: usize, chosen: &Range<usize>, reverse: bool) -> Option<Part> {
+fn part_of(body: &[&str], from: usize, chosen: &impl Chosen, reverse: bool) -> Option<Part> {
     let mut part = Part {
         lines: Vec::new(),
         old: 0,
@@ -169,7 +192,7 @@ fn part_of(body: &[&str], from: usize, chosen: &Range<usize>, reverse: bool) -> 
     for (index, line) in body.iter().enumerate() {
         let sign = line.as_bytes().first().copied().unwrap_or(b' ');
         let text = line.get(1..).unwrap_or_default();
-        let chosen = chosen.contains(&(from + index));
+        let chosen = chosen.has(from + index);
         // What is neither made nor undone is there on both sides, or on
         // neither: which, goes by the side the patch is applied to.
         let (stays, goes) = if reverse { (b'+', b'-') } else { (b'-', b'+') };
@@ -224,6 +247,17 @@ index 1111111..2222222 100644
 -eleven
  twelve
 ";
+
+    #[test]
+    fn lines_not_one_after_another_are_chosen_alone() {
+        // -two and +two and a half, not the +TWO between them: two is
+        // taken out, and two and a half put in its place.
+        let patch = partial(DIFF, vec![6, 8], false).unwrap();
+        assert!(
+            patch.ends_with("@@ -1,4 +1,4 @@\n one\n-two\n+two and a half\n three\n four\n"),
+            "{patch}"
+        );
+    }
 
     #[test]
     fn a_whole_hunk_is_as_it_was() {

@@ -10,8 +10,8 @@ mod hunks;
 mod patch;
 
 pub use blame::BlameLine;
-pub use hunks::{Hunk, HunkKind, committed_text, line_hunks};
-pub use patch::partial as partial_patch;
+pub use hunks::{Hunk, HunkKind, committed_text, line_hunks, word_changes};
+pub use patch::{Chosen, partial as partial_patch};
 
 const SEP: char = '\x1f';
 
@@ -668,7 +668,7 @@ impl Repo {
     /// in the index, to stage them, or the other way round to unstage them
     /// or to throw them away from the file. `diff` is as [`Repo::diff_file`]
     /// gave it: of what is staged to unstage, and of what is not otherwise.
-    pub fn apply_lines(&self, diff: &str, lines: std::ops::Range<usize>, how: Apply) -> Result<()> {
+    pub fn apply_lines(&self, diff: &str, lines: impl Chosen, how: Apply) -> Result<()> {
         let reverse = how != Apply::Stage;
         let Some(patch) = partial_patch(diff, lines, reverse) else {
             bail!("there is no change on those lines");
