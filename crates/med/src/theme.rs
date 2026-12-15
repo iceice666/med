@@ -327,6 +327,8 @@ med_colors! {
     ColorColumn "color-column" |t| t.foreground.opacity(0.07);
     IndentGuide "indent-guide" |t| t.foreground.opacity(0.12);
     IndentGuideActive "indent-guide-active" |t| t.foreground.opacity(0.35);
+    // The marks of blanks, with the `whitespace` option.
+    Whitespace "whitespace" |t| t.foreground.opacity(0.25);
     Fold "fold" |t| t.foreground.opacity(0.1);
     Search "search" |t| t.warning.opacity(0.35);
     // What `motion.flash` found: the place `enter` goes to stands out

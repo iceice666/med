@@ -1007,7 +1007,7 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(set-option 'font-sise 12)", cx),
-        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
+        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides whitespace sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
     );
     assert_eq!(
         eval("(set-option 'font-size 0)", cx),
@@ -2448,6 +2448,27 @@ fn the_indent_guides_option(cx: &mut TestAppContext) {
     assert!(on(&ws, cx));
     eval_in(&ws, "(set-buffer-option 'indent-guides false)", cx);
     assert!(!on(&ws, cx));
+    cx.simulate_keystrokes(": e space b . t x t enter");
+    assert!(on(&ws, cx));
+}
+
+#[gpui::test]
+fn the_whitespace_option(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "\ta b\n"), ("b.txt", "b\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let on = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            ws.active_editor().unwrap().read(cx).whitespace(cx)
+        })
+    };
+    assert!(!on(&ws, cx));
+    assert_eq!(lisp("(set-option 'whitespace true)", cx), "nil");
+    assert!(on(&ws, cx));
+    eval_in(&ws, "(set-buffer-option 'whitespace false)", cx);
+    assert!(!on(&ws, cx));
+    eval_in(&ws, "(reset-buffer-option 'whitespace)", cx);
+    assert!(on(&ws, cx));
+    eval_in(&ws, "(set-buffer-option 'whitespace false)", cx);
     cx.simulate_keystrokes(": e space b . t x t enter");
     assert!(on(&ws, cx));
 }

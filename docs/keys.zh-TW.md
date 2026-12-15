@@ -92,6 +92,8 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 `(set-option 'indent-guides true)` 會在每一層縮排畫一條細線（每層的寬度為檔案的 tab 寬度），如同 vim 的 indent-blankline；空白行沿用前後行的縮排，讓區塊的線條能連續穿過。游標所在區塊的那條線會畫得較深，貫穿整個區塊。也可以用 `set-buffer-option` 只對單一分頁設定。
 
+`(set-option 'whitespace true)` 會用淡色的 `·` 標出每個空白，用 `→` 標出每個 tab（畫在 tab 的第一格），如同 vim 的 `list`，讓兩者分得出來。不換行空白（U+00A0，以及窄的 U+202F）標成 `␣`，全形空白（U+3000）標成 `□`。標記畫在文字底下，不佔任何寬度；顏色是主題的 `whitespace`。也可以用 `set-buffer-option` 只對單一分頁設定。
+
 摺疊：`zc` 會摺起游標所在行所屬、尚未摺起的最內層摺疊，所以再按一次 `zc` 會摺起包住它的那一層；`zo` 打開游標所在行上已摺起的摺疊，`za` 視情況做其中一種，`zM` 摺起所有摺疊，`zR` 全部打開（`fold.close`、`fold.open`、`fold.toggle`、`fold.close_all`、`fold.open_all`）。可摺疊的範圍依語法樹而定：每個跨越多行的節點，同一行開始的只取最外層，連續多行的註解視為一個。沒有語法的檔案，在它的語言伺服器能說明時依伺服器所說的範圍摺疊，否則依縮排摺疊：一行，以及其後縮排更深的各行。摺起的摺疊只顯示第一行，行號旁有一個 `▸`，行尾會標出藏了幾行。`j`、`k`、`gj`、`gk`、`H`、`M`、`L`、翻頁與相對行號都把它當成一行，運算子之後的次數與移動也是：作用於整行的操作（`dd`、`yy`、`cc`、`>>`、`dj`、選取的行）若在摺起的摺疊上開始或結束，會包含整個摺疊；搜尋、跳轉或編輯到它裡面的某一行時，它會自動打開。摺疊會跟著文字的編輯移動。
 
 `(set-option 'sticky-scroll true)` 會把畫面頂端所在的函式、型別與模組的第一行固定在畫面頂端，一層疊一層，如同 VS Code 的 sticky scroll；在 markdown 中則是各段落的標題。它依語法樹而定，沒有語法的檔案不會顯示；閉包不算在內。當某個範圍的結尾捲上來時，它的那一行會被推出畫面。最多佔畫面的三分之一、至多五行，且不會蓋住游標所在行。點一下會跳到該行。也可以用 `set-buffer-option` 只對單一分頁設定。
@@ -170,7 +172,7 @@ flash.nvim 的其他功能也使用同樣的標記：
                                               ; code-lens、
                                               ; semantic-tokens、document-colors、
                                               ; linked-editing、indent-guides、
-                                              ; sticky-scroll、
+                                              ; whitespace、sticky-scroll、
                                               ; git-gutter、undo-file、theme、
                                               ; recovery、recovery-delay、
                                               ; recovery-max-size、
@@ -211,7 +213,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 分頁的表所綁定的鍵會立即執行，即使模式的表中有以它開頭的較長綁定。`:workspace.reload_init` 會重新執行該檔案；檔案中的錯誤會連同行號顯示在狀態列。重新執行之前，會先忘掉程式做過的一切：定義的名稱、指令、綁定的所有鍵、panel、hook、計時器、顏色和語言伺服器；選項也會回到程式設定之前的值。所以從檔案裡刪掉的一行，效果也會跟著消失。程式開出來的分頁會保留程式給它的東西（鍵表、`:w` 要做的事、自己的選項和標記），而且用到的是檔案重新定義之後的程式。
 
-分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`format-on-type`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`code-lens`、`semantic-tokens`、`document-colors`、`linked-editing`、`indent-guides`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
+分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`format-on-type`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`code-lens`、`semantic-tokens`、`document-colors`、`linked-editing`、`indent-guides`、`whitespace`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
 
 ```lisp
 (set-buffer-option 'tab-width 8)            ; 目前顯示的分頁自己的值

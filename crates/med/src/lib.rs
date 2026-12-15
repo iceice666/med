@@ -132,6 +132,10 @@ pub struct Settings {
     /// Draw a line down each step of the lines' indents, vim's
     /// indent-blankline.
     pub indent_guides: bool,
+    /// Mark spaces with `·` and tabs with `→`, faint, so the two can be
+    /// told apart: vim's `list`. No-break spaces are `␣`, full-width
+    /// ones `□`.
+    pub whitespace: bool,
     /// Keep the first lines of the functions and types the top of the
     /// view is in standing at its top, VS Code's sticky scroll.
     pub sticky_scroll: bool,
@@ -352,6 +356,7 @@ pub fn init(cx: &mut App) {
         linked_editing: false,
         format_on_type: false,
         indent_guides: false,
+        whitespace: false,
         sticky_scroll: false,
         // Turned on by `run`: tests must not start git for every file.
         git_gutter: false,

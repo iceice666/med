@@ -184,6 +184,13 @@ indent-blankline; a blank line has the indent of the lines around it,
 so that a block's lines go on through it. The line of the block the
 cursor is in is the stronger, down the block. A tab can have its own.
 
+`(set-option 'whitespace true)` marks each space with a faint `·` and
+each tab with a `→` in its first cell, as vim's `list`, so that the two
+can be told apart. A no-break space (U+00A0, and the narrow U+202F) is
+marked `␣`, and a full-width space (U+3000) `□`. The marks are drawn
+under the text and take no room of their own; their color is the
+theme's `whitespace`. A tab can have its own.
+
 Folds: `zc` closes the fold the cursor's line is in, the innermost
 that is not closed already, so a second `zc` closes the one around it;
 `zo` opens the closed fold on the cursor's line, `za` does whichever of
@@ -372,7 +379,7 @@ run at startup, or from the command line with `:eval`:
                                               ; code-lens,
                                               ; semantic-tokens, document-colors,
                                               ; linked-editing, indent-guides,
-                                              ; sticky-scroll,
+                                              ; whitespace, sticky-scroll,
                                               ; git-gutter, undo-file, theme,
                                               ; recovery, recovery-delay,
                                               ; recovery-max-size,
@@ -439,7 +446,7 @@ file defines it again.
 A tab can have options of its own as well: `tab-width`,
 `relative-number`, `format-on-save`, `code-actions-on-save`, `format-on-type`, `auto-pairs`, `scroll-off`,
 `cursor-line`, `color-column`, `wrap`, `inlay-hints`, `code-lens`, `semantic-tokens`,
-`document-colors`, `linked-editing`, `indent-guides`, `sticky-scroll`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
+`document-colors`, `linked-editing`, `indent-guides`, `whitespace`, `sticky-scroll`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
 every tab, until it is reset. With
 `buffer-entered`, which is told of every file that comes up, and
 `buffer-language`, an option can go by the language:

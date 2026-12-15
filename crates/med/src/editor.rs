@@ -933,6 +933,7 @@ pub struct BufferOptions {
     pub linked_editing: Option<bool>,
     pub format_on_type: Option<bool>,
     pub indent_guides: Option<bool>,
+    pub whitespace: Option<bool>,
     pub sticky_scroll: Option<bool>,
     pub git_gutter: Option<bool>,
     pub ligatures: Option<bool>,
@@ -1181,6 +1182,29 @@ impl Fold {
             })
             .collect()
     }
+}
+
+/// What the `whitespace` option marks blanks with: a space, a tab, a
+/// no-break space and a full-width (ideographic) space.
+const WHITESPACE_MARKS: [&str; 4] = ["·", "→", "␣", "□"];
+/// The one of [`WHITESPACE_MARKS`] that is a tab's: at the tab's start,
+/// where the others are in the middle of their cells.
+const TAB_MARK: usize = 1;
+
+/// The blanks of a line, for the `whitespace` option: the char column
+/// each is at, and which of [`WHITESPACE_MARKS`] it is marked with.
+fn whitespace_columns(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    text.chars().enumerate().filter_map(|(col, c)| {
+        let mark = match c {
+            ' ' => 0,
+            '\t' => TAB_MARK,
+            // No-break space, and the narrow one.
+            '\u{a0}' | '\u{202f}' => 2,
+            '\u{3000}' => 3,
+            _ => return None,
+        };
+        Some((col, mark))
+    })
 }
 
 /// Expand tabs for display. Returns the display text and, for every char
@@ -1983,6 +2007,12 @@ impl Editor {
         self.options
             .indent_guides
             .unwrap_or_else(|| cx.try_global::<Settings>().is_some_and(|s| s.indent_guides))
+    }
+
+    pub(crate) fn whitespace(&self, cx: &App) -> bool {
+        self.options
+            .whitespace
+            .unwrap_or_else(|| cx.try_global::<Settings>().is_some_and(|s| s.whitespace))
     }
 
     pub(crate) fn git_gutter(&self, cx: &App) -> bool {
@@ -6355,6 +6385,7 @@ impl Editor {
         let fold_bg = med(MedColor::Fold);
         let fold_sign = SharedString::new_static("▸");
         let indent_guides = self.indent_guides(cx);
+        let whitespace = self.whitespace(cx);
         let sticky_scroll = self.sticky_scroll(cx);
         let sticky_edge_color = theme.border;
         let diag_colors = [
@@ -6394,6 +6425,14 @@ impl Editor {
         let char_width = text_system
             .shape_line("0".into(), font_size, &[plain(1, fg)], None)
             .width;
+        // The marks of blanks, laid out once for every one.
+        let whitespace_marks = whitespace.then(|| {
+            let color = med(MedColor::Whitespace);
+            WHITESPACE_MARKS.map(|glyph| {
+                let run = plain(glyph.len(), color);
+                text_system.shape_line(glyph.into(), font_size, &[run], None)
+            })
+        });
 
         let buf = &self.buf;
         let line_count = buf.line_count();
@@ -6627,6 +6666,7 @@ impl Editor {
             lines: Vec::new(),
             gutter: Vec::new(),
             front: Vec::new(),
+            whitespace: Vec::new(),
             labels: Vec::new(),
             sticky: Vec::new(),
             sticky_edge: None,
@@ -6992,6 +7032,25 @@ impl Editor {
                     frame
                         .front
                         .push(outline(cell, caret_inactive, BorderStyle::default()));
+                }
+            }
+
+            // Each blank marked: a tab at its start, the others in the
+            // middle of their cells, as a full-width space is two.
+            if let Some(marks) = &whitespace_marks {
+                for (col, kind) in whitespace_columns(&text).take_while(|&(col, _)| col < nchars) {
+                    let mark = &marks[kind];
+                    let x = x_of(col);
+                    let x = match kind {
+                        TAB_MARK => x,
+                        _ => {
+                            // Where the char ends, not what is put after it.
+                            let after = label_bytes[col + 1] + hint_bytes[col + 1];
+                            let end = shaped.x_for_index((offsets[col + 1] - after) as usize);
+                            x + ((end - x - mark.width) / 2.).max(px(0.))
+                        }
+                    };
+                    frame.whitespace.push((fold.at(x), mark.clone()));
                 }
             }
 
@@ -7605,6 +7664,8 @@ struct Frame {
     back: Vec<PaintQuad>,
     /// Decorations behind the text, clipped to the text area.
     text_back: Vec<PaintQuad>,
+    /// The marks of spaces and tabs, under the text.
+    whitespace: Vec<(Point<Pixels>, ShapedLine)>,
     /// Text, and the row it is cut down to where it is a wrapped line's.
     lines: Vec<(Point<Pixels>, ShapedLine, Option<Bounds<Pixels>>)>,
     gutter: Vec<(Point<Pixels>, ShapedLine)>,
@@ -7647,6 +7708,10 @@ impl Frame {
                     |window| {
                         for quad in self.text_back {
                             window.paint_quad(quad);
+                        }
+                        for (origin, mark) in &self.whitespace {
+                            let _ =
+                                mark.paint(*origin, line_height, TextAlign::Left, None, window, cx);
                         }
                         for (origin, line, clip) in &self.lines {
                             let mut paint = |window: &mut Window| {
@@ -8263,7 +8328,7 @@ pub(crate) fn register(commands: &mut Commands) {
 mod tests {
     use super::{
         Buffer, Diag, Fold, Related, apply_edits, completion_deprecated, completion_doc,
-        expand_tabs, hovers_markdown, insert_labels, insert_texts,
+        expand_tabs, hovers_markdown, insert_labels, insert_texts, whitespace_columns,
     };
     use gpui::{point, px};
     use lsp_types as lsp;
@@ -8442,6 +8507,19 @@ mod tests {
         assert_eq!(fold.at(px(50.)), point(px(10.), px(220.)));
         // Past the last row's start: on the last row, however far.
         assert_eq!(fold.at(px(300.)), point(px(210.), px(240.)));
+    }
+
+    #[test]
+    fn whitespace_marks_go_by_char_columns() {
+        // Mixed indent, a tab off its stop, and a space after CJK text: a
+        // column is a char's, as `x_of` takes it, not a cell or a byte.
+        let found: Vec<_> = whitespace_columns("\t  a\tb 中文 x").collect();
+        assert_eq!(found, [(0, 1), (1, 0), (2, 0), (4, 1), (6, 0), (9, 0)]);
+        // A no-break space, a narrow one, and a full-width one: each its
+        // own mark.
+        let found: Vec<_> = whitespace_columns("a\u{a0}b\u{202f}c\u{3000}d").collect();
+        assert_eq!(found, [(1, 2), (3, 2), (5, 3)]);
+        assert_eq!(whitespace_columns("abc").count(), 0);
     }
 
     #[test]

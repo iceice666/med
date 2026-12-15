@@ -142,7 +142,7 @@ The theme's colors are `accent` `accent-foreground` `background` `border`
 `base.*` colors: `red` `green` `blue` `yellow` `magenta` `cyan`, each
 with a `-light` one (`'red-light`). Med's own are `cursor-inactive` (the outline of the
 cursor of a pane the keyboard is not in), `color-column`
-`indent-guide` `indent-guide-active` `fold` `search` `flash-target`
+`indent-guide` `indent-guide-active` `whitespace` `fold` `search` `flash-target`
 `flash-label` `flash-label-foreground` `git-added` `git-modified`
 `git-deleted` `diagnostic-error` `diagnostic-warning` `diagnostic-info`
 `diagnostic-hint` `terminal-foreground` `terminal-background`
