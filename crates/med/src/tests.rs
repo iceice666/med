@@ -5852,7 +5852,8 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
         error("(add-hook 'closed (fn () 1))", cx),
         "1:1: closed is not a hook (opened files-changed locations keys-pending \
          buffer-entered buffer-changed cursor-moved mode-changed diagnostics-changed \
-         terminal-exited theme-changed panel-tab-closed window-blurred window-focused)"
+         terminal-exited theme-changed panel-tab-closed window-blurred window-focused \
+         git-mark-clicked)"
     );
     assert!(
         error("(load \"/nowhere/at/all.mlisp\")", cx).starts_with("1:1: /nowhere/at/all.mlisp: ")

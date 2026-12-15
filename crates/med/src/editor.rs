@@ -318,6 +318,8 @@ pub enum EditorEvent {
         language: Option<&'static str>,
     },
     Message(String),
+    /// The mark of git beside a line was clicked: the line, from 0.
+    GitMarkClicked(usize),
 }
 
 /// Geometry of the last paint, for hit-testing and popup placement.
@@ -2617,6 +2619,78 @@ impl Editor {
     /// tests.
     pub fn git_hunks(&self) -> &[Hunk] {
         &self.git_hunks
+    }
+
+    /// Work out the changes from HEAD here and now if the text changed
+    /// since they last were: for what is asked of them by name, which
+    /// must not be of the text as it was a moment ago.
+    pub(crate) fn git_hunks_now(&mut self, cx: &mut Context<Self>) {
+        if !self.git_gutter(cx) || self.git_diffed == Some(self.buf.version()) {
+            return;
+        }
+        let GitBase::Text(base) = &self.git_base else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let text = self.buf.rope().to_string();
+        self.git_hunks = med_git::line_hunks(base, &text, Some(deadline));
+        self.git_diffed = Some(self.buf.version());
+        // One under way would only come to the same.
+        self.git_diff_task = None;
+        cx.notify();
+    }
+
+    /// The change from HEAD that a line is marked for: one it is among
+    /// the lines of, or else lines taken out just above or below it.
+    pub(crate) fn git_hunk_at(&self, line: usize, cx: &App) -> Option<&Hunk> {
+        let hunks = match self.git_gutter(cx) {
+            true => &self.git_hunks[..],
+            false => &[],
+        };
+        let deleted = |at: usize| {
+            hunks
+                .iter()
+                .find(|h| h.kind == HunkKind::Deleted && h.lines.start == at)
+        };
+        hunks
+            .iter()
+            .find(|h| h.lines.contains(&line))
+            .or_else(|| deleted(line))
+            .or_else(|| deleted(line + 1))
+    }
+
+    /// The lines a change from HEAD took the place of, as they were.
+    pub(crate) fn git_old_lines(&self, hunk: &Hunk) -> Vec<String> {
+        let GitBase::Text(base) = &self.git_base else {
+            return Vec::new();
+        };
+        base.lines()
+            .skip(hunk.old.start)
+            .take(hunk.old.len())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Put the lines of the change at `line` back as they are at HEAD, in
+    /// one step to undo. Whether there was one.
+    pub(crate) fn revert_git_hunk(&mut self, line: usize, cx: &mut Context<Self>) -> bool {
+        self.git_hunks_now(cx);
+        let Some(hunk) = self.git_hunk_at(line, cx).cloned() else {
+            return false;
+        };
+        let old = self.git_old_lines(&hunk);
+        // Every line, the last too, ends with a newline in the buffer.
+        let at = |line: usize| match line < self.buf.line_count() {
+            true => self.buf.line_start(line),
+            false => self.buf.len_chars(),
+        };
+        let range = at(hunk.lines.start)..at(hunk.lines.end);
+        let mut text: String = old.iter().map(|line| format!("{line}\n")).collect();
+        if text.is_empty() && range.start == 0 && range.end == self.buf.len_chars() {
+            text.push('\n');
+        }
+        self.replace_range(range, &text, cx);
+        true
     }
 
     // ---- inlay hints ---------------------------------------------------
@@ -6373,6 +6447,19 @@ impl Editor {
         self.hover = None;
         self.completion = None;
         self.menu = None;
+        // On git's mark, between the number and the text: the cursor to
+        // the line, and programs told.
+        let git_mark = self.metrics.as_ref().is_some_and(|m| {
+            let x = event.position.x;
+            x < m.text_origin.x && x >= m.text_origin.x - m.char_width
+        });
+        let line = self.buf.line_of(offset);
+        if git_mark && event.click_count == 1 && self.git_hunk_at(line, cx).is_some() {
+            self.vim.set_cursor(offset, &self.buf);
+            self.after_change(cx);
+            cx.emit(EditorEvent::GitMarkClicked(line));
+            return;
+        }
         match event.click_count {
             2 => {
                 if let Some((s, e)) = med_vim::motion::word_under_cursor(&self.buf, offset) {

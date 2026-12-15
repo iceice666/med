@@ -3073,6 +3073,10 @@ impl Workspace {
             EditorEvent::OpenFile(path) => {
                 self.open_path(path, window, cx);
             }
+            EditorEvent::GitMarkClicked(line) => {
+                let line = med_lisp::Value::Int(*line as i64 + 1);
+                script::run_hook(script::GIT_MARK_CLICKED, vec![line], window, cx);
+            }
             EditorEvent::OpenUrl(url) => {
                 cx.open_url(url);
                 self.set_message(format!("Opening {url}"), cx);

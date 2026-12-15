@@ -139,6 +139,8 @@ const DRAW_STEP_LIMIT: u64 = 200_000;
 ///   with its number, its panel's name and the value it was opened with.
 /// - `window-blurred`, `window-focused`: the window stopped being the one
 ///   keys go to, or became it again.
+/// - `git-mark-clicked`: the mark of git beside a line was clicked; the
+///   function is called with the line, from 1, the cursor on it.
 const HOOKS: &[&str] = &[
     "opened",
     "files-changed",
@@ -154,7 +156,10 @@ const HOOKS: &[&str] = &[
     PANEL_TAB_CLOSED,
     WINDOW_BLURRED,
     WINDOW_FOCUSED,
+    GIT_MARK_CLICKED,
 ];
+
+pub(crate) const GIT_MARK_CLICKED: &str = "git-mark-clicked";
 
 pub(crate) const WINDOW_BLURRED: &str = "window-blurred";
 

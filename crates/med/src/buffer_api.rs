@@ -302,6 +302,47 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         Ok(Value::Nil)
     });
 
+    // (buffer-hunks): the changes from HEAD, those the marks beside the
+    // numbers show: each (:kind :from :to :old-text), its lines from :from
+    // up to but not :to (none for lines taken out, which were before
+    // :from), and the lines it took the place of.
+    interp.define_native("buffer-hunks", 0, |call, _| {
+        let cx = script::app(call)?;
+        let editor = editor("buffer-hunks", cx)?;
+        editor.update(cx, |editor, cx| editor.git_hunks_now(cx));
+        let editor = editor.read(cx);
+        let hunks = match editor.git_gutter(cx) {
+            true => editor.git_hunks(),
+            false => &[],
+        };
+        Ok(Value::list(
+            hunks.iter().map(|hunk| hunk_value(editor, hunk)),
+        ))
+    });
+
+    // (buffer-hunk [line]): the change from HEAD that the line is marked
+    // for, the cursor's by default, as `buffer-hunks` has it; or nil.
+    interp.define_native("buffer-hunk", Arity::between(0, 1), |call, args| {
+        let cx = script::app(call)?;
+        let editor = editor("buffer-hunk", cx)?;
+        editor.update(cx, |editor, cx| editor.git_hunks_now(cx));
+        let editor = editor.read(cx);
+        let line = hunk_line(editor, args.first())?;
+        Ok(editor
+            .git_hunk_at(line, cx)
+            .map_or(Value::Nil, |hunk| hunk_value(editor, hunk)))
+    });
+
+    // (revert-hunk [line]): put the lines of that change back as they are
+    // at HEAD, in one step to undo. Whether there was a change there.
+    interp.define_native("revert-hunk", Arity::between(0, 1), |call, args| {
+        let cx = script::app(call)?;
+        let editor = editor("revert-hunk", cx)?;
+        let line = hunk_line(editor.read(cx), args.first())?;
+        let reverted = editor.update(cx, |editor, cx| editor.revert_git_hunk(line, cx));
+        Ok(Value::Bool(reverted))
+    });
+
     // (feed-keys keys): type keys, in vim notation, as the keyboard would.
     interp.define_native("feed-keys", 1, |call, args| {
         let keys = parse_keys(args[0].as_str()?);
@@ -415,4 +456,33 @@ pub(crate) fn define_functions(interp: &mut Interp) {
         });
         Ok(Value::Int(count as i64))
     });
+}
+
+/// The line a program named, from 1, as the buffer counts from 0; or the
+/// cursor's.
+fn hunk_line(editor: &Editor, line: Option<&Value>) -> Result<usize, Error> {
+    match line {
+        None | Some(Value::Nil) => Ok(editor.buf.line_of(editor.vim.cursor)),
+        Some(line) => Ok((line.as_int()?.max(1) - 1) as usize),
+    }
+}
+
+/// A change from HEAD, for a program: see `buffer-hunks`.
+fn hunk_value(editor: &Editor, hunk: &med_git::Hunk) -> Value {
+    let kind = match hunk.kind {
+        med_git::HunkKind::Added => "added",
+        med_git::HunkKind::Modified => "modified",
+        med_git::HunkKind::Deleted => "deleted",
+    };
+    let old: String = editor
+        .git_old_lines(hunk)
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    record([
+        ("kind", Value::symbol(kind)),
+        ("from", Value::Int(hunk.lines.start as i64 + 1)),
+        ("to", Value::Int(hunk.lines.end as i64 + 1)),
+        ("old-text", Value::from(old)),
+    ])
 }

@@ -423,8 +423,10 @@ symbols of the file), `keys-pending` (below),
 `terminal-exited` (see Terminals), `theme-changed` (see Layouts),
 `panel-tab-closed` (see Panels in tabs), `window-blurred` and
 `window-focused` (the window stopped being the one keys go to, or is
-again: `auto-save.mlisp` saves the files on the first), and the ones
-about the file being edited (further below).
+again: `auto-save.mlisp` saves the files on the first),
+`git-mark-clicked` (the mark of git beside a line was clicked: the line,
+from 1, the cursor put on it), and the ones about the file being edited
+(further below).
 
 ### Code by its shape
 
@@ -531,6 +533,9 @@ the place just past it.
 | `(diagnostics)` | the file's: `((:line :col :end-line :end-col :severity :message :source :code :href :tags :related)...)`. `:source` and `:code` are where it is from and what it is called there (`"rustc"`, `"E0308"`), `:href` a page that tells of it, each nil without; `:tags` has `unnecessary` and `deprecated`, where the server says so; `:related` is the other places it is about, each `(:path :line :col :text)` |
 | `(all-diagnostics)` | every file's, as places: `((:path :file :line :col :text :severity :source :code)...)` |
 | `(decorate group decorations)` | the group's marks on the file, in place of the ones it had |
+| `(buffer-hunks)` | the changes from HEAD that the marks beside the numbers show (with the `git-gutter` option): `((:kind :from :to :old-text)...)`, `:kind` being `added`, `modified` or `deleted`, the lines from `:from` up to but not `:to` (none for lines taken out, which were before `:from`), and `:old-text` the lines it took the place of |
+| `(buffer-hunk [line])` | the one the line is marked for, the cursor's by default: one it is among the lines of, or lines taken out just above or below it; or nil |
+| `(revert-hunk [line])` | puts the lines of that one back as they are at HEAD, one step to undo; whether there was one |
 
 A decoration is a list of names and values. With `:line` it is a line's:
 `:sign` puts a character beside the number, `:text` words after the end,

@@ -223,7 +223,7 @@
 
 每個視窗就是一個專案。`:project dir`（`workspace.open_project`）會在新視窗中開啟另一個專案；如果已經有視窗開在那個目錄上，就把它叫到前面；點擊標題列上的目錄（`workspace.switch_project`）也可以切換專案。在最後一個分頁上 `:q`、`:qa`（`workspace.quit_window`），或關閉視窗，都只會關掉那一個視窗；`cmd-q`（`workspace.quit_all`）則會結束所有視窗，並保存每個視窗的 session。哪些 panel 開著由各個視窗各自決定；init 檔開啟的 panel 會出現在每個視窗。開過的專案列在 `MED_STATE_DIR` 底下的 `projects`。所有視窗共用同一個直譯器，所以程式中的名稱在每個視窗裡都相同：要保存某個專案的資料，應以 `(project-root)` 區分，就像 `tree.mlisp` 和 `picker.mlisp` 那樣。命令、hook 與點擊都在它們來自的視窗中執行；layout 則從 `:root` 得知所屬視窗的專案。
 
-hook 有 `opened`（視窗已開啟，且有專案）、`files-changed`（有檔案被儲存、視窗回到前景，或執行了 `workspace.sync`）、`locations`（一份可供選擇的位置清單，例如某個名稱的參照、它的實作，或檔案中的符號）、`keys-pending`（見下文）、`terminal-exited`（見 Terminal 一節）、`theme-changed`（見「版面」一節）、`panel-tab-closed`（見「分頁中的面板」一節）、`window-blurred` 和 `window-focused`（視窗不再接收按鍵，或再次接收按鍵；`auto-save.mlisp` 在前者時存檔），以及與正在編輯的檔案相關的 hook（見後文）。
+hook 有 `opened`（視窗已開啟，且有專案）、`files-changed`（有檔案被儲存、視窗回到前景，或執行了 `workspace.sync`）、`locations`（一份可供選擇的位置清單，例如某個名稱的參照、它的實作，或檔案中的符號）、`keys-pending`（見下文）、`terminal-exited`（見 Terminal 一節）、`theme-changed`（見「版面」一節）、`panel-tab-closed`（見「分頁中的面板」一節）、`window-blurred` 和 `window-focused`（視窗不再接收按鍵，或再次接收按鍵；`auto-save.mlisp` 在前者時存檔）、`git-mark-clicked`（點了行號旁 git 的標記：以該行的行號（從 1 起算）呼叫，游標會移到那一行），以及與正在編輯的檔案相關的 hook（見後文）。
 
 ### 依結構找程式碼
 
@@ -291,6 +291,9 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | `(diagnostics)` | 此檔案的診斷：`((:line :col :end-line :end-col :severity :message :source :code :href :tags :related)...)`。`:source` 與 `:code` 是來源和它在那裡的代碼（`"rustc"`、`"E0308"`），`:href` 是說明它的網頁，沒有時為 nil；`:tags` 在伺服器有標示時含有 `unnecessary` 與 `deprecated`；`:related` 是它提到的其他位置，每個是 `(:path :line :col :text)` |
 | `(all-diagnostics)` | 所有檔案的診斷，以位置表示：`((:path :file :line :col :text :severity :source :code)...)` |
 | `(decorate group decorations)` | 以新的裝飾取代該群組在檔案上原有的裝飾 |
+| `(buffer-hunks)` | 行號旁標記所顯示、相對於 HEAD 的變更（需開啟 `git-gutter` 選項）：`((:kind :from :to :old-text)...)`，`:kind` 為 `added`、`modified` 或 `deleted`，行的範圍從 `:from` 到 `:to`（不含 `:to`；刪掉的行沒有行，它們原本在 `:from` 之前），`:old-text` 是被取代的那幾行 |
+| `(buffer-hunk [line])` | 該行所標記的那一塊變更，預設為游標所在行：該行在其範圍內的，或該行正上方、正下方被刪掉的行；沒有則為 nil |
+| `(revert-hunk [line])` | 把那一塊變更的行還原成 HEAD 的樣子，一次就能復原（undo）；回傳是否有那一塊 |
 
 裝飾是一份名稱與值的清單。帶有 `:line` 時是針對某一行的裝飾：`:sign` 在行號旁放一個字元，`:text` 在行尾之後加上文字，`:bg` 是整行的背景色。帶有 `:start` 與 `:end` 時是針對該段文字的裝飾，可使用 `:bg` 和 `:color`。`:color` 也是標示或文字的顏色。周圍的行增減時，裝飾會留在它們的文字上。
 
