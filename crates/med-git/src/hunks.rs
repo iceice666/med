@@ -16,11 +16,13 @@ pub enum HunkKind {
 
 /// Lines that differ from the text a file had, numbered as in the text it
 /// has now. Deleted lines are none of those: `lines` is empty and starts
-/// at the line that the deleted ones were before.
+/// at the line that the deleted ones were before. `old` is the lines they
+/// were in the text it had: none for added ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hunk {
     pub kind: HunkKind,
     pub lines: Range<usize>,
+    pub old: Range<usize>,
 }
 
 /// The text `file` has at HEAD in the repository it is in. `None` where
@@ -115,7 +117,7 @@ pub fn line_hunks(base: &str, text: &str, deadline: Option<Instant>) -> Vec<Hunk
     let ops = similar::capture_diff_slices_deadline(Algorithm::Myers, &old, &new, deadline);
     let mut hunks: Vec<Hunk> = Vec::new();
     for op in ops {
-        let (tag, _, lines) = op.as_tag_tuple();
+        let (tag, old, lines) = op.as_tag_tuple();
         let kind = match tag {
             DiffTag::Equal => continue,
             DiffTag::Insert => HunkKind::Added,
@@ -131,10 +133,11 @@ pub fn line_hunks(base: &str, text: &str, deadline: Option<Instant>) -> Vec<Hunk
             *last = Hunk {
                 kind: HunkKind::Modified,
                 lines,
+                old: last.old.start..old.end.max(last.old.end),
             };
             continue;
         }
-        hunks.push(Hunk { kind, lines });
+        hunks.push(Hunk { kind, lines, old });
     }
     hunks
 }
@@ -207,6 +210,21 @@ mod tests {
         assert_eq!(hunks("a\nb\nc\n", "a\nc\n"), [(Deleted, 1..1)]);
         assert_eq!(hunks("a\nb\nc\n", "a\nb\n"), [(Deleted, 2..2)]);
         assert_eq!(hunks("a\nb\n", ""), [(Deleted, 0..0)]);
+    }
+
+    #[test]
+    fn a_hunk_knows_the_lines_it_was() {
+        let old = |base: &str, text: &str| -> Vec<(usize, usize)> {
+            let hunks = line_hunks(base, text, None);
+            hunks
+                .into_iter()
+                .map(|h| (h.old.start, h.old.end))
+                .collect()
+        };
+        assert_eq!(old("a\nb\nc\nd\n", "a\nx\nd\n"), [(1, 3)]);
+        assert_eq!(old("a\nb\nc\n", "a\nc\n"), [(1, 2)]);
+        assert_eq!(old("a\nc\n", "a\nb\nc\n"), [(1, 1)]);
+        assert_eq!(old("a\nb\nc\n", "A\nb\nC\n"), [(0, 1), (2, 3)]);
     }
 
     #[test]

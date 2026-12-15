@@ -12241,7 +12241,11 @@ fn git_marks_say_what_each_line_is() {
     use crate::editor::{GitMarks, git_marks};
     use med_git::Hunk;
     use med_git::HunkKind::*;
-    let hunk = |kind, lines| Hunk { kind, lines };
+    let hunk = |kind, lines| Hunk {
+        kind,
+        lines,
+        old: 0..0,
+    };
     // Lines 0..=5; taken out before 0 and after 5, 1 and 2 added, 4
     // changed.
     let hunks = [
