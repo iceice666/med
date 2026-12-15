@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 mod blame;
+mod changes;
 mod hunks;
 mod patch;
 
 pub use blame::BlameLine;
+pub use changes::{ChangeHunk, Changes, Place, Staged};
 pub use hunks::{Hunk, HunkKind, committed_text, line_hunks, word_changes};
 pub use patch::{Chosen, partial as partial_patch};
 
@@ -333,6 +335,8 @@ impl Repo {
                 worktree,
             });
         }
+        // By name, as a tree of them is listed.
+        files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(files)
     }
 
@@ -588,6 +592,26 @@ impl Repo {
             args.push(orig);
         }
         self.git(&args)
+    }
+
+    /// A file's changes from HEAD to disk as one diff, with the diffs of
+    /// what is staged and of what is not, all read at once: see
+    /// [`Changes`].
+    pub fn changes(&self, file: &FileStatus) -> Result<Changes> {
+        let unstaged = self.diff_file(file, false)?;
+        if file.is_untracked() {
+            return Ok(Changes::new(unstaged.clone(), String::new(), unstaged));
+        }
+        let staged = self.diff_file(file, true)?;
+        // With no commit yet, from the tree of nothing.
+        const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        let base = if self.has_head() { "HEAD" } else { EMPTY_TREE };
+        let mut args = vec!["diff", "--no-ext-diff", base, "--", &file.path];
+        if let Some(orig) = &file.orig_path {
+            args.push(orig);
+        }
+        let whole = self.git(&args)?;
+        Ok(Changes::new(whole, staged, unstaged))
     }
 
     /// A commit's whole message.
