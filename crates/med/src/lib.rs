@@ -23,6 +23,7 @@ pub mod panel;
 mod plugins;
 mod preview_images;
 mod projects;
+mod recovery;
 pub mod script;
 pub mod search;
 mod session;
@@ -143,6 +144,15 @@ pub struct Settings {
     pub undo_file: bool,
     /// Where those histories are kept. `None` to keep none.
     pub undo_dir: Option<PathBuf>,
+    /// Keep each file's unsaved changes on disk, to take up after a crash:
+    /// `recovery.rs`.
+    pub recovery: bool,
+    /// How long the text is to stay as it is before it is kept.
+    pub recovery_delay: std::time::Duration,
+    /// Files larger than this, in bytes, have none kept.
+    pub recovery_max_size: usize,
+    /// Where they are kept. `None` to keep none.
+    pub recovery_dir: Option<PathBuf>,
     /// Work out each project's environment (login shell, direnv) for its
     /// language servers and programs, rather than use med's own.
     pub project_env: bool,
@@ -167,6 +177,8 @@ impl Settings {
     pub const FONT_SIZE: f32 = 14.;
     pub const KEY_TIMEOUT: Duration = Duration::from_millis(1000);
     pub const SCROLL_OFF: usize = 3;
+    pub const RECOVERY_DELAY: Duration = Duration::from_millis(1000);
+    pub const RECOVERY_MAX_SIZE: usize = 32 << 20;
     pub const LINE_HEIGHT: f32 = 1.5;
     pub const TERMINAL_LINE_HEIGHT: f32 = 1.4;
 
@@ -350,6 +362,10 @@ pub fn init(cx: &mut App) {
         session_dir: None,
         projects_file: None,
         undo_dir: None,
+        recovery: true,
+        recovery_delay: Settings::RECOVERY_DELAY,
+        recovery_max_size: Settings::RECOVERY_MAX_SIZE,
+        recovery_dir: None,
         github_dir: None,
         plugins_dir: None,
         examples_dir: None,
@@ -815,6 +831,19 @@ fn configure(args: &cli::Cli, cx: &mut App) {
         .flatten()
         .map(|dir| dir.join("sessions"));
     settings.undo_dir = state_dir().map(|dir| dir.join("undo"));
+    settings.recovery_dir = std::env::var_os("MED_NO_RECOVERY")
+        .is_none()
+        .then(state_dir)
+        .flatten()
+        .map(|dir| dir.join("recovery"));
+    if let Some(dir) = &settings.recovery_dir
+        && let Err(error) = recovery::hold_lock(dir)
+    {
+        // Without its lock, another med would take this one's unsaved
+        // changes for left behind.
+        eprintln!("med: unsaved changes are not kept: {error}");
+        settings.recovery_dir = None;
+    }
     settings.projects_file = state_dir().map(|dir| dir.join("projects"));
     settings.github_dir = state_dir().map(|dir| dir.join("github"));
     settings.plugins_dir = state_dir().map(|dir| dir.join("plugins"));

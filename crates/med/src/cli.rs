@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 const AFTER_HELP: &str = "\
 Environment: MED_FONT, MED_FONT_SIZE, MED_NO_LSP, MED_NO_PROJECT_ENV,
-MED_NO_SESSION, MED_CONFIG_DIR, MED_STATE_DIR, MED_FOREGROUND.
+MED_NO_SESSION, MED_NO_RECOVERY, MED_CONFIG_DIR, MED_STATE_DIR,
+MED_FOREGROUND.
 --config-dir and --state-dir win over their variables.
 
 With a med running, med opens the files in it, and exits: in the
@@ -103,7 +104,7 @@ pub struct Cli {
     #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub config_dir: Option<PathBuf>,
 
-    /// Where sessions, undo history and plugins are kept (as MED_STATE_DIR)
+    /// Where sessions, undo history, unsaved changes and plugins are kept (as MED_STATE_DIR)
     #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub state_dir: Option<PathBuf>,
 

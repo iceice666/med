@@ -1006,7 +1006,7 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(set-option 'font-sise 12)", cx),
-        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
     );
     assert_eq!(
         eval("(set-option 'font-size 0)", cx),
@@ -12200,4 +12200,290 @@ fn writing_does_not_go_over_a_change_made_on_disk(cx: &mut TestAppContext) {
     ex("workspace.sync", cx);
     assert_eq!(text(&ws, cx), "new b\n");
     assert_eq!(message(&ws, cx), "");
+}
+
+/// Run an ex command line, as typed.
+fn ex_line(line: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(":");
+    cx.simulate_input(line);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+/// A workspace that keeps unsaved changes in `state`, with `files` open
+/// after.
+fn open_keeping<'a>(
+    project: &Project,
+    state: &Project,
+    files: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (ws, cx) = open(project, &[], cx);
+    let dir = state.0.clone();
+    cx.update(|_, cx| cx.global_mut::<crate::Settings>().recovery_dir = Some(dir));
+    for file in files {
+        ex_line(&format!("e {file}"), cx);
+    }
+    (ws, cx)
+}
+
+/// What is kept of `file`'s unsaved changes in `state`.
+fn kept(project: &Project, state: &Project, file: &str) -> Option<crate::recovery::Recovery> {
+    crate::recovery::read(&state.0, &project.path(file))
+}
+
+/// Keep `text` as a med that is gone, or one of `pid`, left it.
+fn leave(project: &Project, state: &Project, file: &str, base: &str, text: &str, pid: u32) {
+    let mut kept = crate::recovery::Recovery::new(
+        project.path(file),
+        crate::recovery::id(base),
+        text.to_string(),
+        4,
+    );
+    kept.pid = pid;
+    let keeper = crate::recovery::Keeper::default();
+    keeper.write(keeper.now(), &state.0, &kept);
+}
+
+/// A process that is not running: none holds its lock.
+const GONE: u32 = u32::MAX - 3;
+
+fn after(milliseconds: u64, cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(Duration::from_millis(milliseconds));
+    cx.run_until_parked();
+}
+
+fn add_line(line: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("shift-g o");
+    cx.simulate_input(line);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn unsaved_changes_are_kept_until_there_are_none(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n"), ("b.txt", "b\n")]);
+    let state = Project::new(&[]);
+    let (ws, cx) = open_keeping(&project, &state, &["a.txt"], cx);
+
+    // Kept once the text stays as it is for a second.
+    add_line("two", cx);
+    after(500, cx);
+    assert_eq!(kept(&project, &state, "a.txt"), None);
+    after(1000, cx);
+    let kept_now = kept(&project, &state, "a.txt").unwrap();
+    assert_eq!(kept_now.text, "one\ntwo\n");
+    assert_eq!(kept_now.pid, std::process::id());
+    assert!(kept_now.fits("one\n"));
+
+    // Gone once saved.
+    ex_line("w", cx);
+    assert_eq!(kept(&project, &state, "a.txt"), None);
+
+    // Gone once undone back to the file.
+    add_line("three", cx);
+    after(2000, cx);
+    assert!(kept(&project, &state, "a.txt").is_some());
+    cx.simulate_keystrokes("u");
+    cx.run_until_parked();
+    assert!(!dirty(&ws, cx));
+    assert_eq!(kept(&project, &state, "a.txt"), None);
+
+    // Typed all along, still kept within 15 seconds.
+    cx.simulate_keystrokes("shift-g o");
+    for at in 1..=40 {
+        cx.simulate_input("x");
+        after(500, cx);
+        let there = kept(&project, &state, "a.txt").is_some();
+        if at == 10 {
+            assert!(!there, "kept while typed, after {at} keys");
+        }
+        if at == 34 {
+            assert!(there, "not kept while typed, after {at} keys");
+        }
+    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // Gone with the tab closed with `!`.
+    ex_line("e b.txt", cx);
+    add_line("more", cx);
+    after(2000, cx);
+    assert!(kept(&project, &state, "b.txt").is_some());
+    ex_line("q!", cx);
+    assert_eq!(kept(&project, &state, "b.txt"), None);
+    assert_eq!(tab_titles(&ws, cx).len(), 1);
+    // The other file's still kept.
+    assert!(kept(&project, &state, "a.txt").is_some());
+}
+
+#[gpui::test]
+fn unsaved_changes_left_behind_come_back(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    let state = Project::new(&[]);
+    leave(&project, &state, "a.txt", "one\n", "one\nkept\n", GONE);
+    let (ws, cx) = open_keeping(&project, &state, &["a.txt"], cx);
+    assert_eq!(text(&ws, cx), "one\nkept\n");
+    assert!(dirty(&ws, cx));
+    let said = message(&ws, cx);
+    assert!(said.starts_with("a.txt: unsaved changes from "), "{said}");
+    assert!(
+        said.ends_with(" are back (`u` for the file as it is on disk)"),
+        "{said}"
+    );
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    // This med's now.
+    after(2000, cx);
+    assert_eq!(
+        kept(&project, &state, "a.txt").unwrap().pid,
+        std::process::id()
+    );
+
+    // `u` is the file as it is on disk, and nothing is unsaved.
+    cx.simulate_keystrokes("u");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "one\n");
+    assert!(!dirty(&ws, cx));
+    assert_eq!(kept(&project, &state, "a.txt"), None);
+    cx.simulate_keystrokes("ctrl-r");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "one\nkept\n");
+    assert!(dirty(&ws, cx));
+
+    // What is the same as the file is only taken away.
+    let other = Project::new(&[("c.txt", "same\n")]);
+    leave(&other, &state, "c.txt", "same\n", "same\n", GONE);
+    ws.update(cx, |ws, _| ws.message = None);
+    ex_line(&format!("e {}", other.path("c.txt").display()), cx);
+    assert_eq!(message(&ws, cx), "");
+    assert!(!dirty(&ws, cx));
+    assert_eq!(kept(&other, &state, "c.txt"), None);
+}
+
+#[gpui::test]
+fn unsaved_changes_to_a_file_changed_since_wait_for_recover(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n"), ("b.txt", "b\n")]);
+    let state = Project::new(&[]);
+    leave(&project, &state, "a.txt", "old\n", "old\nkept\n", GONE);
+    leave(&project, &state, "b.txt", "old b\n", "old b\nkept\n", GONE);
+    let (ws, cx) = open_keeping(&project, &state, &["a.txt"], cx);
+    assert_eq!(text(&ws, cx), "one\n");
+    assert!(!dirty(&ws, cx));
+    let said = message(&ws, cx);
+    assert!(
+        said.ends_with("were kept, but the file has changed since (`:recover` to take them, `:recover!` to drop them)"),
+        "{said}"
+    );
+
+    // What is typed here meanwhile is not kept over them.
+    add_line("here", cx);
+    after(2000, cx);
+    assert_eq!(kept(&project, &state, "a.txt").unwrap().text, "old\nkept\n");
+
+    // `:recover` puts them in, as one step.
+    ex_line("recover", cx);
+    assert_eq!(text(&ws, cx), "old\nkept\n");
+    assert!(
+        message(&ws, cx).ends_with("are back (`u` to undo)"),
+        "{}",
+        message(&ws, cx)
+    );
+    cx.simulate_keystrokes("u");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "one\nhere\n");
+    cx.simulate_keystrokes("ctrl-r");
+    after(2000, cx);
+    let now = kept(&project, &state, "a.txt").unwrap();
+    assert_eq!(
+        (now.text.as_str(), now.pid),
+        ("old\nkept\n", std::process::id())
+    );
+    ex_line("recover", cx);
+    assert_eq!(message(&ws, cx), "nothing was kept for a.txt");
+
+    // `:recover!` drops them.
+    ex_line("e b.txt", cx);
+    ex_line("recover!", cx);
+    assert_eq!(
+        message(&ws, cx),
+        "the unsaved changes kept for b.txt are dropped"
+    );
+    assert_eq!(kept(&project, &state, "b.txt"), None);
+    assert_eq!(text(&ws, cx), "b\n");
+    ex_line("recover", cx);
+    assert_eq!(message(&ws, cx), "nothing was kept for b.txt");
+}
+
+#[gpui::test]
+fn unsaved_changes_of_a_med_still_running_are_left_alone(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    let state = Project::new(&[]);
+    // Another med, running: it holds its lock.
+    let pid = GONE - 1;
+    let lock = fs::File::create(state.path(&format!("{pid}.lock"))).unwrap();
+    lock.lock().unwrap();
+    leave(&project, &state, "a.txt", "one\n", "one\ntheirs\n", pid);
+
+    let (ws, cx) = open_keeping(&project, &state, &["a.txt"], cx);
+    assert_eq!(text(&ws, cx), "one\n");
+    assert_eq!(message(&ws, cx), "a.txt has unsaved changes in another med");
+    add_line("mine", cx);
+    after(2000, cx);
+    assert_eq!(
+        kept(&project, &state, "a.txt").unwrap().text,
+        "one\ntheirs\n"
+    );
+    ex_line("recover!", cx);
+    assert_eq!(message(&ws, cx), "a.txt has unsaved changes in another med");
+    assert!(kept(&project, &state, "a.txt").is_some());
+
+    // Once they are gone, the changes here are kept.
+    fs::remove_file(crate::recovery::path_for(&state.0, &project.path("a.txt"))).unwrap();
+    add_line("more", cx);
+    after(2000, cx);
+    assert_eq!(
+        kept(&project, &state, "a.txt").unwrap().text,
+        "one\nmine\nmore\n"
+    );
+    drop(lock);
+}
+
+#[gpui::test]
+fn unsaved_changes_are_kept_only_as_the_options_say(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n"), ("b.txt", "b\n")]);
+    let state = Project::new(&[]);
+    let (ws, cx) = open_keeping(&project, &state, &[], cx);
+    ex_line("eval (set-option 'recovery false)", cx);
+    ex_line("e a.txt", cx);
+    add_line("two", cx);
+    after(2000, cx);
+    assert_eq!(fs::read_dir(&state.0).unwrap().count(), 0);
+
+    // Too large: said once, and none kept.
+    ex_line("eval (set-option 'recovery true)", cx);
+    ex_line("eval (set-option 'recovery-max-size 6)", cx);
+    ex_line("e b.txt", cx);
+    add_line("more", cx);
+    after(2000, cx);
+    assert_eq!(
+        message(&ws, cx),
+        "b.txt is too large for its unsaved changes to be kept (recovery-max-size)"
+    );
+    ws.update(cx, |ws, _| ws.message = None);
+    add_line("and more", cx);
+    after(2000, cx);
+    assert_eq!(message(&ws, cx), "");
+    assert_eq!(fs::read_dir(&state.0).unwrap().count(), 0);
+
+    // A delay of its own.
+    ex_line("eval (set-option 'recovery-max-size 1000)", cx);
+    ex_line("eval (set-option 'recovery-delay 5000)", cx);
+    ex_line("e a.txt", cx);
+    ex_line("e! ", cx);
+    add_line("later", cx);
+    after(3000, cx);
+    assert_eq!(kept(&project, &state, "a.txt"), None);
+    after(3000, cx);
+    assert!(kept(&project, &state, "a.txt").is_some());
 }

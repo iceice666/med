@@ -793,6 +793,8 @@ pub struct Editor {
     /// A change on disk to a file with unsaved changes here, already told
     /// of: its time.
     conflict_said: Option<SystemTime>,
+    /// What is kept on disk of the unsaved changes.
+    unsaved: Unsaved,
     /// The file as it is at HEAD, which the gutter marks the changes from.
     git_base: GitBase,
     /// The lines changed from it, the version of the text they are for,
@@ -872,6 +874,43 @@ fn undo_dir(cx: &App) -> Option<PathBuf> {
         .undo_file
         .then(|| settings.undo_dir.clone())
         .flatten()
+}
+
+/// Where unsaved changes are kept, if they are to be: the `recovery`
+/// option.
+fn recovery_dir(cx: &App) -> Option<PathBuf> {
+    let settings = cx.try_global::<Settings>()?;
+    settings
+        .recovery
+        .then(|| settings.recovery_dir.clone())
+        .flatten()
+}
+
+/// The longest a text that keeps changing waits to be kept.
+const RECOVERY_MAX_WAIT: Duration = Duration::from_secs(15);
+
+/// What is kept on disk of a tab's unsaved changes: `recovery.rs`.
+#[derive(Default)]
+struct Unsaved {
+    keeper: crate::recovery::Keeper,
+    /// The text on disk, as it was last read or written, the changes are
+    /// to: `recovery::id` of it. `None` when it is not known, or too
+    /// large to be kept.
+    base: Option<(usize, u64)>,
+    /// The version of the text last looked at, and whether it had changes.
+    seen: Option<(u64, bool)>,
+    /// A text of this tab's is kept, or being written.
+    kept: bool,
+    /// One that is not this tab's was there when the file was opened: it
+    /// is left alone, and none of this tab's written, until `:recover`
+    /// says what to do with it or it is gone.
+    other: bool,
+    /// The wait before the text is kept.
+    task: Option<Task<()>>,
+    /// Since when there have been changes not kept.
+    since: Option<Instant>,
+    /// That the file is too large has been said.
+    said_too_large: bool,
 }
 
 /// A tab's own values of options, from `set-buffer-option`; `None` where
@@ -1395,6 +1434,7 @@ impl Editor {
             drag_anchor: None,
             mtime: None,
             conflict_said: None,
+            unsaved: Unsaved::default(),
             git_base: GitBase::Unread,
             git_hunks: Vec::new(),
             git_diffed: None,
@@ -1483,6 +1523,10 @@ impl Editor {
 
     /// Attach the buffer to a file: language, syntax tree, language server.
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        // What was kept was kept as another file's.
+        if self.path.as_ref() != Some(&path) {
+            self.drop_unsaved(cx);
+        }
         if let (Some(lsp), Some(old)) = (&self.lsp, &self.path) {
             lsp.update(cx, |store, cx| store.close(old, cx));
         }
@@ -1507,6 +1551,7 @@ impl Editor {
         };
         self.mtime = mtime(&path);
         self.conflict_said = None;
+        self.note_base(cx);
         self.diagnostics.clear();
         self.git_base = GitBase::Unread;
         self.git_hunks.clear();
@@ -1994,6 +2039,8 @@ impl Editor {
         self.buf.mark_saved();
         self.mtime = mtime(&path);
         self.conflict_said = None;
+        self.drop_unsaved(cx);
+        self.note_base(cx);
         if let Some(dir) = undo_dir(cx) {
             crate::undo_file::write(&dir, &path, &self.buf);
         }
@@ -2060,15 +2107,212 @@ impl Editor {
         self.hidden = Hidden::default();
         self.buf.set_text(&text);
         self.buf.mark_saved();
+        self.note_base(cx);
         self.vim.set_cursor(self.vim.cursor, &self.buf);
         self.after_change(cx);
         Ok(())
+    }
+
+    // ---- unsaved changes kept on disk ----------------------------------
+
+    /// The text is as it is on disk: what changes to it are kept against.
+    fn note_base(&mut self, cx: &App) {
+        let Some(settings) = cx.try_global::<Settings>() else {
+            return;
+        };
+        let small = self.buf.len_bytes() <= settings.recovery_max_size;
+        self.unsaved.base =
+            (recovery_dir(cx).is_some() && small).then(|| crate::recovery::id(&self.buf.text()));
+    }
+
+    /// After a change: keep the text once it stays as it is for a while,
+    /// or take away what was kept once nothing is unsaved.
+    fn keep_unsaved(&mut self, cx: &mut Context<Self>) {
+        let seen = (self.buf.version(), self.buf.has_changes());
+        if self.unsaved.seen == Some(seen) {
+            return;
+        }
+        self.unsaved.seen = Some(seen);
+        if !seen.1 {
+            self.drop_unsaved(cx);
+            return;
+        }
+        let keeps = self.path.is_some() && self.scratch.is_none() && self.preview.is_none();
+        let Some(settings) = cx.try_global::<Settings>().filter(|_| keeps) else {
+            return;
+        };
+        if recovery_dir(cx).is_none() {
+            return;
+        }
+        let delay = settings.recovery_delay;
+        // Not known: read with the option off. One too large is said
+        // once the text is to be kept, as the keys that change it would
+        // take the message away.
+        let large = self.buf.len_bytes() > settings.recovery_max_size;
+        if self.unsaved.base.is_none() && !large {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let since = *self.unsaved.since.get_or_insert(now);
+        let left = RECOVERY_MAX_WAIT.saturating_sub(now.saturating_duration_since(since));
+        // Changed all along: kept when the wait under way is over.
+        if left.is_zero() && self.unsaved.task.is_some() {
+            return;
+        }
+        let wait = delay.min(left);
+        self.unsaved.task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| this.write_unsaved(cx)).ok();
+        }));
+    }
+
+    /// Keep the text on disk now, in the background.
+    fn write_unsaved(&mut self, cx: &mut Context<Self>) {
+        self.unsaved.task = None;
+        self.unsaved.since = None;
+        let max = cx
+            .try_global::<Settings>()
+            .map_or(0, |s| s.recovery_max_size);
+        if self.buf.len_bytes() > max {
+            if !std::mem::replace(&mut self.unsaved.said_too_large, true) {
+                let name = self.file_name();
+                cx.emit(EditorEvent::Message(format!(
+                    "{name} is too large for its unsaved changes to be kept (recovery-max-size)"
+                )));
+            }
+            return;
+        }
+        let (Some(dir), Some(path), Some(base)) =
+            (recovery_dir(cx), self.path.clone(), self.unsaved.base)
+        else {
+            return;
+        };
+        if !self.buf.has_changes() {
+            return;
+        }
+        if self.unsaved.other {
+            if crate::recovery::path_for(&dir, &path).exists() {
+                return;
+            }
+            self.unsaved.other = false;
+        }
+        let kept = crate::recovery::Recovery::new(path, base, self.buf.text(), self.vim.cursor);
+        self.unsaved.kept = true;
+        let keeper = self.unsaved.keeper.clone();
+        let at = keeper.now();
+        cx.background_spawn(async move { keeper.write(at, &dir, &kept) })
+            .detach();
+    }
+
+    /// Take away what is kept of the unsaved changes: there are none, or
+    /// they are let go.
+    pub(crate) fn drop_unsaved(&mut self, cx: &App) {
+        self.unsaved.task = None;
+        self.unsaved.since = None;
+        if !std::mem::take(&mut self.unsaved.kept) {
+            return;
+        }
+        // Wherever they are kept, even with the option turned off since.
+        let dir = cx
+            .try_global::<Settings>()
+            .and_then(|s| s.recovery_dir.clone());
+        if let (Some(dir), Some(path)) = (dir, &self.path) {
+            self.unsaved.keeper.remove(&dir, path);
+        }
+    }
+
+    /// The file's name, for a message.
+    fn file_name(&self) -> String {
+        self.path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Take up the unsaved changes that a med which stopped without saying
+    /// what to do with them left of this file, just opened. What to say
+    /// about them, if anything.
+    pub(crate) fn take_up_unsaved(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        use crate::recovery::Owner;
+        let dir = recovery_dir(cx)?;
+        let path = self.path.clone()?;
+        let kept = crate::recovery::read(&dir, &path)?;
+        let name = self.file_name();
+        if let Some(elsewhere) = match crate::recovery::owner(&dir, kept.pid) {
+            Owner::Gone => None,
+            Owner::This => Some("another window"),
+            Owner::Other => Some("another med"),
+        } {
+            self.unsaved.other = true;
+            return Some(format!("{name} has unsaved changes in {elsewhere}"));
+        }
+        let text = self.buf.text();
+        if kept.text == text {
+            self.unsaved.keeper.remove(&dir, &path);
+            return None;
+        }
+        let when = crate::recovery::when(kept.written);
+        if kept.fits(&text) {
+            self.put_back(kept, cx);
+            Some(format!(
+                "{name}: unsaved changes from {when} are back (`u` for the file as it is on disk)"
+            ))
+        } else {
+            self.unsaved.other = true;
+            Some(format!(
+                "{name}: unsaved changes from {when} were kept, but the file has changed since (`:recover` to take them, `:recover!` to drop them)"
+            ))
+        }
+    }
+
+    /// `:recover`: put the unsaved changes kept for this file in, whatever
+    /// the file is now; with `drop` (`:recover!`), take them away. What
+    /// was done.
+    pub(crate) fn recover(&mut self, drop: bool, cx: &mut Context<Self>) -> String {
+        use crate::recovery::Owner;
+        let name = self.file_name();
+        let none = format!("nothing was kept for {name}");
+        let (Some(dir), Some(path)) = (recovery_dir(cx), self.path.clone()) else {
+            return none;
+        };
+        let Some(kept) = crate::recovery::read(&dir, &path) else {
+            return none;
+        };
+        match crate::recovery::owner(&dir, kept.pid) {
+            // This tab's own, the changes it has.
+            Owner::This if !self.unsaved.other => return none,
+            Owner::This => return format!("{name} has unsaved changes in another window"),
+            Owner::Other => return format!("{name} has unsaved changes in another med"),
+            Owner::Gone => {}
+        }
+        if drop {
+            self.unsaved.keeper.remove(&dir, &path);
+            self.unsaved.other = false;
+            return format!("the unsaved changes kept for {name} are dropped");
+        }
+        let when = crate::recovery::when(kept.written);
+        self.put_back(kept, cx);
+        format!("{name}: unsaved changes from {when} are back (`u` to undo)")
+    }
+
+    /// The kept text in place of the buffer's, as one step `u` takes back;
+    /// kept from now on as this tab's.
+    fn put_back(&mut self, kept: crate::recovery::Recovery, cx: &mut Context<Self>) {
+        self.unsaved.other = false;
+        self.unsaved.kept = true;
+        self.buf.set_text(&kept.text);
+        self.vim
+            .set_cursor(kept.cursor.min(self.buf.len_chars()), &self.buf);
+        self.after_change(cx);
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if let (Some(lsp), Some(path)) = (&self.lsp, &self.path) {
             lsp.update(cx, |store, cx| store.close(path, cx));
         }
+        // Closed with unsaved changes, it was to let them go.
+        self.drop_unsaved(cx);
     }
 
     // ---- positions -----------------------------------------------------
@@ -3818,6 +4062,7 @@ impl Editor {
         self.ensure_cursor_visible(cx);
         self.follow_cursor_in_preview(cx);
         self.report_pending(cx);
+        self.keep_unsaved(cx);
         cx.emit(EditorEvent::Changed);
         cx.notify();
     }

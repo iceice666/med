@@ -31,6 +31,7 @@ pub const EX: &[(&[&str], &str)] = &[
     (&["mks", "mksession"], "workspace.save_session"),
     (&["project"], "workspace.open_project"),
     (&["e", "edit"], "workspace.edit"),
+    (&["recover"], "workspace.recover"),
     (&["eval"], "workspace.eval"),
     (&["h", "help"], "workspace.help"),
     (

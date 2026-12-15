@@ -2034,6 +2034,16 @@ fn define_functions(interp: &mut Interp) {
             }
             // Read as files are opened and saved.
             "undo-file" => settings.undo_file = flag(value)?,
+            // Keep each file's unsaved changes on disk, to take up after
+            // a crash; read as files change and are opened.
+            "recovery" => settings.recovery = flag(value)?,
+            "recovery-delay" => settings.recovery_delay = milliseconds(value)?,
+            "recovery-max-size" => {
+                settings.recovery_max_size = match value.as_int()? {
+                    n @ 0.. => n as usize,
+                    _ => return Err(failed(format!("{value} is no size, in bytes"))),
+                };
+            }
             // Read when a window opens, as `lsp` is.
             "project-env" => settings.project_env = flag(value)?,
             // Close brackets and quotes as they are typed.
@@ -2053,7 +2063,7 @@ fn define_functions(interp: &mut Interp) {
             other => {
                 return Err(failed(format!(
                     "{other} is not an option \
-                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides sticky-scroll git-gutter undo-file theme project-env med-examples-dir)"
+                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
                 )));
             }
         }

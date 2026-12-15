@@ -494,6 +494,13 @@ impl Buffer {
         self.current_tx() != self.saved_tx
     }
 
+    /// Whether the text may differ from what was saved: changed in a step
+    /// done since, or in the one still under way, as insert mode's is
+    /// until it is left.
+    pub fn has_changes(&self) -> bool {
+        self.is_dirty() || self.open.as_ref().is_some_and(|tx| !tx.changes.is_empty())
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved_tx = self.current_tx();
     }

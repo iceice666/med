@@ -406,6 +406,7 @@ impl Workspace {
                 if quitting {
                     let session = this.session_on_quit(cx);
                     this.keep_session(session);
+                    this.let_unsaved_go(cx);
                 }
                 quitting
             })
@@ -1359,7 +1360,12 @@ impl Workspace {
             }
         };
         let lsp = self.lsp.clone();
-        Some(cx.new(|cx| Editor::new(Some(path), &text, Some(lsp), cx)))
+        let editor = cx.new(|cx| Editor::new(Some(path), &text, Some(lsp), cx));
+        // What a med that stopped left unsaved of it.
+        if let Some(message) = editor.update(cx, |editor, cx| editor.take_up_unsaved(cx)) {
+            self.set_message(message, cx);
+        }
+        Some(editor)
     }
 
     /// Go to the tab of a program's text called `name`, or make one. Given
@@ -2087,6 +2093,14 @@ impl Workspace {
     /// Keep what [`Self::session_on_quit`] took, once: whatever closes on
     /// the way out (the window, after `:q`) is not to write over it. There
     /// is no status bar to say what went wrong by now.
+    /// Quitting: the unsaved changes there are, `!` let go, and what was
+    /// kept of them is taken away, or it would come back.
+    fn let_unsaved_go(&mut self, cx: &mut Context<Self>) {
+        for editor in self.all_editors().cloned().collect::<Vec<_>>() {
+            editor.update(cx, |editor, cx| editor.drop_unsaved(cx));
+        }
+    }
+
     fn keep_session(&mut self, kept: Option<(PathBuf, Option<Session>)>) {
         let Some((dir, session)) = kept else {
             return;
@@ -4105,6 +4119,21 @@ pub(crate) fn register(commands: &mut Commands) {
         }),
     );
     commands.register(
+        "workspace.recover",
+        "Put in the unsaved changes kept for the file since a med stopped, whatever the file is now; with ! drop them",
+        W(|ws, args, _, cx| {
+            let editor = match ws.active_item() {
+                Some(Item::Panel(_)) => None,
+                _ => ws.active_editor().cloned(),
+            };
+            let message = match editor.filter(|e| e.read(cx).path.is_some()) {
+                Some(editor) => editor.update(cx, |editor, cx| editor.recover(args.bang, cx)),
+                None => "No file name".to_string(),
+            };
+            ws.set_message(message, cx);
+        }),
+    );
+    commands.register(
         "workspace.open_as_text",
         "Open the named file in an editor, even one open-with has a program open (without a name: the file the panel's tab shows)",
         W(|ws, args, window, cx| {
@@ -4172,6 +4201,7 @@ pub(crate) fn register(commands: &mut Commands) {
             }
             let session = ws.session_on_quit(cx);
             ws.keep_session(session);
+            ws.let_unsaved_go(cx);
             close_window(window, cx);
         }),
     );
@@ -4635,6 +4665,7 @@ fn quit_all(bang: bool, cx: &mut App) {
         update(window, workspace, cx, |ws, _, cx| {
             let session = ws.session_on_quit(cx);
             ws.keep_session(session);
+            ws.let_unsaved_go(cx);
         });
     }
     cx.quit();
