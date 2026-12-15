@@ -6693,7 +6693,9 @@ fn a_help_key_lists_every_key_at_once(cx: &mut TestAppContext) {
 }
 
 /// The line of the tab being edited that is `line`, counted from 1: the
-/// first one, or the first after the line that is `after`.
+/// first one, or the first after the line that is `after`. A line that
+/// has columns or keys at its right is the words at its left, the columns
+/// two spaces or more after them.
 fn line_of(
     ws: &Entity<Workspace>,
     after: Option<&str>,
@@ -6703,11 +6705,39 @@ fn line_of(
     let text = text(ws, cx);
     let lines: Vec<&str> = text.lines().collect();
     let from = match after {
-        Some(after) => lines.iter().position(|other| *other == after)? + 1,
+        Some(after) => lines.iter().position(|other| is_line(other, after))? + 1,
         None => 0,
     };
-    let at = lines[from..].iter().position(|other| *other == line)?;
+    let at = lines[from..]
+        .iter()
+        .position(|other| is_line(other, line))?;
     Some(from + at + 1)
+}
+
+/// Whether a line of a laid-out tab is `line`, with what is at its right.
+fn is_line(other: &str, line: &str) -> bool {
+    other
+        .strip_prefix(line)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("  "))
+}
+
+/// The lines of a laid-out tab without what is at their right: their words
+/// up to two spaces.
+fn left_sides(text: &str) -> String {
+    text.lines()
+        .map(|line| match line.find("  ") {
+            // Indented: what is at the right starts after the indent.
+            Some(0) => {
+                let words = line.trim_start();
+                let indent = line.len() - words.len();
+                let end = words.find("  ").map_or(line.len(), |at| indent + at);
+                &line[..end]
+            }
+            Some(at) => &line[..at],
+            None => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Put the cursor on that line of the git tab.
@@ -6752,14 +6782,22 @@ fn stages_and_commits_from_the_git_tab(cx: &mut TestAppContext) {
     assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (2)", cx)));
     assert_eq!(tab_titles(&ws, cx), ["a.txt", tab.as_str()]);
     let shown = text(&ws, cx);
+    let left = left_sides(&shown);
     assert!(
-        shown.starts_with("main\n\nNot staged (2)\nM a.txt\n? new.txt\n\nBranches (1)\n* main\n"),
+        left.starts_with("main\n\nNot staged (2)\nM a.txt\n? new.txt\n\nBranches (1)\n* main\n"),
         "{shown}"
     );
-    assert!(shown.contains("\nCommits (1)\n"), "{shown}");
-    assert!(shown.trim_end().ends_with(" first"), "{shown}");
+    assert!(left.contains("\nCommits (1)\n"), "{shown}");
+    assert!(left.trim_end().ends_with(" first"), "{shown}");
     assert_eq!(cursor(&ws, cx), (4, 1));
     assert_eq!(mode(&ws, cx), Mode::Normal);
+    // The keys are at the right of each heading, and who made a commit
+    // and when at the right of the commit, in a column with the others'.
+    let lines: Vec<&str> = shown.lines().collect();
+    assert!(lines[2].ends_with("S all"), "{shown}");
+    let commit = lines.iter().find(|line| line.contains(" first")).unwrap();
+    assert!(commit.ends_with(" ago"), "{shown}");
+    assert!(commit.contains("  Test "), "{shown}");
 
     // tab shows the file's diff under it, and tab again hides it.
     cx.simulate_keystrokes("tab");
@@ -6778,7 +6816,8 @@ fn stages_and_commits_from_the_git_tab(cx: &mut TestAppContext) {
     assert!(wait_for(cx, settled));
     assert_eq!(cursor(&ws, cx), (4, 1));
     assert!(
-        text(&ws, cx).starts_with("main\n\nNot staged (1)\n? new.txt\n\nStaged (1)\nM a.txt\n")
+        left_sides(&text(&ws, cx))
+            .starts_with("main\n\nNot staged (1)\n? new.txt\n\nStaged (1)\nM a.txt\n")
     );
     // u on the staged one takes it back, and S stages them all.
     git_goto(&ws, Some("Staged (1)"), "M a.txt", cx);
@@ -6998,7 +7037,7 @@ fn rebases_and_merges_from_the_git_tab(cx: &mut TestAppContext) {
     };
     // The line of the commit with that subject.
     let commit_line = |subject: &str, ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        let text = text(ws, cx);
+        let text = left_sides(&text(ws, cx));
         let line = text
             .lines()
             .find(|line| line.ends_with(&format!(" {subject}")));
@@ -7488,7 +7527,7 @@ fn stashes_and_amends_from_the_git_tab(cx: &mut TestAppContext) {
     assert!(wait_for(cx, |_| project.path("b.txt").exists()));
     assert!(wait_for(cx, settled));
     // rv on its line undoes it with a commit of its own.
-    let text_now = text(&ws, cx);
+    let text_now = left_sides(&text(&ws, cx));
     // Not what git said of the cherry-pick, which is on show too.
     let line = text_now
         .lines()

@@ -103,10 +103,10 @@
 
 ; By the project's root: what git said (:head :files :branches :remotes
 ; :tags :commits :stashes), the files whose diffs are shown (:open) and those diffs
-; (:diffs), the headings with nothing shown under them (:folded), what
-; each line of the tab is (:items) and the text it was put up as
-; (:shown), what git is doing (:busy) and said when done (:notice), and
-; a message written but not committed (:draft).
+; (:diffs), the headings with nothing shown under them (:folded), the
+; text the tab was laid out as (:shown), what git is doing (:busy) and
+; said when done (:notice), and a message written but not committed
+; (:draft).
 (def git-repos nil)
 
 ; A list of names and values, with one of the values changed.
@@ -162,9 +162,6 @@
 (defn git-pane (root)
   (find-index (fn (pane) (= (get pane :scratch) (git-tab root))) (panes)))
 
-(defn git-item-at (root line)
-  (nth (- line 1) (git-of root :items)))
-
 ; What tells a line from the others, to find it again once git has been
 ; read anew.
 (defn git-item-key (item)
@@ -198,14 +195,10 @@
           (list from to))
         (list (car (cursor)) (car (cursor))))))
 
+; What the lines the keys act on are: those that are things.
 (defn git-items-chosen (root)
-  (let ((chosen (git-lines-chosen))
-        (line (first chosen))
-        (out nil))
-    (while (<= line (nth 1 chosen))
-      (set! out (cons (git-item-at root line) out))
-      (set! line (+ line 1)))
-    (reverse out)))
+  (let ((chosen (git-lines-chosen)))
+    (view-items (list (first chosen) 1) (list (nth 1 chosen) 1))))
 
 ; ---- the files
 
@@ -235,11 +228,12 @@
 
 ; ---- how it looks
 
-; A line of the tab: its text, what it is, and how it is marked. `more`
-; is :color (of the whole line), :spans (parts of it, each (from to
-; color), counted from 1, `to` just past) and :note (words after it).
-(defn git-row (text item & more)
-  (append (list :text text :item item) more))
+; The tab is laid out as a panel is, by `render-view`, on the cells of the
+; tab: a heading for each section, its keys at the right, and a line for
+; each thing under it, those of branches, commits and the like in columns.
+; A thing's line is a box whose :item is what the keys act on, and whose
+; :key finds it again once git has been read anew. Lines that are nothing
+; (blank ones, notes, what git said) have no :item.
 
 (defn git-letter-color (letter)
   (cond ((member? letter '("A" "?")) 'success)
@@ -264,45 +258,60 @@
         ((= doing 'cherry-pick) "Cherry-pick")
         (true "Revert")))
 
+; The keys of a line, at its right, unless `git-hints` is false: the first
+; thing to give up its room.
+(defn git-hint (words)
+  (when (and git-hints words)
+    (text words :color 'muted-foreground :truncate true)))
+
+; A line with words at the left and keys at the right.
+(defn git-headed (item left words)
+  (row :item item :key (git-item-key item) :justify 'between :gap 2
+    left
+    (git-hint words)))
+
 (defn git-head-rows (root)
   (let ((head (git-of root :head))
         (name (get head :name "?"))
         (upstream (get head :upstream))
         (ahead (get head :ahead 0))
         (behind (get head :behind 0))
-        (doing (get head :doing))
-        (text (str name
-                   (if upstream (str " → " upstream) "")
-                   (if (> ahead 0) (str "  ↑" ahead) "")
-                   (if (> behind 0) (str "  ↓" behind) ""))))
+        (doing (get head :doing)))
     (list
-      (git-row text '(:kind head)
-               :spans (list (list 1 (+ 1 (length name)) 'success)
-                            (list (+ 1 (length name)) (+ 1 (length text)) 'warning))
-               :note "p pull · P push · f fetch · cc commit · gr read again · g? keys")
+      (git-headed nil
+        (row
+          (text name :color 'success)
+          (text (str (if upstream (str " → " upstream) "")
+                     (if (> ahead 0) (str "  ↑" ahead) "")
+                     (if (> behind 0) (str "  ↓" behind) ""))
+                :color 'warning :truncate true))
+        "p pull · P push · f fetch · cc commit · gr read again · g? keys")
       (when doing
-        (git-row (str (git-doing-name doing) " in progress"
-                      (if (get head :step)
-                          (str ", stopped at " (get head :step) " of " (get head :steps))
-                          ""))
-                 '(:kind doing)
-                 :color 'warning
-                 :note "rc go on · ra give up · rk skip")))))
+        (git-headed nil
+          (text (str (git-doing-name doing) " in progress"
+                     (if (get head :step)
+                         (str ", stopped at " (get head :step) " of " (get head :steps))
+                         ""))
+                :color 'warning :truncate true)
+          "rc go on · ra give up · rk skip")))))
 
 ; What git is doing, or what it said when it was done.
 (defn git-notice-rows (root)
   (let ((busy (git-of root :busy))
         (notice (git-of root :notice)))
-    (cond (busy (list (git-row (str busy "…") '(:kind notice) :color 'warning)))
+    (cond (busy (list (text (str busy "…") :color 'warning)))
           (notice
            (map (fn (line)
-                  (git-row line '(:kind notice)
-                           :color (if (nth 1 notice) 'danger 'muted-foreground)))
+                  (text line :color (if (nth 1 notice) 'danger 'muted-foreground)))
                 (first notice))))))
 
-; The lines of a file's diff, from its first hunk on. A hunk's first
-; line knows the lines of the diff it is (:from to :to, counted from 0);
-; so does each line under it, and which one it is itself (:at).
+(defn git-note (words)
+  (text words :color 'muted-foreground))
+
+; The lines of a file's diff, from its first hunk on, each as long as it
+; is. A hunk's first line knows the lines of the diff it is (:from to :to,
+; counted from 0); so does each line under it, and which one it is itself
+; (:at).
 (defn git-diff-rows (section file diff)
   (let ((all (lines diff))
         (count (length all))
@@ -325,24 +334,20 @@
           (set! to (or (first starts) count)))
         (when (and from (< shown git-diff-limit))
           (set! shown (+ shown 1))
-          (set! rows
-                (cons (git-row (str "  " line)
-                               (if (= at from)
-                                   (list :kind 'hunk :section section :file file
-                                         :from from :to to)
-                                   (list :kind 'line :section section :file file
-                                         :at at :from from :to to))
-                               :color (git-diff-color line))
-                      rows))))
+          (let ((item (if (= at from)
+                          (list :kind 'hunk :section section :file file
+                                :from from :to to)
+                          (list :kind 'line :section section :file file
+                                :at at :from from :to to))))
+            (set! rows
+                  (cons (text (str "  " line) :item item :key (git-item-key item)
+                              :color (git-diff-color line) :nowrap true)
+                        rows)))))
       (set! at (+ at 1))
       (set! all (rest all)))
-    (cond ((nil? rows)
-           (list (git-row "  (nothing to show as text)" '(:kind note)
-                          :color 'muted-foreground)))
+    (cond ((nil? rows) (list (git-note "  (nothing to show as text)")))
           ((>= shown git-diff-limit)
-           (reverse (cons (git-row "  (and more: enter opens the file)" '(:kind note)
-                                   :color 'muted-foreground)
-                          rows)))
+           (reverse (cons (git-note "  (and more: enter opens the file)") rows)))
           (true (reverse rows)))))
 
 (defn git-file-rows (root section file)
@@ -355,159 +360,132 @@
                   (str (get file :orig) " → " (get file :file))
                   (get file :file)))
         (key (git-key section file))
+        (item (list :kind 'file :section section :file file))
         (diff (when (member? key (git-of root :open))
                 (get (git-of root :diffs) key))))
-    (cons (git-row (str letter " " name)
-                   (list :kind 'file :section section :file file)
-                   :spans (list (list 1 (+ 1 (length letter))
-                                      (git-letter-color letter))))
+    (cons (row :item item :key (git-item-key item) :gap 1
+            (text letter :color (git-letter-color letter))
+            (text name :truncate true))
           (when diff (git-diff-rows section file diff)))))
 
-(defn git-stash-rows (stash)
-  (let ((name (str "stash@{" (get stash :index) "}")))
-    (list (git-row (str name " " (get stash :message))
-                   (list :kind 'stash :stash stash)
-                   :spans (list (list 1 (+ 1 (length name)) 'warning))
-                   :note (get stash :date)))))
+; A line of a grid, for a thing.
+(defn git-grid-row (item & cells)
+  (grid-row :item item :key (git-item-key item) cells))
 
-(defn git-branch-rows (branch)
-  (let ((name (get branch :name))
-        (current (get branch :current)))
-    (list (git-row (str (if current "* " "  ") name)
-                   (list :kind 'branch :branch branch)
-                   :color (when current 'success)
-                   :note (join (filter (fn (part) (and part (not (= part ""))))
-                                       (list (get branch :upstream)
-                                             (get branch :track)
-                                             (get branch :date)))
-                               " · ")))))
+(defn git-stash-row (stash)
+  (git-grid-row (list :kind 'stash :stash stash)
+    (text (str "stash@{" (get stash :index) "}") :color 'warning)
+    (text (get stash :message) :truncate true)
+    (text (get stash :date "") :color 'muted-foreground)))
+
+(defn git-branch-row (branch)
+  (let ((current (get branch :current)))
+    (git-grid-row (list :kind 'branch :branch branch)
+      (text (str (if current "* " "  ") (get branch :name))
+            :color (when current 'success) :truncate true)
+      (text (or (get branch :upstream) "") :color 'muted-foreground)
+      (text (or (get branch :track) "") :color 'warning)
+      (text (or (get branch :date) "") :color 'muted-foreground))))
 
 ; A branch of a remote: `origin/main`, the remote's name less bright.
-(defn git-remote-rows (branch)
-  (list (git-row (str "  " (get branch :name))
-                 (list :kind 'remote :remote branch)
-                 :spans (list (list 3 (+ 4 (length (get branch :remote)))
-                                    'muted-foreground))
-                 :note (get branch :date))))
+(defn git-remote-row (branch)
+  (let ((name (get branch :name))
+        (parts (regex-match "^([^/]*/)(.*)$" name)))
+    (git-grid-row (list :kind 'remote :remote branch)
+      (row :padding-left 2
+        (when parts (text (nth 1 parts) :color 'muted-foreground))
+        (text (if parts (nth 2 parts) name) :truncate true))
+      (text (or (get branch :date) "") :color 'muted-foreground))))
 
 ; A tag, and what it says: its own message, or its commit's.
-(defn git-tag-rows (tag)
-  (let ((name (get tag :name)))
-    (list (git-row (str "  " name " " (get tag :subject))
-                   (list :kind 'tag :tag tag)
-                   :spans (list (list 3 (+ 3 (length name)) 'warning))
-                   :note (get tag :date)))))
+(defn git-tag-row (tag)
+  (git-grid-row (list :kind 'tag :tag tag)
+    (text (get tag :name) :color 'warning :padding-left 2)
+    (text (or (get tag :subject) "") :truncate true)
+    (text (or (get tag :date) "") :color 'muted-foreground)))
 
-(defn git-commit-rows (commit)
-  (let ((short (get commit :short))
-        (refs (get commit :refs))
-        (named (if (= refs "") "" (str "(" refs ") ")))
-        (hash-end (+ 1 (length short))))
-    (list (git-row (str short " " named (get commit :subject))
-                   (list :kind 'commit :commit commit)
-                   :spans (list (list 1 hash-end 'warning)
-                                (unless (= named "")
-                                  (list (+ hash-end 1)
-                                        (+ hash-end (length named))
-                                        'success)))
-                   :note (str (get commit :author) ", " (get commit :date))))))
+(defn git-commit-row (commit)
+  (let ((refs (get commit :refs)))
+    (git-grid-row (list :kind 'commit :commit commit)
+      (text (get commit :short) :color 'warning)
+      ; The names on the commit give up their room before what it says.
+      (row :gap 1
+        (unless (= refs "") (text (str "(" refs ")") :color 'success :truncate true))
+        (text (get commit :subject) :truncate true :shrink true))
+      (text (get commit :author) :color 'muted-foreground)
+      (text (get commit :date) :color 'muted-foreground))))
 
-; A heading and what is under it, each of `things` being as many lines
-; as `rows-of` gives; nothing at all for no things.
-(defn git-section-rows (root section title things hint rows-of)
+; A heading and what is under it, which `body` makes of `things`; nothing
+; at all for no things.
+(defn git-section (root section title things hint body)
   (when things
     (let ((folded (member? section (git-of root :folded))))
-      (append
-        (list (git-row "" '(:kind blank))
-              (git-row (str title " (" (length things) ")")
-                       (list :kind 'heading :section section)
-                       :color 'info
-                       :note (if folded "tab shows them" hint)))
-        (unless folded (apply append (map rows-of things)))))))
+      (list (text "")
+            (git-headed (list :kind 'heading :section section)
+                        (text (str title " (" (length things) ")") :color 'info)
+                        (if folded "tab shows them" hint))
+            (unless folded (body things))))))
 
-(defn git-rows (root)
+; Things in a grid of `columns`, each a line `row-of` makes.
+(defn git-grid (columns gap row-of)
+  (fn (things) (grid :columns columns :gap gap (map row-of things))))
+
+(defn git-layout (root)
   (let ((conflicts (git-files-in root 'conflicts))
         (unstaged (git-files-in root 'unstaged))
         (staged (git-files-in root 'staged))
-        (file-rows (fn (section) (fn (file) (git-file-rows root section file)))))
-    (filter (fn (row) row)
-      (append
-        (git-head-rows root)
-        (git-notice-rows root)
-        (git-section-rows root 'conflicts "Conflicts" conflicts
-          "enter open · s seen to · O ours · T theirs" (file-rows 'conflicts))
-        (git-section-rows root 'unstaged "Not staged" unstaged
-          "s stage · x discard · tab diff · S all" (file-rows 'unstaged))
-        (git-section-rows root 'staged "Staged" staged
-          "u unstage · tab diff · U all · cc commit" (file-rows 'staged))
-        (unless (or conflicts unstaged staged)
-          (list (git-row "" '(:kind blank))
-                (git-row "Nothing changed" '(:kind note) :color 'muted-foreground)))
-        (git-section-rows root 'stashes "Stashes" (git-of root :stashes)
-          "enter show · a apply · A pop · x drop" git-stash-rows)
-        (git-section-rows root 'branches "Branches" (git-of root :branches)
-          "enter check out · a merge · ro rebase onto · cb new · x delete"
-          git-branch-rows)
-        (git-section-rows root 'remotes "Remotes" (git-of root :remotes)
-          "enter follow · a merge · ro rebase onto · cb new · x delete there"
-          git-remote-rows)
-        (git-section-rows root 'tags "Tags" (git-of root :tags)
-          "enter show · a merge · P push · x delete · ct new"
-          git-tag-rows)
-        (git-section-rows root 'commits "Commits" (git-of root :commits)
-          "enter show · a cherry-pick · rv revert · ri rebase · rs rm rh reset · ct tag"
-          git-commit-rows)))))
+        (files (fn (section)
+                 (fn (files) (map (fn (file) (git-file-rows root section file)) files)))))
+    (col
+      (git-head-rows root)
+      (git-notice-rows root)
+      (git-section root 'conflicts "Conflicts" conflicts
+        "enter open · s seen to · O ours · T theirs" (files 'conflicts))
+      (git-section root 'unstaged "Not staged" unstaged
+        "s stage · x discard · tab diff · S all" (files 'unstaged))
+      (git-section root 'staged "Staged" staged
+        "u unstage · tab diff · U all · cc commit" (files 'staged))
+      (unless (or conflicts unstaged staged)
+        (list (text "") (git-note "Nothing changed")))
+      (git-section root 'stashes "Stashes" (git-of root :stashes)
+        "enter show · a apply · A pop · x drop"
+        (git-grid (list 'auto '(grow 1) 'auto) 1 git-stash-row))
+      (git-section root 'branches "Branches" (git-of root :branches)
+        "enter check out · a merge · ro rebase onto · cb new · x delete"
+        (git-grid (list '(grow 1) 'auto 'auto 'auto) 2 git-branch-row))
+      (git-section root 'remotes "Remotes" (git-of root :remotes)
+        "enter follow · a merge · ro rebase onto · cb new · x delete there"
+        (git-grid (list '(grow 1) 'auto) 2 git-remote-row))
+      (git-section root 'tags "Tags" (git-of root :tags)
+        "enter show · a merge · P push · x delete · ct new"
+        (git-grid (list 'auto '(grow 1) 'auto) 1 git-tag-row))
+      (git-section root 'commits "Commits" (git-of root :commits)
+        "enter show · a cherry-pick · rv revert · ri rebase · rs rm rh reset · ct tag"
+        (git-grid (list 'auto '(grow 1) 'auto 'auto) 1 git-commit-row)))))
 
-; The marks of the rows, the first of them on line 1.
-(defn git-marks (rows)
-  (let ((line 0)
-        (marks nil))
-    (while rows
-      (let ((row (first rows))
-            (text (get row :text)))
-        (set! line (+ line 1))
-        (when (get row :color)
-          (set! marks (cons (list :start (list line 1)
-                                  :end (list line (+ 1 (length text)))
-                                  :color (get row :color))
-                            marks)))
-        (map (fn (span)
-               (when span
-                 (set! marks (cons (list :start (list line (first span))
-                                         :end (list line (nth 1 span))
-                                         :color (nth 2 span))
-                                   marks))))
-             (get row :spans))
-        (when (and git-hints (get row :note) (not (= (get row :note) "")))
-          (set! marks (cons (list :line line :text (get row :note)
-                                  :color 'muted-foreground)
-                            marks))))
-      (set! rows (rest rows)))
-    marks))
+; The first file with a change, as its key, or nil.
+(defn git-first-file (root)
+  (let ((found nil))
+    (map (fn (section)
+           (let ((file (first (git-files-in root section))))
+             (when (and file (nil? found))
+               (set! found (str "file:" section ":" (get file :file))))))
+         '(conflicts unstaged staged))
+    found))
 
 ; Put the repository up in its tab, which is brought up if it is not: the
-; cursor on the line of `key`, or else on what it was on, or where it was.
+; cursor on the line of `key`, or else on what it was on, or where it was;
+; brought up, on the first file.
 (defn git-render (root key)
   (let ((here (= (scratch-name) (git-tab root)))
-        (line (if here (car (cursor)) 0))
-        (key (or key (when here (git-item-key (git-item-at root line)))))
-        (rows (git-rows root))
-        (items (map (fn (row) (get row :item)) rows))
-        (text (join (map (fn (row) (get row :text)) rows) "\n"))
-        (found (when key (find-index (fn (item) (= (git-item-key item) key)) items)))
-        (first-file (find-index (fn (item) (= (get item :kind) 'file)) items)))
-    (git-set root :items items)
-    (git-set root :shown text)
+        (key (or key (unless here (git-first-file root)))))
     (git-set root :stale false)
-    (open-scratch (git-tab root) text)
+    (open-scratch (git-tab root))
     (set-buffer-keys '(git))
-    (forget-undo)
-    (decorate 'git (git-marks rows))
-    (set-cursor (cond (found (+ found 1))
-                      ((> line 0) (max 1 (min line (length items))))
-                      (first-file (+ first-file 1))
-                      (true 1))
-                1)))
+    (render-view (git-layout root))
+    (git-set root :shown (buffer-text))
+    (let ((place (when key (view-place key))))
+      (when place (set-cursor (first place) (nth 1 place))))))
 
 ; Show what is kept, if the tab is on show: in its pane, so that the
 ; keyboard stays where it is. Not under a selection being made: once it
@@ -704,7 +682,7 @@
       (let ((root (git-here)))
         (if root
             (do (unless (git-visual?) (git-intact root))
-                (action root (git-item-at root (car (cursor)))))
+                (action root (view-item)))
             (message "This is for the tab of the repository: space g opens it"))))))
 
 ; One that has git change something: not while it is changing another.
@@ -1338,51 +1316,43 @@
 
 ; The tab: before each line the commit it is from and its day, only on
 ; the first of the lines of one commit that follow each other; who wrote
-; it and what the commit says come after that line.
+; it and what the commit says come after that line. The lines of the tab
+; are those of the file, one for one, each as long as it is.
 (defn git-blame-render (root path revision origin name lines at)
   (let ((title (str "blame " name (if revision (str " @ " (git-short revision)) "")))
         (before "")
         (number 0)
-        (marks nil)
+        (notes nil)
         (rows (map (fn (line)
                      (let ((hash (get line :hash))
                            (same (= (or hash "none") before)))
                        (set! number (+ number 1))
                        (set! before (or hash "none"))
-                       (cond
-                         (same nil)
-                         (hash
-                          (set! marks
-                                (append
-                                  (list (list :start (list number 1)
-                                              :end (list number 9) :color 'warning)
-                                        (list :start (list number 10)
-                                              :end (list number 20)
-                                              :color 'muted-foreground)
-                                        (list :line number
-                                              :text (str (get line :author) " · "
-                                                         (get line :summary))
-                                              :color 'muted-foreground))
-                                  marks)))
-                         (true
-                          (set! marks
-                                (cons (list :start (list number 1)
-                                            :end (list number 20)
-                                            :color 'muted-foreground)
-                                      marks))))
-                       (str (cond (same "                   ")
-                                  (hash (str (get line :short) " " (get line :date)))
-                                  (true "        uncommitted"))
-                            " │ " (get line :text))))
+                       (when (and hash (not same))
+                         (set! notes
+                               (cons (list :line number
+                                           :text (str (get line :author) " · "
+                                                      (get line :summary))
+                                           :color 'muted-foreground)
+                                     notes)))
+                       (grid-row :item number
+                         (cond (same (text ""))
+                               (hash (row :gap 1
+                                       (text (get line :short) :color 'warning)
+                                       (text (get line :date) :color 'muted-foreground)))
+                               (true (row :justify 'end
+                                       (text "uncommitted" :color 'muted-foreground))))
+                         (text (get line :text) :nowrap true :border-left 1
+                               :padding-left 1 :border-color 'border))))
                    lines)))
     (set! git-blames
           (git-put git-blames title
                    (list :root root :path path :revision revision
                          :origin origin :lines lines)))
-    (open-scratch title (join rows "\n"))
+    (open-scratch title)
     (set-buffer-keys '(git-blame))
-    (forget-undo)
-    (decorate 'git marks)
+    (render-view (grid :columns (list 'auto '(grow 1)) :gap 1 rows))
+    (decorate 'git notes)
     (set-cursor (max 1 (min at (length lines))) 1)
     (message "enter the commit · ~ the file before it · o the file · q close")))
 
@@ -1405,7 +1375,7 @@
   (fn ()
     (let ((root (project-root))
           (here (git-here))
-          (item (when here (git-item-at here (car (cursor)))))
+          (item (when here (view-item)))
           (file (get item :file))
           (path (current-file)))
       (cond
