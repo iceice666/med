@@ -148,8 +148,8 @@ two writes. `C-c C-k` gives the changes up. There are no subdirectories
 inserted into a listing, and no searching or replacing in the files.
 
 Git, with `git.mlisp`, is a tab of text: what git stopped in the middle
-of, the files with conflicts, the changes not staged, those staged, the
-stashes, the branches, those of the remotes, the tags and the last
+of, the files with conflicts, the changed files as a tree of their
+folders, the stashes, the branches, those of the remotes, the tags and the last
 commits. The motions, the search and
 `y` are vim's, and each other key does one thing to what the cursor is
 on. The text is git's own: it is read again after each thing done, and
@@ -157,14 +157,15 @@ when the files change on disk.
 
 | Key | Does |
 | --- | --- |
-| `tab`, `za` | shows the file's diff under it, or hides it; on a heading, what is under it |
-| `s`, `u` | stages, unstages: the file, or in its diff the hunk the cursor is in; on the heading, all of them |
+| `tab`, `za` | shows the file's diff under it, or hides it; closes a folder, or opens it; on a heading, what is under it |
+| `-` | checks the box of the file, the folder or the hunk: stages what is not staged of it, or, all of it staged, unstages it; on the heading, everything |
+| `s`, `u` | stages, unstages: the file, the folder, or in its diff the hunk the cursor is in; on the heading, everything |
 | `S`, `U` | stages everything (but the files with conflicts), unstages everything |
-| `x` | discards the change, deletes the branch or the tag, drops the stash: after asking |
+| `x` | discards the change (of a file or a folder, every change, staged or not; of a hunk or lines, what is not staged), deletes the branch or the tag, drops the stash: after asking |
 | `enter`, `o` | opens the file, at the line of the diff; checks the branch out; shows the commit's changes, or the stash's or the tag's, in a tab (`q` closes it, `enter` opens the file at the line) |
 | `a`, `A` | brings it here: cherry-picks the commit, merges the branch or the tag (after asking), applies the stash; `A` applies the stash and drops it |
 | `O`, `T` | settles a file with conflicts as our side has it, or theirs; `s` says they are seen to |
-| `cc`, `ca`, `ce` | commits what is staged; amends the last commit; puts what is staged into it, its message kept |
+| `cc`, `ca`, `ce` | commits what is staged, with the message in the pane below (opening it first); switches between amending the last commit and a commit anew; puts what is staged into the last commit, its message kept |
 | `cb`, `cs` | a new branch, at the commit or branch on the line; stashes every change |
 | `ct` | a new tag, for the commit, branch or tag on the line, or for the last commit: its name, and after a space a message, for a tag with a message of its own |
 | `ri`, `ro` | does the commits again from the one on the line, by a list; rebases onto the branch or commit on the line (after asking) |
@@ -172,7 +173,15 @@ when the files change on disk.
 | `rc`, `ra`, `rk` | when git stopped in the middle (a rebase, a merge, a cherry-pick, a revert): goes on, gives up (after asking), skips |
 | `p`, `P`, `f` | pull, push, fetch; on a tag, `P` sends that tag |
 | `]h`, `[h` | goes to the next hunk of a diff, or the one before |
-| `g r`, `q`, `g ?` | reads the repository again; closes the tab and the pane at its right; lists these keys, with `which-key.mlisp` |
+| `g r`, `q`, `g ?` | reads the repository again; closes the tab, the pane at its right and the message pane; lists these keys, with `which-key.mlisp` |
+
+Under Changes, the files are a tree of their folders; a folder with
+nothing but one folder in it is named as one with it (`src/git/`). Each
+file, folder and hunk has a box: `[x]` when all of it is staged, `[ ]`
+when none of it is, `[-]` when some is. A file's diff is of every change
+from HEAD to the file on disk, staged or not, so a change stays in it
+once staged, its hunk's box checked. A change staged and then put back
+on disk has nothing to show, and the diff says so.
 
 To stage only some lines of a diff, select them first: `V`, `j`, `s`
 stages those lines and no others, and `u` and `x` go by a selection the
@@ -198,11 +207,15 @@ rows: with a row selected, they act on what is on it, both sides. A
 diff narrower than `git/git-split-width` cells (100) is as git writes
 it. `]h` and `[h` go from hunk to hunk.
 
-`cc` and `ca` open the message as text in a pane below, with what is
-staged listed in lines that start with `#`, which are left out. It is
-as many lines as it takes, and `:w` commits; closing the tab gives it
-up. A message git would not take is offered again the next time. `ri`
-opens the list of commits the same way, the first done first, one to a
+`cc` opens a pane below for the message, as text: as many lines as it
+takes, and `:w` commits what is staged; so does `cc` in the tab once a
+message is written. The pane stays, empty again, for the next commit,
+until `:q` closes it, or `q` closes the tab; that keeps a message not
+yet committed for the next time, and so does one git would not take.
+Its first line says whether `:w` amends the last commit instead: `ca`
+switches that, and puts the last commit's message in if there is none
+yet. Lines that start with `#` are left out. `ri` opens the list of
+commits as text, the first done first, one to a
 line with `pick` before it: put the lines in another order, take one
 away to drop its commit, or change the word to `edit` (git stops
 there: `ca` changes the commit, `rc` goes on), `squash` or `fixup`

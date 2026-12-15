@@ -4,24 +4,31 @@
 ;   (use "med:git")
 ;
 ; space g, or ⌘⇧G, opens the tab, and closes it again. It lists what git
-; stopped in the middle of, the files with conflicts, the changes not
-; staged, the changes staged, the stashes, the branches, those of the
+; stopped in the middle of, the files with conflicts, the changed files
+; as a tree of their folders, the stashes, the branches, those of the
 ; remotes, the tags and the last commits. It is text: j k, /, { } and the other motions are vim's, and
 ; so is y, to copy a hash or a path. The text is git's own, not to be
 ; edited: git reads it again after each thing done.
 ;
-; On a change (a file, or under it a hunk of its diff):
+; Each changed file, folder and hunk has a box: [x] when all of it is
+; staged, [ ] when none of it is, [-] when some is. A file's diff is of
+; every change from HEAD to the file on disk, staged or not.
 ;
-;   tab za   show the file's diff under it, or hide it; on a heading,
-;            what is under the heading
+; On a change (a folder, a file, or under it a hunk of its diff):
+;
+;   tab za   show the file's diff under it, or hide it; close the
+;            folder, or open it; on a heading, what is under the heading
+;   -        check its box: stage what is not staged of it, or, all of
+;            it staged, unstage it
 ;   s        stage it            S   stage everything
 ;   u        unstage it          U   unstage everything
-;   x        discard it, after asking
+;   x        discard it, after asking: of a file or a folder, every
+;            change; of a hunk, what is not staged
 ;   enter o  open the file, at the line of the diff the cursor is on
 ;
 ; On a file, s u x are for the whole file; in its diff, for the hunk the
 ; cursor is in. To have only some lines, select them first: V, j, s
-; stages those lines and no others, and so with u and x.
+; stages those lines and no others, and so with u, x and -.
 ;
 ; On a file with conflicts, enter opens it, s says they are seen to, and
 ; O and T settle it as our side has it, or theirs.
@@ -45,7 +52,7 @@
 ;
 ; What makes something new starts with c:
 ;
-;   cc  commit what is staged     ca  amend the last commit
+;   cc  commit what is staged     ca  amend the last commit, or not
 ;   ce  put what is staged into the last commit, its message kept
 ;   cb  a new branch, at the commit or branch on the line, and go to it
 ;   ct  a new tag, for the commit, branch or tag on the line, or for the
@@ -53,9 +60,11 @@
 ;       be a tag with a message of its own
 ;   cs  stash every change
 ;
-; cc and ca open the message as text in a pane below: as many lines as
-; it takes, and :w commits. Closing the tab gives it up, and a message
-; that was not committed is there again the next time.
+; cc opens the message as text in a pane below: as many lines as it
+; takes, and :w commits (cc in the tab, too, once there is a message).
+; The pane stays for the next commit until it is closed; q in the tab
+; closes it too, its message kept for the next time. ca switches it to
+; amending the last commit, and back.
 ;
 ; What changes commits that are there starts with r:
 ;
@@ -182,6 +191,7 @@
           ((= kind 'hunk) (str "hunk:" (get item :section) ":" file ":" (get item :from)))
           ((= kind 'line) (str "line:" (get item :section) ":" file ":" (get item :at)))
           ((= kind 'heading) (str "heading:" (get item :section)))
+          ((= kind 'dir) (str "dir:" (get item :dir)))
           ((= kind 'branch) (str "branch:" (get (get item :branch) :name)))
           ((= kind 'remote) (str "remote:" (get (get item :remote) :name)))
           ((= kind 'tag) (str "tag:" (get (get item :tag) :name)))
@@ -213,13 +223,35 @@
 
 ; ---- the files
 
+; The files of a section: 'conflicts, or 'changes, every other changed
+; file; and of those, the 'staged ones and the 'unstaged, whose changes
+; are some of them staged, or some not.
 (defn git-files-in (root section)
   (filter (fn (file)
             (cond ((= section 'conflicts) (get file :conflicted))
                   ((get file :conflicted) false)
+                  ((= section 'changes) true)
                   ((= section 'staged) (get file :staged))
                   (true (get file :unstaged))))
           (git-of root :files)))
+
+; Whether a file's changes are staged: 'yes, 'no, or 'partly.
+(defn git-file-staged (file)
+  (cond ((and (get file :staged) (get file :unstaged)) 'partly)
+        ((get file :staged) 'yes)
+        (true 'no)))
+
+; And those of some files together.
+(defn git-files-staged (files)
+  (let ((all (map git-file-staged files)))
+    (cond ((nil? (filter (fn (staged) (not (= staged 'yes))) all)) 'yes)
+          ((nil? (filter (fn (staged) (not (= staged 'no))) all)) 'no)
+          (true 'partly))))
+
+; The box that says so: what is staged is what is checked.
+(defn git-box (staged)
+  (text (cond ((= staged 'yes) "[x]") ((= staged 'partly) "[-]") (true "[ ]"))
+        :color (if (= staged 'no) 'muted-foreground 'success)))
 
 ; A file's diff is kept by this: it has one of what is staged, and one
 ; of what is not.
@@ -234,8 +266,13 @@
                   (when (= (git-key section file) key)
                     (set! found (list section file))))
                 (git-files-in root section)))
-         '(unstaged staged))
+         '(changes))
     found))
+
+; A diff kept for a file: of its changes, the one from HEAD; else the
+; text git said.
+(defn git-kept-diff (kept)
+  (if (string? kept) kept (get kept :diff)))
 
 ; ---- how it looks
 
@@ -319,11 +356,20 @@
 (defn git-note (words)
   (text words :color 'muted-foreground))
 
+; The hunk of a file's changes that starts at a line of their diff.
+(defn git-change-hunk (changes from)
+  (let ((found nil))
+    (map (fn (hunk) (when (= (get hunk :from) from) (set! found hunk)))
+         (get changes :hunks))
+    found))
+
 ; The lines of a file's diff, from its first hunk on, each as long as it
 ; is. A hunk's first line knows the lines of the diff it is (:from to :to,
 ; counted from 0); so does each line under it, and which one it is itself
-; (:at). Each knows the diff those are counted in (:diff).
-(defn git-diff-rows (section file diff)
+; (:at). Each knows the diff those are counted in (:diff). Of a file's
+; changes (`changes`, else nil), the diff is theirs from HEAD, each hunk
+; has a box that says whether it is staged, and each line knows them.
+(defn git-diff-rows (section file diff changes)
   (let ((all (lines diff))
         (count (length all))
         (starts (filter (fn (at) at)
@@ -347,12 +393,17 @@
           (set! shown (+ shown 1))
           (let ((item (if (= at from)
                           (list :kind 'hunk :section section :file file
-                                :from from :to to :diff diff)
+                                :from from :to to :diff diff :changes changes)
                           (list :kind 'line :section section :file file
-                                :at at :from from :to to :diff diff))))
+                                :at at :from from :to to :diff diff :changes changes)))
+                (hunk (when (and changes (= at from)) (git-change-hunk changes at))))
             (set! rows
-                  (cons (text (str "  " line) :item item :key (git-item-key item)
-                              :color (git-diff-color line) :nowrap true)
+                  (cons (if hunk
+                            (row :item item :key (git-item-key item) :gap 1 :padding-left 2
+                              (git-box (get hunk :staged))
+                              (text line :color 'info :nowrap true))
+                            (text (str "  " line) :item item :key (git-item-key item)
+                                  :color (git-diff-color line) :nowrap true))
                         rows)))))
       (set! at (+ at 1))
       (set! all (rest all)))
@@ -361,26 +412,120 @@
            (reverse (cons (git-note "  (and more: enter opens the file)") rows)))
           (true (reverse rows)))))
 
-(defn git-file-rows (root section file)
-  (let ((letter (cond ((= section 'conflicts)
-                       (str (get file :index) (get file :worktree)))
-                      ((= section 'staged) (get file :index))
-                      ((get file :untracked) "?")
-                      (true (get file :worktree))))
+; The letter of a changed file: the index's, where it has one.
+(defn git-change-letter (file)
+  (cond ((get file :untracked) "?")
+        ((= (get file :index) " ") (get file :worktree))
+        (true (get file :index))))
+
+; The lines of a file's changes, under its own: those from HEAD, or what
+; is said of none.
+(defn git-change-diff-rows (section file changes)
+  (cond ((string? changes) (list (git-note (str "  " changes))))
+        ((= (get changes :diff) "")
+         (list (git-note "  (staged, then put back as it was: u unstages it)")))
+        ((git-split?)
+         (list (git-split-file section file (get changes :diff) changes)))
+        (true (git-diff-rows section file (get changes :diff) changes))))
+
+; A file's line, `depth` folders in, called `name`; and its diff, if it
+; is on show.
+(defn git-file-rows (root section file depth name)
+  (let ((changes (= section 'changes))
+        (letter (if changes
+                    (git-change-letter file)
+                    (str (get file :index) (get file :worktree))))
         (name (if (get file :orig)
-                  (str (get file :orig) " → " (get file :file))
-                  (get file :file)))
+                  (str name " ← " (get file :orig))
+                  name))
         (key (git-key section file))
         (item (list :kind 'file :section section :file file))
         (diff (when (member? key (git-of root :open))
                 (get (git-of root :diffs) key))))
-    (cons (row :item item :key (git-item-key item) :gap 1
+    (cons (row :item item :key (git-item-key item) :gap 1 :padding-left (* 2 depth)
+            (when changes (git-box (git-file-staged file)))
             (text letter :color (git-letter-color letter))
             (text name :truncate true))
           (when diff
-            (if (git-split?)
-                (list (git-split-file section file diff))
-                (git-diff-rows section file diff))))))
+            (if changes
+                (git-change-diff-rows section file diff)
+                (git-diff-rows section file diff nil))))))
+
+; -- the changed files as a tree
+
+; Each file as (parts file): the names of its path from some folder down.
+; At a level, the folders come first, then the files; a folder with
+; nothing but one folder in it is named as one with it ("src/git"). Each
+; is (:kind 'dir :dir path :name name :depth depth :files files), the
+; folders after it its own, or (:kind 'file :file file :name name :depth
+; depth), in the order they are listed.
+(defn git-tree-level (entries depth prefix)
+  (let ((dirs nil)
+        (files nil))
+    (map (fn (entry)
+           (if (> (length (first entry)) 1)
+               (let ((name (first (first entry))))
+                 (unless (member? name dirs) (set! dirs (append dirs (list name)))))
+               (set! files (append files (list entry)))))
+         entries)
+    (append
+      (apply append
+        (map (fn (name)
+               (git-tree-dir
+                 (map (fn (entry) (list (rest (first entry)) (nth 1 entry)))
+                      (filter (fn (entry)
+                                (and (> (length (first entry)) 1)
+                                     (= (first (first entry)) name)))
+                              entries))
+                 depth (str prefix name) name))
+             dirs))
+      (map (fn (entry)
+             (list :kind 'file :file (nth 1 entry) :name (first (first entry)) :depth depth))
+           files))))
+
+(defn git-tree-dir (under depth path name)
+  (let ((only (git-only-dir under)))
+    (if only
+        (git-tree-dir (map (fn (entry) (list (rest (first entry)) (nth 1 entry))) under)
+                      depth (str path "/" only) (str name "/" only))
+        (cons (list :kind 'dir :dir path :name name :depth depth
+                    :files (map (fn (entry) (nth 1 entry)) under))
+              (git-tree-level under (+ depth 1) (str path "/"))))))
+
+; The folder everything in `under` is in, if they are all in one.
+(defn git-only-dir (under)
+  (let ((names nil)
+        (loose false))
+    (map (fn (entry)
+           (if (> (length (first entry)) 1)
+               (unless (member? (first (first entry)) names)
+                 (set! names (cons (first (first entry)) names)))
+               (set! loose true)))
+         under)
+    (when (and (not loose) (= (length names) 1)) (first names))))
+
+(defn git-dir-row (entry folded)
+  (let ((item (list :kind 'dir :section 'changes :dir (get entry :dir)
+                    :files (get entry :files))))
+    (row :item item :key (git-item-key item) :gap 1 :padding-left (* 2 (get entry :depth))
+      (git-box (git-files-staged (get entry :files)))
+      (text (str (if folded "▸ " "▾ ") (get entry :name) "/") :color 'info :truncate true))))
+
+; The lines of the changed files: a folder's, unless a folder it is in is
+; closed, and each file's, with its diff.
+(defn git-change-rows (root files)
+  (let ((folded (git-of root :folded-dirs))
+        (in-folded (fn (path)
+                     (find-index (fn (dir) (starts-with? path (str dir "/"))) folded))))
+    (map (fn (entry)
+           (if (= (get entry :kind) 'dir)
+               (unless (in-folded (get entry :dir))
+                 (git-dir-row entry (member? (get entry :dir) folded)))
+               (unless (in-folded (get (get entry :file) :file))
+                 (git-file-rows root 'changes (get entry :file)
+                                (get entry :depth) (get entry :name)))))
+         (git-tree-level (map (fn (file) (list (split (get file :file) "/") file)) files)
+                         0 ""))))
 
 ; A line of a grid, for a thing.
 (defn git-grid-row (item & cells)
@@ -446,20 +591,18 @@
 
 (defn git-layout (root)
   (let ((conflicts (git-files-in root 'conflicts))
-        (unstaged (git-files-in root 'unstaged))
-        (staged (git-files-in root 'staged))
-        (files (fn (section)
-                 (fn (files) (map (fn (file) (git-file-rows root section file)) files)))))
+        (changes (git-files-in root 'changes)))
     (col
       (git-head-rows root)
       (git-notice-rows root)
       (git-section root 'conflicts "Conflicts" conflicts
-        "enter open · s seen to · O ours · T theirs" (files 'conflicts))
-      (git-section root 'unstaged "Not staged" unstaged
-        "s stage · x discard · tab diff · S all" (files 'unstaged))
-      (git-section root 'staged "Staged" staged
-        "u unstage · tab diff · U all · cc commit" (files 'staged))
-      (unless (or conflicts unstaged staged)
+        "enter open · s seen to · O ours · T theirs"
+        (fn (files)
+          (map (fn (file) (git-file-rows root 'conflicts file 0 (get file :file))) files)))
+      (git-section root 'changes "Changes" changes
+        "- stage or unstage · s stage · u unstage · x discard · tab diff · cc commit"
+        (fn (files) (git-change-rows root files)))
+      (unless (or conflicts changes)
         (list (text "") (git-note "Nothing changed")))
       (git-section root 'stashes "Stashes" (git-of root :stashes)
         "enter show · a apply · A pop · x drop"
@@ -484,7 +627,7 @@
            (let ((file (first (git-files-in root section))))
              (when (and file (nil? found))
                (set! found (str "file:" section ":" (get file :file))))))
-         '(conflicts unstaged staged))
+         '(conflicts changes))
     found))
 
 ; Put the repository up in its tab, which is brought up if it is not: the
@@ -667,8 +810,18 @@
 
 ; A file's diff side by side, its lines things s u x act on as they do
 ; under the file in the tab: a row is the lines of the diff on it (:ats).
-(defn git-split-file (section file diff)
-  (let ((rows (git-take git-diff-limit (git-split-rows (lines diff)))))
+(defn git-split-file (section file diff changes)
+  (let ((rows (map (fn (row)
+                     (let ((hunk (when (and changes (= (get row :kind) 'hunk))
+                                   (git-change-hunk changes (get row :from)))))
+                       (if hunk
+                           (git-put row :text
+                                    (str (cond ((= (get hunk :staged) 'yes) "[x] ")
+                                               ((= (get hunk :staged) 'partly) "[-] ")
+                                               (true "[ ] "))
+                                         (get row :text)))
+                           row)))
+                   (git-take git-diff-limit (git-split-rows (lines diff))))))
     (if (nil? rows)
         (git-note "  (nothing to show as text)")
         (git-split-grid rows (get file :file)
@@ -676,11 +829,13 @@
             (let ((sides (filter (fn (side) side) (list (get row :old) (get row :new)))))
               (if (= (get row :kind) 'hunk)
                   (list :kind 'hunk :section section :file file
-                        :from (get row :from) :to (get row :to) :diff diff)
+                        :from (get row :from) :to (get row :to) :diff diff
+                        :changes changes)
                   (list :kind 'line :section section :file file
                         :at (nth 2 (first (reverse sides)))
                         :ats (map (fn (side) (nth 2 side)) sides)
-                        :from (get row :from) :to (get row :to) :diff diff))))))))
+                        :from (get row :from) :to (get row :to) :diff diff
+                        :changes changes))))))))
 
 ; What `git show` says, side by side: its own lines as they are, then
 ; each file's diff under its name. A line stands for where it is in the
@@ -772,9 +927,8 @@
              :note "Both sides changed it: enter opens the file"))
       (file
        (list :key (str "diff:" (git-key section file)) :section section :file file
-             :title (str (if (= section 'staged) "Staged: " "Not staged: ")
-                         (get file :file))
-             :request (list 'diff file (= section 'staged))))
+             :title (get file :file)
+             :request (list 'changes file)))
       (commit
        (list :key (str "show:" (get commit :hash))
              :title (str "commit " (get commit :short) " " (get commit :subject))
@@ -799,10 +953,10 @@
        (col title (text "") (git-note (get subject :note))))
       (file
        (let ((item (list :kind 'file :section section :file file)))
-         (col (row :item item :key (git-item-key item) title)
-              (if (git-split?)
-                  (git-split-file section file said)
-                  (git-diff-rows section file said)))))
+         (col (row :item item :key (git-item-key item) :gap 1
+                (git-box (git-file-staged file))
+                title)
+              (git-change-diff-rows section file said))))
       ((git-split?) (col title (text "") (git-split-show said)))
       (true
        (col title
@@ -900,15 +1054,18 @@
   (git-set root :side-key nil)
   (git-set root :side-shown nil)
   (git-set root :side-drawn nil)
-  (let ((close (fn ()
-                 (run "workspace.close_tab!")
-                 (let ((now (nth (git-side-pane-at) (panes))))
-                   (unless (or (get now :scratch) (get now :path)
-                               (get now :terminal) (get now :panel))
-                     (run "workspace.close_pane")))))
-        (pane (git-side-pane root)))
-    (cond ((git-side-here) (close))
-          (pane (with-pane pane close)))))
+  (let ((pane (git-side-pane root)))
+    (cond ((git-side-here) (git-close-tab-and-pane))
+          (pane (with-pane pane git-close-tab-and-pane)))))
+
+; Close the tab being edited, written or not, and its pane if nothing
+; else is in it.
+(defn git-close-tab-and-pane ()
+  (run "workspace.close_tab!")
+  (let ((now (nth (git-side-pane-at) (panes))))
+    (unless (or (get now :scratch) (get now :path)
+                (get now :terminal) (get now :panel))
+      (run "workspace.close_pane"))))
 
 ; Which of `panes` is the one being edited.
 (defn git-side-pane-at ()
@@ -917,6 +1074,7 @@
 ; Close the tab of the repository, and the pane at its right.
 (defn git-close (root)
   (git-side-close root)
+  (git-message-close root)
   (let ((pane (git-pane root)))
     ; Not from another pane: that pane would have the keys back, and the
     ; tab, once closed, cannot.
@@ -955,9 +1113,9 @@
             (git-update root))
         (map (fn (key)
                (let ((found (git-file-of root key)))
-                 (git 'diff (nth 1 found) (= (first found) 'staged)
-                   (fn (text problem)
-                     (set! diffs (append (list key (or text problem "")) diffs))
+                 (git 'changes (nth 1 found)
+                   (fn (changes problem)
+                     (set! diffs (append (list key (or changes problem "")) diffs))
                      (set! pending (- pending 1))
                      (when (and (= pending 0) (= asked (git-of root :asked)))
                        (git-set root :diffs diffs)
@@ -1172,6 +1330,7 @@
           (file (get item :file)))
       (cond
         ((= kind 'heading) (git-fold root section))
+        ((= kind 'dir) (git-fold-dir root (get item :dir)))
         ((nil? file) (message "Nothing to show or hide here"))
         ((= section 'conflicts)
          (message "Both sides changed it: enter opens the file"))
@@ -1181,81 +1340,130 @@
            (if (member? key (git-of root :open))
                (do (git-set root :open (git-without (git-of root :open) key))
                    (git-render root line))
-               (git 'diff file (= section 'staged)
-                 (fn (text problem)
+               (git 'changes file
+                 (fn (changes problem)
                    (git-set root :open (cons key (git-of root :open)))
                    (git-set root :diffs
-                            (git-put (git-of root :diffs) key (or text problem "")))
+                            (git-put (git-of root :diffs) key (or changes problem "")))
                    (git-update root))))))))))
+
+; Close a folder of the changed files, or open it.
+(defn git-fold-dir (root dir)
+  (let ((folded (git-of root :folded-dirs)))
+    (git-set root :folded-dirs
+             (if (member? dir folded) (git-without folded dir) (cons dir folded)))
+    (git-render root (str "dir:" dir))))
 
 ; -- staging, unstaging and discarding
 
-(defn git-how-section (how)
-  (if (= how 'unstage) 'staged 'unstaged))
-
-; Whether git can do `how` to the line's change.
+; Whether git can do `how` to the line's change: one of the changed
+; files, or a file with conflicts, to be staged.
 (defn git-fits? (item how)
   (let ((section (get item :section)))
-    (and (member? (get item :kind) '(file hunk line))
-         (or (= section (git-how-section how))
+    (and (member? (get item :kind) '(dir file hunk line))
+         (or (= section 'changes)
              (and (= how 'stage) (= section 'conflicts))))))
 
 ; What to ask of git to do `how` ('stage, 'unstage or 'discard) to a
-; whole file.
+; whole file; nil if there is nothing of it to do that to.
 (defn git-file-request (file how)
-  (cond ((= how 'stage) (list 'stage (get file :file)))
-        ((= how 'unstage) (list 'unstage (get file :file)))
+  (cond ((= how 'stage)
+         (when (or (get file :unstaged) (get file :conflicted))
+           (list 'stage (get file :file))))
+        ((= how 'unstage) (when (get file :staged) (list 'unstage (get file :file))))
         (true (list 'discard file))))
-
-; And to some lines of its diff, from `from` up to but not `to`.
-(defn git-lines-request (root item from to how)
-  (list 'apply (git-diff-of root item) from to how))
 
 ; The diff the line of a diff is counted in.
 (defn git-diff-of (root item)
   (or (get item :diff)
-      (get (git-of root :diffs) (git-key (get item :section) (get item :file)))))
+      (git-kept-diff (get (git-of root :diffs) (git-key (get item :section) (get item :file))))))
+
+; Of a file's changes, the diff that `how` is done with: that of what is
+; staged to unstage, else that of what is not.
+(defn git-side-of (how) (if (= how 'unstage) 'staged 'unstaged))
+
+; The lines of that diff for the lines `ats` of the one from HEAD: those
+; of them that are on that side, and the lines that go with them.
+(defn git-change-lines-at (changes how ats)
+  (let ((side (git-side-of how)))
+    (apply append
+      (map (fn (line)
+             (when (and (member? (first line) ats) (= (nth 1 line) side))
+               (nth 2 line)))
+           (get changes :lines)))))
+
+; And for the whole hunks that start at the lines `froms`.
+(defn git-change-hunks-at (changes how froms)
+  (apply append
+    (map (fn (from)
+           (let ((hunk (git-change-hunk changes from)))
+             (when hunk (get hunk (if (= how 'unstage) :unstage :stage)))))
+         froms)))
+
+; What to ask of git for some lines of a file's changes, the lines chosen
+; or (not `exact`) their hunks; nil for none of them `how` is for.
+(defn git-change-request (mine how exact)
+  (let ((changes (get (first mine) :changes))
+        (chosen (if exact
+                    (git-change-lines-at changes how
+                      ; A row of a diff side by side is two lines of it.
+                      (apply append
+                             (map (fn (other)
+                                    (or (get other :ats) (list (get other :at (get other :from)))))
+                                  mine)))
+                    (git-change-hunks-at changes how
+                      (map (fn (other) (get other :from)) mine)))))
+    (when (and changes chosen)
+      (list 'apply (get changes (if (= how 'unstage) :staged :unstaged)) chosen how))))
 
 ; What to ask of git for the lines chosen, a request for each file with
-; any: a file whose own line is among them whole, and of another only
-; the lines of its diff that are. In normal mode, a line of a diff is
-; its whole hunk.
+; any: a file whose own line is among them whole (or each file of a
+; folder), and of another only the lines of its diff that are. In normal
+; mode, a line of a diff is its whole hunk. Nothing for what there is
+; nothing of to do `how` to.
 (defn git-requests (root items how exact)
   (let ((requests nil)
-        (done nil))
+        (done nil)
+        (add (fn (request) (when request (set! requests (cons request requests))))))
     (map (fn (item)
-           (let ((path (get (get item :file) :file)))
-             (when (and (git-fits? item how) (not (member? path done)))
-               (set! done (cons path done))
-               (let ((mine (filter (fn (other)
-                                     (and (git-fits? other how)
-                                          (= (get (get other :file) :file) path)))
-                                   items))
-                     (whole (find-index (fn (other) (= (get other :kind) 'file)) mine))
-                     ; Where in the diff each of the lines is: a row of a
-                     ; diff side by side has two.
-                     (ats (apply append
-                                 (map (fn (other)
-                                        (or (get other :ats)
-                                            (list (get other :at (get other :from)))))
-                                      mine))))
-                 (set! requests
-                       (cons (cond (whole (git-file-request (get item :file) how))
-                                   (exact (list 'apply (git-diff-of root item) ats how))
-                                   (true (git-lines-request root item
-                                           (get item :from) (get item :to) how)))
-                             requests))))))
+           (cond
+             ((not (git-fits? item how)) nil)
+             ((= (get item :kind) 'dir)
+              (map (fn (file)
+                     (unless (member? (get file :file) done)
+                       (set! done (cons (get file :file) done))
+                       (add (git-file-request file how))))
+                   (get item :files)))
+             (true
+              (let ((path (get (get item :file) :file)))
+                (unless (member? path done)
+                  (set! done (cons path done))
+                  (let ((mine (filter (fn (other)
+                                        (and (git-fits? other how)
+                                             (= (get (get other :file) :file) path)))
+                                      items))
+                        (whole (find-index (fn (other) (= (get other :kind) 'file)) mine)))
+                    (add (if whole
+                             (git-file-request (get item :file) how)
+                             (git-change-request mine how exact)))))))))
          items)
     (reverse requests)))
 
 (defn git-say-change (items exact)
   (let ((item (first (filter (fn (item) (get item :file)) items)))
         (name (get (get item :file) :file))
-        (files (length (filter (fn (item) (= (get item :kind) 'file)) items))))
-    (cond ((> files 1) (str "the changes to " files " files"))
-          ((= files 1) (str "every change to " name))
-          (exact (str "the lines selected of " name))
-          (true (str "this hunk of " name)))))
+        (files (length (apply append
+                              (map (fn (item)
+                                     (cond ((= (get item :kind) 'file) (list item))
+                                           ((= (get item :kind) 'dir) (get item :files))))
+                                   items)))))
+    (cond ((> files 1) (str "every change to " files " files, staged or not"))
+          ((= files 1)
+           (str "every change to "
+                (or name (get (first (get (first items) :files)) :file))
+                ", staged or not"))
+          (exact (str "what is not staged of the lines selected of " name))
+          (true (str "what is not staged of this hunk of " name)))))
 
 ; Stage, unstage or discard what the cursor is on, or what is selected.
 (defn git-change-lines (root how)
@@ -1266,8 +1474,8 @@
     (when exact (feed-keys "<Esc>"))
     (cond
       ((nil? requests)
-       (message (cond ((= how 'stage) "Nothing here to stage: s is for what is not staged")
-                      ((= how 'unstage) "Nothing here to unstage: u is for what is staged")
+       (message (cond ((= how 'stage) "Nothing here to stage: it is staged already")
+                      ((= how 'unstage) "Nothing here to unstage: none of it is staged")
                       (true "Nothing here to discard: x is for what is not staged"))))
       ((and (= how 'discard)
             (find-index (fn (item)
@@ -1291,22 +1499,44 @@
       (git-do root "stage" (list 'stage-all))))
 
 (git-change "git.stage"
-  "Stage the file, the hunk or the lines selected; on its heading, everything"
+  "Stage the file, the folder, the hunk or the lines selected; on its heading, everything"
   (fn (root item)
     (if (and (= (get item :kind) 'heading) (not (git-visual?)))
-        (if (= (get item :section) 'unstaged)
-            (git-stage-all root)
-            (message "Nothing here to stage: s is for what is not staged"))
+        (cond ((not (= (get item :section) 'changes))
+               (message "Nothing here to stage: s is for a change"))
+              ((git-files-in root 'unstaged) (git-stage-all root))
+              (true (message "Nothing is left to stage")))
         (git-change-lines root 'stage))))
 
 (git-change "git.unstage"
-  "Unstage the file, the hunk or the lines selected; on its heading, everything"
+  "Unstage the file, the folder, the hunk or the lines selected; on its heading, everything"
   (fn (root item)
     (if (and (= (get item :kind) 'heading) (not (git-visual?)))
-        (if (= (get item :section) 'staged)
-            (git-do root "unstage" (list 'unstage-all))
-            (message "Nothing here to unstage: u is for what is staged"))
+        (cond ((not (= (get item :section) 'changes))
+               (message "Nothing here to unstage: u is for a change"))
+              ((git-files-in root 'staged) (git-do root "unstage" (list 'unstage-all)))
+              (true (message "Nothing is staged")))
         (git-change-lines root 'unstage))))
+
+; A box checked is what is staged: - checks it, staging what is not
+; staged of it, or, if all of it is, unchecks it.
+(git-change "git.toggle_stage"
+  "Stage what is not staged of the file, the folder, the hunk or the lines; or else unstage them"
+  (fn (root item)
+    (let ((exact (git-visual?))
+          (items (git-items-chosen root))
+          (staging (git-requests root items 'stage exact))
+          (unstaging (unless staging (git-requests root items 'unstage exact))))
+      (when exact (feed-keys "<Esc>"))
+      (cond
+        ((and (= (get item :kind) 'heading) (not exact))
+         (cond ((not (= (get item :section) 'changes))
+                (message "- is for a change: it stages it, or unstages it"))
+               ((git-files-in root 'unstaged) (git-stage-all root))
+               (true (git-do root "unstage" (list 'unstage-all)))))
+        (staging (apply git-do (append (list root "stage") staging)))
+        (unstaging (apply git-do (append (list root "unstage") unstaging)))
+        (true (message "Nothing here to stage or unstage"))))))
 
 (git-change "git.stage_all" "Stage everything but the files with conflicts"
   (fn (root item)
@@ -1559,48 +1789,132 @@
 
 (defn git-message-tab (root) (str "git commit: " root))
 
-(defn git-staged-notes (root)
-  (map (fn (file) (str "  " (get file :index) " " (get file :file)))
-       (git-files-in root 'staged)))
+; -- the message, in a pane below the tab
 
-; Ask for a message in a pane below, and commit with it: `how` is 'commit
-; or 'amend.
-(defn git-write-message (root how text)
-  (run "workspace.split_down")
-  (git-write (git-message-tab root) (or (git-of root :draft) text)
-    (append
-      (list (if (= how 'amend)
-                "The message of the last commit, to change: :w amends it."
-                "The message of the commit: :w commits.")
-            "Closing the tab gives it up. Lines that start with # are left out."
-            ""
-            (str "On " (get (git-of root :head) :name) ", staged:"))
-      (or (git-staged-notes root) (list "  nothing")))
-    (fn (message-text)
-      (if (= message-text "")
-          (message "No message, no commit")
-          (do (git-close-tab (git-message-tab root))
-              ; Kept until git has taken it.
-              (git-set root :draft message-text)
-              (apply git
-                (list how message-text
-                  (fn (output problem)
-                    (unless problem (git-set root :draft nil))
-                    (git-done root (str how) output problem)))))))))
+; cc opens a pane below the tab for the message, which stays when it has
+; been committed with, until it is closed. Its top line says whether :w
+; amends the last commit instead (ca in the tab switches that); lines that
+; start with # are left out.
 
-(git-change "git.commit" "Commit what is staged, with a message written as text"
+(defn git-message-pane (root)
+  (find-index (fn (pane) (= (get pane :scratch) (git-message-tab root))) (panes)))
+
+; Text without the lines that start with #.
+(defn git-message-of (text)
+  (trim (join (filter (fn (line) (not (starts-with? line "#"))) (lines text)) "\n")))
+
+; The message written in the pane, or nil if there is none.
+(defn git-message-written (root)
+  (let ((tab (first (filter (fn (tab) (= (get tab :name) (git-message-tab root)))
+                            (scratch-tabs)))))
+    (when tab (git-message-of (get tab :text)))))
+
+; Make the pane being edited the `n`th of `panes`.
+(defn git-focus-pane (n)
+  (let ((tries (length (panes))))
+    (while (and (> tries 0) (not (= (git-side-pane-at) n)))
+      (run "workspace.next_pane")
+      (set! tries (- tries 1)))))
+
+; Put `text` in the tab of the message, in the pane being edited, with
+; the notes around it.
+(defn git-message-fill (root text)
+  (let ((amend (git-of root :amend))
+        (top (if amend
+                 "# [x] amend: :w puts what is staged into the last commit, with this message"
+                 "# [ ] amend: :w commits what is staged (ca in the tab switches it)"))
+        (bottom "# Lines that start with # are left out; q in the tab closes this too.")
+        (all (str top "\n" text (if (= text "") "" "\n") "\n" bottom))
+        (line 0))
+    (open-scratch (git-message-tab root) all
+                  (fn (written) (git-commit-with root (git-message-of written))))
+    (set-buffer-keys nil)
+    (forget-undo)
+    (set-cursor 2 1)
+    (decorate 'git
+      (filter (fn (mark) mark)
+        (map (fn (text)
+               (set! line (+ line 1))
+               (when (starts-with? text "#")
+                 (list :start (list line 1) :end (list line (+ 1 (length text)))
+                       :color 'muted-foreground)))
+             (lines all))))))
+
+; Show the pane, with the message `then` makes of the one written (or of
+; the one kept from before, or of none): in the pane if it is up, the keys
+; staying where they are; else in a pane split off below the tab, which
+; gets them.
+(defn git-message-show (root then)
+  (let ((pane (git-message-pane root))
+        (written (git-message-written root)))
+    (if pane
+        (with-pane pane (fn () (git-message-fill root (then written))))
+        (do (git-close-tab (git-message-tab root))
+            (run "workspace.split_down")
+            (git-message-fill root (then (or written (git-of root :draft) "")))))))
+
+; Commit, or amend the last commit, with `text`: the pane is emptied
+; once it is done.
+(defn git-commit-with (root text)
+  (let ((how (if (git-of root :amend) 'amend 'commit)))
+    (cond
+      ((= text "") (message "No message, no commit"))
+      ((git-of root :busy) (message "git is still at it: " (git-of root :busy)))
+      ((not (or (= how 'amend) (git-files-in root 'staged) (get (git-of root :head) :doing)))
+       (message "Nothing is staged: s stages what the cursor is on"))
+      (true
+       ; Kept until git has taken it.
+       (git-set root :draft text)
+       (git how text
+         (fn (output problem)
+           (unless problem
+             (git-set root :draft nil)
+             (git-set root :amend false)
+             (let ((pane (git-message-pane root)))
+               (if pane
+                   (with-pane pane (fn () (git-message-fill root "")))
+                   (git-close-tab (git-message-tab root)))))
+           (git-done root (str how) output problem)))))))
+
+; Close the pane, the message kept for the next time: of a commit anew,
+; as the next one is, unless it was to amend the last.
+(defn git-message-close (root)
+  (let ((written (git-message-written root))
+        (pane (git-message-pane root)))
+    (when written
+      (git-set root :draft (unless (or (= written "") (git-of root :amend)) written)))
+    (git-set root :amend false)
+    (if pane
+        (with-pane pane (fn () (git-close-tab-and-pane)))
+        (git-close-tab (git-message-tab root)))))
+
+(git-change "git.commit"
+  "Commit what is staged with the message in the pane below; open the pane, if it has none"
   (fn (root item)
-    (if (or (git-files-in root 'staged) (get (git-of root :head) :doing))
-        (git-write-message root 'commit "")
-        (message "Nothing is staged: s stages what the cursor is on"))))
+    (let ((written (git-message-written root))
+          (pane (git-message-pane root)))
+      (cond
+        ((and pane written (not (= written ""))) (git-commit-with root written))
+        (pane (git-focus-pane pane))
+        ((or (git-of root :amend) (git-files-in root 'staged) (get (git-of root :head) :doing))
+         (git-message-show root (fn (written) written)))
+        (true (message "Nothing is staged: s stages what the cursor is on"))))))
 
-(git-change "git.amend" "Amend the last commit: what is staged goes in, the message to change"
+(git-change "git.amend"
+  "Switch between a new commit and amending the last: its message, if there is none yet"
   (fn (root item)
-    (git 'message "HEAD"
-      (fn (text problem)
-        (if problem
-            (message problem)
-            (git-write-message root 'amend text))))))
+    (if (git-of root :amend)
+        (do (git-set root :amend false)
+            (git-message-show root (fn (written) written))
+            (message ":w commits anew"))
+        (git 'message "HEAD"
+          (fn (text problem)
+            (if problem
+                (message problem)
+                (do (git-set root :amend true)
+                    (git-message-show root
+                      (fn (written) (if (or (nil? written) (= written "")) text written)))
+                    (message ":w amends the last commit"))))))))
 
 (git-change "git.extend" "Put what is staged into the last commit, its message kept"
   (fn (root item)
@@ -2043,7 +2357,7 @@
     "<CR>" "git.open"  "o" "git.open"
     "s" "git.stage"  "S" "git.stage_all"
     "u" "git.unstage"  "U" "git.unstage_all"
-    "x" "git.discard"
+    "x" "git.discard"  "-" "git.toggle_stage"
     "O" "git.take_ours"  "T" "git.take_theirs"
     "a" "git.apply"  "A" "git.pop"
     "cc" "git.commit"  "ca" "git.amend"  "ce" "git.extend"
@@ -2061,12 +2375,12 @@
     "~" "git.read_only"))
 
 (git-keys 'git.visual
-  '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"
+  '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"  "-" "git.toggle_stage"
     "d" "git.read_only"  "c" "git.read_only"  "p" "git.read_only"
     "r" "git.read_only"  "J" "git.read_only"  "~" "git.read_only"))
 
 (git-keys 'git-side
-  '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"
+  '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"  "-" "git.toggle_stage"
     "<CR>" "git.open"  "o" "git.open"
     "gr" "git.refresh"  "q" "git.side_close"
     "]h" "git.next_hunk"  "[h" "git.prev_hunk"
@@ -2080,7 +2394,7 @@
     "J" "git.read_only"  "." "git.read_only"  "~" "git.read_only"))
 
 (git-keys 'git-side.visual
-  '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"
+  '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"  "-" "git.toggle_stage"
     "d" "git.read_only"  "c" "git.read_only"  "p" "git.read_only"
     "r" "git.read_only"  "J" "git.read_only"  "~" "git.read_only"))
 

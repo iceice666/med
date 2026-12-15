@@ -119,7 +119,15 @@ JetBrains 的勾選跟 git 的暫存區（index）是兩回事：沒勾的檔案
     - 暫存：`git status` 找到檔案，拿暫存區對磁碟的 diff，挑出碰到這塊行號的那幾串 `-`/`+`，用 G1 的 `(git 'apply diff lines 'stage)`。沒寫入時用 git 分頁的 y/n popup 先問。
     - `buffer-hunks`、`buffer-hunk`、`revert-hunk` 在文字改過、背景的 diff 還沒算好時當場重算，所以剛打完字、剛存檔（格式化）後拿到的是現在的行。
     - 只認得專案那個 repository（跟 git 分頁一樣）。
-- [ ] **G3 Commit 視窗**：變更區的目錄樹和勾選框（檔案、hunk）；常駐的訊息 pane；amend 切換。
+- [x] **G3 Commit 視窗**：變更區的目錄樹和勾選框（檔案、hunk）；常駐的訊息 pane；amend 切換。
+  - 做成的樣子（2026-12-15）：
+    - Not staged／Staged 兩區換成一個 Changes 區：依資料夾排成樹，只有一個資料夾的資料夾合成一個名稱（`src/git/`）；`tab` 收合資料夾。檔案依路徑排序（`med-git` 的 `status` 現在照路徑排）。
+    - 方框：`[x]` 全部暫存、`[ ]` 都沒有、`[-]` 一部分；資料夾的方框由底下的檔案算。`-` 切換（Q6）：還有沒暫存的就暫存，全部暫存了就取消暫存；在標題上是全部。`s`/`u`/`S`/`U` 照舊。
+    - 檔案底下的 diff 是 HEAD 對磁碟的那一份（Q7），每個 hunk 有方框。新的 `(git 'changes file)` 一次讀三份 diff（HEAD→磁碟、暫存的、沒暫存的），`med_git::Changes` 算出 HEAD→磁碟 diff 的每一行在另外兩份 diff 的哪一行：拿掉的行看暫存 diff 的舊邊（HEAD 行號），加上的行看沒暫存 diff 的新邊（磁碟行號），都不是的就換算到暫存區的行號再找。每一行還帶著它那一串變更裡、HEAD→磁碟 diff 看不到的行（暫存後又在磁碟上改掉的那一行），所以暫存一行時暫存區裡中間那一版也會換掉。`s`/`u`/`x`/`-` 把選到的行換算過去，再用 G1 的 `(git 'apply diff lines how)`。
+    - `x`：檔案和資料夾是所有變更（連暫存的），問的時候會說；hunk 和選取的行只丟掉沒暫存的部分。
+    - 暫存後又在磁碟上改回原樣的變更，HEAD→磁碟的 diff 是空的；檔案是 `[-]`，底下寫「(staged, then put back as it was: u unstages it)」。
+    - 改名的檔案：三份 diff 對不上時，那幾行沒有位置，選到也不會動。
+    - 訊息 pane（Q8）：第一次 `cc` 在 git 分頁下面開；`:w` 或在分頁按 `cc`（已經有訊息時）就 commit，之後 pane 清空留著。第一行 `# [ ] amend`，`ca` 切換，訊息是空的時放入上一個 commit 的訊息。`q` 關 git 分頁時一起關，沒 commit 的訊息留到下次（amend 時不留，關掉後回到新的 commit）；`:q` 只關 pane。已暫存檔案的清單拿掉了，變更區就看得到。
 - [ ] **G4 Log**：parents、`log-graph`；Commits 區塊換成帶圖的 log、`F` 篩選、分批讀取；右側 pane 是 commit 的檔案樹，`enter` 開 G1 的 diff。
 - [ ] **G5 三方合併**：三個 pane、衝突塊的記號、`co`/`ct`/`cb`、`]n`/`[n`、左右跟著捲、解決後 `git add`。
 
@@ -131,4 +139,7 @@ JetBrains 的勾選跟 git 的暫存區（index）是兩回事：沒勾的檔案
 - ~~**Q2** Diff 檢視器第一版唯讀，`o` 到檔案去改？~~ 決定：唯讀（2026-12-15）。
 - ~~**Q3** Log 開成另一個分頁，還是取代 Commits 區塊？~~ 決定：取代 git 分頁的 Commits 區塊（2026-12-15），見 D3。
 - ~~**Q4** 合併用 `co`/`ct`/`cb`？~~ 決定：用（2026-12-15）。編輯器的 hunk 用 `<Space>hp`/`hs`/`hr`。
+- ~~**Q6** git 分頁裡 `space` 是 leader（`space g`、`space b`），切換勾選用哪個鍵？~~ 決定：`-`，跟 vim-fugitive 一樣（2026-12-15）。`s`/`u`/`S`/`U` 照舊。
+- ~~**Q7** 一個「變更」區時，檔案底下的 diff？~~ 決定：一份 HEAD 對磁碟的 diff，每個 hunk 有 `[x]`/`[-]`/`[ ]`，由暫存區的 diff 和沒暫存的 diff 算出來（2026-12-15）。
+- ~~**Q8** 訊息 pane 什麼時候開？~~ 決定：第一次 `cc` 開，commit 之後還開著，直到關掉（2026-12-15）。
 - ~~**Q5** 窄的時候改成 unified 的寬度門檻：先定 100 格，在 app 裡看過再調。~~ 決定：維持 100（2026-12-15）。1280px 的視窗裡右側 pane 約 70 格，所以照 git 的寫法顯示；寬的分頁才並排。
