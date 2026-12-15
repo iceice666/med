@@ -174,7 +174,7 @@
   (fn (path) (open-panel-tab 'viewer path :title (path-name path))))
 ```
 
-[`examples/images.mlisp`](../examples/images.mlisp) 就是這樣的看圖工具：側欄列出專案的圖片，每張圖開成一個分頁，用 `+` 和 `-` 縮放。
+[`examples/images.mlisp`](../examples/images.mlisp) 就是這樣的看圖工具：側欄列出專案的圖片，每張圖開成一個分頁，用 `+` 和 `-` 縮放，用 `h` `j` `k` `l` 或滑鼠移動。
 
 ### 程式可以查詢的資訊
 

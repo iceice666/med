@@ -3044,11 +3044,84 @@ fn the_image_viewer_example(cx: &mut TestAppContext) {
     let drawn = cx.debug_bounds(selector).expect("drawn");
     assert_eq!(drawn.size, gpui::size(px(2.), px(1.)));
 
+    // h j k l move a zoomed picture, no further than its edge to the
+    // middle; l and j show more of its right and its bottom.
+    let pan =
+        |cx: &mut VisualTestContext| lisp(&format!("(get images-pans {})", whole("b.png")), cx);
+    lisp(
+        &format!(
+            "(do (set! images-zooms (images-put images-zooms {} 1000)) \
+                 (set! images-pan-step 4))",
+            whole("b.png")
+        ),
+        cx,
+    );
+    // A key draws it again: there and back.
+    keys("k j", cx);
+    assert_eq!(pan(cx), "nil");
+    let middle = cx.debug_bounds(selector).expect("drawn");
+    assert_eq!(middle.size, gpui::size(px(20.), px(10.)));
+    keys("l", cx);
+    assert_eq!(pan(cx), "(-4 0)");
+    keys("j j", cx);
+    assert_eq!(pan(cx), "(-4 -5)");
+    let moved = cx.debug_bounds(selector).expect("drawn");
+    assert_eq!(moved.size, middle.size);
+    assert_eq!(moved.origin, middle.origin + gpui::point(px(-4.), px(-5.)));
+    keys("h k left", cx);
+    assert_eq!(pan(cx), "(4 -1)");
+    // A zoom keeps the middle where it is; fitting it puts it back.
+    keys("=", cx);
+    assert_eq!(pan(cx), "(5 -1)");
+    keys("0", cx);
+    assert_eq!(pan(cx), "nil");
+    // Fitted, there is nothing to move.
+    keys("l", cx);
+    assert_eq!(pan(cx), "nil");
+    keys("1 l", cx);
+    assert_eq!(pan(cx), "(-1 0)");
+
+    // The trackpad and a drag move it too, the way they go.
+    let pan_is = |expected: &str, cx: &mut VisualTestContext| {
+        let path = whole("b.png");
+        lisp(&format!("(= (get images-pans {path}) '{expected})"), cx) == "true"
+    };
+    lisp(
+        &format!(
+            "(set! images-zooms (images-put images-zooms {} 1000))",
+            whole("b.png")
+        ),
+        cx,
+    );
+    keys("h", cx);
+    assert_eq!(pan(cx), "(3 0)");
+    let at = cx.debug_bounds(selector).expect("drawn").center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(2.5), px(-1.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(pan_is("(5.5 -1)", cx), "{}", pan(cx));
+    let none = gpui::Modifiers::none();
+    let left = gpui::MouseButton::Left;
+    cx.simulate_mouse_down(at, left, none);
+    cx.simulate_mouse_move(at + gpui::point(px(-3.), px(2.)), left, none);
+    cx.simulate_mouse_move(at + gpui::point(px(-5.), px(4.)), left, none);
+    cx.simulate_mouse_up(at + gpui::point(px(-5.), px(4.)), left, none);
+    cx.run_until_parked();
+    assert!(pan_is("(0.5 3)", cx), "{}", pan(cx));
+    // With the button up the pointer moves it no more.
+    cx.simulate_mouse_move(at, None, none);
+    cx.run_until_parked();
+    assert!(pan_is("(0.5 3)", cx), "{}", pan(cx));
+
     // q closes it, and what was kept for it goes.
     keys("q", cx);
     assert_eq!(tab_titles(&ws, cx).len(), 1);
     assert_eq!(lisp("images-zooms", cx), "nil");
     assert_eq!(lisp("images-sizes", cx), "nil");
+    assert_eq!(lisp("images-pans", cx), "nil");
 
     // :e of a picture opens its tab too, the same one as from the list;
     // t there opens it as text.

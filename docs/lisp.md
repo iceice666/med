@@ -347,7 +347,7 @@ tab it is run in was opened with, if that is a path.
 
 [`examples/images.mlisp`](../examples/images.mlisp) is such a viewer:
 the project's pictures in a sidebar, and a tab for each, zoomed with `+`
-and `-`.
+and `-` and moved with `h` `j` `k` `l` or the mouse.
 
 ### What a program can find out
 

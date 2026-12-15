@@ -9,7 +9,11 @@
 ;
 ; In a picture's tab: + and - zoom, 0 fits the picture to the tab, 1
 ; shows it as large as it is, t opens the file as text (an SVG, say), q
-; closes the tab. A picture larger than its tab is cut off at its edges.
+; closes the tab. A picture larger than its tab is cut off at its edges;
+; h j k l and the arrow keys move it, to see more of its left, its
+; bottom, its top or its right (l moves the picture left); so do the
+; trackpad, the mouse wheel and a drag with the mouse, the picture going
+; the way they go. A zoom keeps the same part of it in the middle.
 ; :e of a picture, the file tree's enter and the picker's open it here
 ; too, by `open-with`.
 ;
@@ -18,18 +22,20 @@
 
 (module images
   :description "The project's pictures, in a sidebar and in tabs"
-  :export (images-extensions images-zoom-step))
+  :export (images-extensions images-zoom-step images-pan-step))
 
 ; The files that are pictures, and that :e opens here.
 (def images-extensions
   '("png" "jpg" "jpeg" "gif" "webp" "bmp" "ico" "tif" "tiff" "avif" "svg"))
 
 (def images-zoom-step 125)    ; how much + and - zoom by, in percent
+(def images-pan-step 100)     ; how far h j k l move the picture, in pixels
 
 (def images-files nil)        ; the project's pictures, from its root
 (def images-selected 0)       ; which of them
 (def images-zooms nil)        ; a tab's zoom in percent, by path; none fits it
 (def images-sizes nil)        ; a picture's (width height), by path
+(def images-pans nil)         ; how far a tab's picture is moved, (x y), by path
 
 ; ---- the pictures
 
@@ -119,12 +125,15 @@
 ; ---- a picture's tab
 
 ; The size it is drawn at: as large as it is times its zoom, or fitted to
-; the tab with no zoom (or no size known, as for one on the web).
-(defn images-picture (path zoom size)
+; the tab with no zoom (or no size known, as for one on the web). Zoomed,
+; it is moved from the middle by its pan.
+(defn images-picture (path zoom size pan)
   (if (and zoom size)
       (image path :width (/ (* zoom (first size)) 100)
                   :height (/ (* zoom (nth 1 size)) 100)
-             :shrink false)
+             :shrink false
+             :offset-x (when pan (first pan))
+             :offset-y (when pan (nth 1 pan)))
       (image path :width 'full :height 'full :fit 'scale-down)))
 
 (defpanel 'image :at 'tab
@@ -134,21 +143,51 @@
           (size (get images-sizes path)))
       (col :width 'full :height 'full :bg 'background :color 'foreground
         (col :grow true :align 'center :justify 'center :clip true
-          (images-picture path zoom size))
+             :on-scroll (fn (dx dy) (images-pan-path path dx dy))
+             :on-drag (fn (dx dy) (images-pan-path path dx dy))
+          (images-picture path zoom size (get images-pans path)))
         (row :height 24 :shrink false :padding-x 8 :gap 16 :align 'center
              :border-top 1 :border-color 'border :nowrap true :clip true
              :color 'muted-foreground
           (text (if size (str (first size) " × " (nth 1 size)) "size unknown"))
           (text (if zoom (str zoom "%") "fit"))
-          (text "+/- zoom  0 fit  1 actual size  t as text  q close"))))))
+          (text "+/- zoom  0 fit  1 actual size  hjkl or drag move  t as text  q close"))))))
 
 ; The picture of the tab the key was typed in.
 (defn images-tab-path () (get (panel-tab) :arg))
 
+(defn images-clamp (value limit) (max (- 0 limit) (min limit value)))
+
+; Moves the picture to (x y) from the middle, no further than to have its
+; edge in the middle of the tab: the tab's size is not known here. Fitted,
+; it is not moved.
+(defn images-set-pan (path x y)
+  (let ((zoom (get images-zooms path))
+        (size (get images-sizes path)))
+    (let ((x (if (and zoom size) (images-clamp x (/ (* zoom (first size)) 200)) 0))
+          (y (if (and zoom size) (images-clamp y (/ (* zoom (nth 1 size)) 200)) 0)))
+      (set! images-pans
+            (if (and (= x 0) (= y 0))
+                (images-drop images-pans path)
+                (images-put images-pans path (list x y)))))))
+
+; A zoom keeps the part in the middle where it is; fitting it puts it back.
 (defn images-set-zoom (zoom)
-  (let ((path (images-tab-path)))
+  (let ((path (images-tab-path))
+        (old (get images-zooms path))
+        (pan (get images-pans path)))
     (set! images-zooms
-          (if zoom (images-put images-zooms path zoom) (images-drop images-zooms path)))))
+          (if zoom (images-put images-zooms path zoom) (images-drop images-zooms path)))
+    (if (and zoom old pan)
+        (images-set-pan path (/ (* (first pan) zoom) old) (/ (* (nth 1 pan) zoom) old))
+        (set! images-pans (images-drop images-pans path)))))
+
+; Moves the picture by (dx dy) more.
+(defn images-pan-path (path dx dy)
+  (let ((pan (or (get images-pans path) '(0 0))))
+    (images-set-pan path (+ (first pan) dx) (+ (nth 1 pan) dy))))
+
+(defn images-pan (dx dy) (images-pan-path (images-tab-path) dx dy))
 
 ; From fitted, zooming starts from as large as it is.
 (defn images-zoom (by divide-by)
@@ -162,6 +201,14 @@
 (defcommand "images.fit" "Fit the picture to its tab" (fn () (images-set-zoom nil)))
 (defcommand "images.actual_size" "Show the picture as large as it is"
   (fn () (images-set-zoom 100)))
+(defcommand "images.pan_left" "Show more of the picture's left"
+  (fn () (images-pan images-pan-step 0)))
+(defcommand "images.pan_right" "Show more of the picture's right"
+  (fn () (images-pan (- 0 images-pan-step) 0)))
+(defcommand "images.pan_up" "Show more of the picture's top"
+  (fn () (images-pan 0 images-pan-step)))
+(defcommand "images.pan_down" "Show more of the picture's bottom"
+  (fn () (images-pan 0 (- 0 images-pan-step))))
 (defcommand "images.close_tab" "Close the picture's tab"
   (fn () (close-panel-tab (get (panel-tab) :id))))
 
@@ -170,6 +217,7 @@
   (fn (id name path)
     (when (= name "image")
       (set! images-zooms (images-drop images-zooms path))
+      (set! images-pans (images-drop images-pans path))
       (set! images-sizes (images-drop images-sizes path)))))
 
 ; :e of a picture, and the file tree's and the picker's, opens its tab.
@@ -192,6 +240,10 @@
 (images-keys 'image "images.zoom_out" "-")
 (images-keys 'image "images.fit" "0")
 (images-keys 'image "images.actual_size" "1")
+(images-keys 'image "images.pan_left" "h" "<Left>")
+(images-keys 'image "images.pan_down" "j" "<Down>")
+(images-keys 'image "images.pan_up" "k" "<Up>")
+(images-keys 'image "images.pan_right" "l" "<Right>")
 (images-keys 'image "workspace.open_as_text" "t")
 (images-keys 'image "images.close_tab" "q")
 

@@ -50,7 +50,7 @@ commands and its keys:
 | | `enter` / `-` | in a listing: open the line's file or directory / go up |
 | | `i` | in a listing: edit the names, as wdired |
 | `images.mlisp` | `space i` | not loaded by `init.mlisp`: the project's pictures in a sidebar (`j k`, `enter` opens one in a tab, `v` in a pane to the right, `R` refresh, `q` put away) |
-| | `+` `-` / `0` / `1` | in a picture's tab: zoom / fit to the tab / as large as it is; `t` opens the file as text, `q` closes; `:e` of a picture opens it there too |
+| | `+` `-` / `0` / `1` | in a picture's tab: zoom / fit to the tab / as large as it is; `h` `j` `k` `l`, the arrows, the trackpad or a drag move a zoomed picture; `t` opens the file as text, `q` closes; `:e` of a picture opens it there too |
 | `statusline.mlisp` | | the status bar, as a layout to change: the one the window draws without it |
 | `titlebar.mlisp` | | the title bar: what is being edited, the project's directory (a click switches project) and its branch |
 | | click the branch | switch branch (also `:titlebar.branches`) |
