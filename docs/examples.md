@@ -170,11 +170,21 @@ when the files change on disk.
 | `rv`, `rs` `rm` `rh` | reverts the commit; resets to it, soft, mixed or hard (which asks first) |
 | `rc`, `ra`, `rk` | when git stopped in the middle (a rebase, a merge, a cherry-pick, a revert): goes on, gives up (after asking), skips |
 | `p`, `P`, `f` | pull, push, fetch; on a tag, `P` sends that tag |
-| `g r`, `q`, `g ?` | reads the repository again; closes the tab; lists these keys, with `which-key.mlisp` |
+| `g r`, `q`, `g ?` | reads the repository again; closes the tab and the pane at its right; lists these keys, with `which-key.mlisp` |
 
 To stage only some lines of a diff, select them first: `V`, `j`, `s`
 stages those lines and no others, and `u` and `x` go by a selection the
 same way. A selection that has a file's own line is the whole file.
+
+A pane at the right of the tab shows what the cursor is on: a file's
+diff, a commit's changes, a stash's, or those of the commit a branch or
+a tag is at. It follows the cursor once the cursor stays a moment, and
+in a diff on show in the tab it goes to the cursor's hunk. It is text
+with keys of its own: `s`, `u` and `x` there act on its lines as in the
+tab, the file's name standing for the whole file; `enter` opens the
+file at the line; `q` closes the pane. Closing the tab closes it too.
+`(set! git/git-side false)` leaves it out, and `git/git-side-delay` is
+how long the cursor stays before it follows (60 ms).
 
 `cc` and `ca` open the message as text in a pane below, with what is
 staged listed in lines that start with `#`, which are left out. It is

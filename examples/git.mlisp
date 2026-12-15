@@ -71,6 +71,11 @@
 ;   q        close the tab            g ?   all of these keys, with
 ;                                           which-key.mlisp (as init.mlisp has it)
 ;
+; A pane at the right of the tab shows what the cursor is on: the file's
+; diff, the commit's changes, the stash's. s u x act on its lines as in
+; the tab, enter opens the file, q closes the pane. (set! git/git-side
+; false) leaves it out.
+;
 ; space b, in a file, puts who last changed each of its lines in a tab:
 ; the commit and its day before each line, the author and what the
 ; commit says after the first line of each run. In the tab of the
@@ -86,11 +91,13 @@
 
 (module git
   :description "The repository as text: changes, branches, commits and stashes"
-  :export (git-log-limit git-diff-limit git-hints git-folded))
+  :export (git-log-limit git-diff-limit git-hints git-folded git-side git-side-delay))
 
 (def git-log-limit 40)      ; how many commits are listed
 (def git-diff-limit 2000)   ; how many lines of one file's diff are shown
 (def git-hints true)        ; false to leave the keys out of the headings
+(def git-side true)         ; false for no pane at the right
+(def git-side-delay 60)     ; how long, in ms, the cursor stays before it follows
 ; The headings with nothing shown under them until tab opens them: of
 ; conflicts, unstaged, staged, stashes, branches, remotes, tags, commits.
 (def git-folded '(remotes tags))
@@ -98,6 +105,7 @@
 (defkeys 'git)         ; the tab of the repository
 (defkeys 'git-view)    ; a commit's changes, or a stash's, in a tab
 (defkeys 'git-blame)   ; who last changed each line of a file, in a tab
+(defkeys 'git-side)    ; the pane at the right of the repository's tab
 
 ; ---- what is kept of each repository
 
@@ -105,8 +113,9 @@
 ; :tags :commits :stashes), the files whose diffs are shown (:open) and those diffs
 ; (:diffs), the headings with nothing shown under them (:folded), the
 ; text the tab was laid out as (:shown), what git is doing (:busy) and
-; said when done (:notice), and a message written but not committed
-; (:draft).
+; said when done (:notice), a message written but not committed
+; (:draft), and what the pane at the right shows (:side-key) and is
+; reading (:side-asked :side-timer).
 (def git-repos nil)
 
 ; A list of names and values, with one of the values changed.
@@ -311,7 +320,7 @@
 ; The lines of a file's diff, from its first hunk on, each as long as it
 ; is. A hunk's first line knows the lines of the diff it is (:from to :to,
 ; counted from 0); so does each line under it, and which one it is itself
-; (:at).
+; (:at). Each knows the diff those are counted in (:diff).
 (defn git-diff-rows (section file diff)
   (let ((all (lines diff))
         (count (length all))
@@ -336,9 +345,9 @@
           (set! shown (+ shown 1))
           (let ((item (if (= at from)
                           (list :kind 'hunk :section section :file file
-                                :from from :to to)
+                                :from from :to to :diff diff)
                           (list :kind 'line :section section :file file
-                                :at at :from from :to to))))
+                                :at at :from from :to to :diff diff))))
             (set! rows
                   (cons (text (str "  " line) :item item :key (git-item-key item)
                               :color (git-diff-color line) :nowrap true)
@@ -493,14 +502,16 @@
 (defn git-update (root)
   (if (git-of root :opening)
       (do (git-set root :opening false)
-          (git-render root nil))
+          (git-render root nil)
+          (git-side-open root))
       (let ((pane (git-pane root)))
         (if pane
-            (with-pane pane
-              (fn ()
-                (if (= (mode) 'normal)
-                    (git-render root nil)
-                    (git-set root :stale true))))
+            (do (with-pane pane
+                  (fn ()
+                    (if (= (mode) 'normal)
+                        (git-render root nil)
+                        (git-set root :stale true))))
+                (git-side-again root))
             (git-set root :stale true)))))
 
 (defn git-catch-up ()
@@ -510,6 +521,205 @@
 
 (add-hook 'buffer-entered (fn (path) (git-catch-up)))
 (add-hook 'mode-changed (fn (mode) (git-catch-up)))
+
+; ---- the pane at the right
+
+; At the right of the tab, a pane shows what the cursor is on: a file's
+; diff, a commit's changes, a stash's, those of the commit a branch or a
+; tag is at. It follows the cursor, once the cursor stays a moment, and
+; has keys of its own: s u x on its lines as in the tab, enter to open
+; the file, q to close the pane.
+
+(defn git-side-tab (root) (str "git side: " root))
+
+; The root of the repository whose pane at the right is being edited.
+(defn git-side-here ()
+  (let ((root (project-root)))
+    (when (and root (= (scratch-name) (git-side-tab root))) root)))
+
+(defn git-side-pane (root)
+  (find-index (fn (pane) (= (get pane :scratch) (git-side-tab root))) (panes)))
+
+; What the pane shows for a thing: what it is called (:title), what git
+; is asked for it (:request) or what is said instead (:note), and what
+; tells it from others (:key); nil for nothing.
+(defn git-side-subject (item)
+  (let ((file (get item :file))
+        (section (get item :section))
+        (commit (git-commit-of item))
+        (stash (get item :stash))
+        (revision (git-revision item)))
+    (cond
+      ((and file (= section 'conflicts))
+       (list :key (str "conflicts:" (get file :file)) :title (get file :file)
+             :note "Both sides changed it: enter opens the file"))
+      (file
+       (list :key (str "diff:" (git-key section file)) :section section :file file
+             :title (str (if (= section 'staged) "Staged: " "Not staged: ")
+                         (get file :file))
+             :request (list 'diff file (= section 'staged))))
+      (commit
+       (list :key (str "show:" (get commit :hash))
+             :title (str "commit " (get commit :short) " " (get commit :subject))
+             :request (list 'show (get commit :hash))))
+      (stash
+       (list :key (str "stash:" (get stash :index))
+             :title (str "stash@{" (get stash :index) "} " (get stash :message))
+             :request (list 'stash-show (get stash :index))))
+      (revision
+       (list :key (str "show:" revision) :title (git-say-revision item)
+             :request (list 'show revision)))
+      (true nil))))
+
+; A file's diff is laid out as under it in the tab, its lines things the
+; keys act on, and so is its name: s on it stages the whole file.
+(defn git-side-layout (subject said)
+  (let ((file (get subject :file))
+        (section (get subject :section))
+        (title (text (get subject :title) :color 'info :truncate true)))
+    (cond
+      ((get subject :note)
+       (col title (text "") (git-note (get subject :note))))
+      (file
+       (let ((item (list :kind 'file :section section :file file)))
+         (col (row :item item :key (git-item-key item) title)
+              (git-diff-rows section file said))))
+      (true
+       (col title
+            (text "")
+            (map (fn (line) (text line :color (git-diff-color line) :nowrap true))
+                 (git-take git-diff-limit (lines said))))))))
+
+; Draw it in the pane: drawn again, the cursor on the line it was on, as
+; render-view keeps it; else on the line of the tab's thing, or at the
+; top. What it was drawn from is kept, to draw it again if the text is
+; changed.
+(defn git-side-draw (root subject said item)
+  (let ((pane (git-side-pane root))
+        (again (= (get subject :key) (git-of root :side-shown))))
+    (when pane
+      (git-set root :side-shown (get subject :key))
+      (with-pane pane
+        (fn () (git-side-lay-out root subject said item again))))))
+
+; In the pane.
+(defn git-side-lay-out (root subject said item again)
+  (render-view (git-side-layout subject said))
+  (git-set root :side-drawn (list :subject subject :said said :text (buffer-text)))
+  (unless again
+    (let ((place (when (get item :kind) (view-place (git-item-key item)))))
+      (if place
+          (set-cursor (first place) (nth 1 place))
+          (set-cursor 1 1)))))
+
+; If the pane's text is not as it was drawn, draw it again: the keys go
+; by what each line was.
+(defn git-side-intact (root)
+  (let ((drawn (git-of root :side-drawn)))
+    (when (and drawn (not (= (buffer-text) (get drawn :text))))
+      (git-side-lay-out root (get drawn :subject) (get drawn :said) nil true))))
+
+; Only the last one asked for is drawn.
+(defn git-side-read (root subject item)
+  (let ((asked (+ 1 (git-of root :side-asked 0))))
+    (git-set root :side-asked asked)
+    (if (get subject :note)
+        (git-side-draw root subject nil item)
+        (apply git
+          (append (get subject :request)
+                  (list (fn (said problem)
+                          (when (= asked (git-of root :side-asked))
+                            (git-side-draw root subject (or said problem "") item)))))))))
+
+; The cursor of the tab moved to `item`: in the diff on show, the pane
+; goes to its line; else it shows the thing, once the cursor stays.
+(defn git-side-follow (root item force)
+  (let ((subject (git-side-subject item))
+        (key (get subject :key)))
+    (cond
+      ((nil? subject) nil)
+      ((and (not force) (= key (git-of root :side-key)))
+       (git-side-scroll root item))
+      (true
+       (git-set root :side-key key)
+       (cancel (git-of root :side-timer))
+       (if (> git-side-delay 0)
+           (git-set root :side-timer
+                    (after git-side-delay (fn () (git-side-read root subject item))))
+           (git-side-read root subject item))))))
+
+(defn git-side-scroll (root item)
+  (let ((pane (git-side-pane root)))
+    (when (and pane (member? (get item :kind) '(file hunk line)))
+      (with-pane pane
+        (fn ()
+          (let ((place (view-place (git-item-key item))))
+            (when place (set-cursor (first place) (nth 1 place)))))))))
+
+; Git was read again: what the tab's cursor is on is read again too.
+(defn git-side-again (root)
+  (let ((pane (git-pane root)))
+    (when (and pane (git-side-pane root))
+      (git-side-follow root (with-pane pane (fn () (view-item))) true))))
+
+; Split the pane of the tab, which keeps the keys.
+(defn git-side-open (root)
+  (when (and git-side (not (git-side-pane root)))
+    (run "workspace.split_right")
+    (open-scratch (git-side-tab root))
+    (set-buffer-keys '(git-side))
+    (render-view (text ""))
+    (run "workspace.pane_left")
+    (git-set root :side-key nil)
+    (git-set root :side-shown nil)
+    (git-side-follow root (view-item) true)))
+
+; Close it, and its pane if nothing else is in it.
+(defn git-side-close (root)
+  (cancel (git-of root :side-timer))
+  (git-set root :side-key nil)
+  (git-set root :side-shown nil)
+  (git-set root :side-drawn nil)
+  (let ((close (fn ()
+                 (run "workspace.close_tab!")
+                 (let ((now (nth (git-side-pane-at) (panes))))
+                   (unless (or (get now :scratch) (get now :path)
+                               (get now :terminal) (get now :panel))
+                     (run "workspace.close_pane")))))
+        (pane (git-side-pane root)))
+    (cond ((git-side-here) (close))
+          (pane (with-pane pane close)))))
+
+; Which of `panes` is the one being edited.
+(defn git-side-pane-at ()
+  (find-index (fn (pane) (get pane :focused)) (panes)))
+
+; Close the tab of the repository, and the pane at its right.
+(defn git-close (root)
+  (git-side-close root)
+  (let ((pane (git-pane root)))
+    ; Not from another pane: that pane would have the keys back, and the
+    ; tab, once closed, cannot.
+    (cond ((git-here) (run "workspace.close_tab"))
+          (pane (with-pane pane (fn () (run "workspace.close_tab")))))))
+
+(add-hook 'cursor-moved
+  (fn ()
+    (let ((root (git-here)))
+      (when (and root (git-side-pane root))
+        (git-side-follow root (view-item) false)))))
+
+; The tab closed some other way (:q): the pane at its right goes too.
+(add-hook 'buffer-entered
+  (fn (path)
+    (let ((root (project-root)))
+      (when (and root (not (git-side-here)) (not (git-tab? root)) (git-side-pane root))
+        (git-side-close root)))))
+
+(defcommand "git.side_close" "Close the pane at the right of the repository's tab"
+  (fn ()
+    (let ((root (git-side-here)))
+      (if root (git-side-close root) (run "workspace.close_tab")))))
 
 ; ---- reading the repository
 
@@ -663,7 +873,7 @@
 (defcommand "git.toggle" "Open the tab of the repository, or close it"
   (fn ()
     (let ((root (project-root)))
-      (cond ((git-here) (run "workspace.close_tab"))
+      (cond ((or (git-here) (git-side-here)) (git-close root))
             (root (git-open root))
             (true (message "There is no project to ask git about"))))))
 
@@ -675,13 +885,16 @@
     (unless (or (= text shown) (= text (str shown "\n")))
       (git-render root nil))))
 
-; A command of the tab: `action` gets the root and the line's item.
+; A command of the tab, or of the pane at its right: `action` gets the
+; root and the line's item.
 (defn git-command (name description action)
   (defcommand name description
     (fn ()
-      (let ((root (git-here)))
+      (let ((root (or (git-here) (git-side-here))))
         (if root
-            (do (unless (git-visual?) (git-intact root))
+            (do (cond ((git-visual?) nil)
+                      ((git-side-here) (git-side-intact root))
+                      (true (git-intact root)))
                 (action root (view-item)))
             (message "This is for the tab of the repository: space g opens it"))))))
 
@@ -716,7 +929,7 @@
   (fn (root item) (git-refresh root)))
 
 (git-command "git.close" "Close the tab of the repository"
-  (fn (root item) (run "workspace.close_tab")))
+  (fn (root item) (git-close root)))
 
 (git-command "git.read_only" "Say that the text is not to be edited"
   (fn (root item) (message "This text is git's, not to be edited: g? lists the keys")))
@@ -776,9 +989,12 @@
 
 ; And to some lines of its diff, from `from` up to but not `to`.
 (defn git-lines-request (root item from to how)
-  (list 'apply
-        (get (git-of root :diffs) (git-key (get item :section) (get item :file)))
-        from to how))
+  (list 'apply (git-diff-of root item) from to how))
+
+; The diff the line of a diff is counted in.
+(defn git-diff-of (root item)
+  (or (get item :diff)
+      (get (git-of root :diffs) (git-key (get item :section) (get item :file)))))
 
 ; What to ask of git for the lines chosen, a request for each file with
 ; any: a file whose own line is among them whole, and of another only
@@ -941,7 +1157,7 @@
 
 ; Where in its file the cursor's line of a diff is.
 (defn git-item-line (root item)
-  (let ((diff (get (git-of root :diffs) (git-key (get item :section) (get item :file))))
+  (let ((diff (git-diff-of root item))
         (from (get item :from))
         (at (get item :at from))
         (all (lines (or diff "")))
@@ -1011,6 +1227,8 @@
         ; The branch here that follows it, made if there is none.
         (remote (git-do root "checkout" (list 'track (get remote :name))))
         ((= kind 'heading) (git-fold root (get item :section)))
+        ; A commit's text at the right: the file of its diff.
+        ((git-side-here) (run "git.view_open"))
         (true (message "Nothing to open here"))))))
 
 ; In a tab of a commit's changes: the file and the line the cursor's
@@ -1460,6 +1678,24 @@
     "~" "git.read_only"))
 
 (git-keys 'git.visual
+  '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"
+    "d" "git.read_only"  "c" "git.read_only"  "p" "git.read_only"
+    "r" "git.read_only"  "J" "git.read_only"  "~" "git.read_only"))
+
+(git-keys 'git-side
+  '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"
+    "<CR>" "git.open"  "o" "git.open"
+    "gr" "git.refresh"  "q" "git.side_close"
+    ; Vim's edits: none of them are the pane's.
+    "i" "git.read_only"  "I" "git.read_only"  "a" "git.read_only"
+    "A" "git.read_only"  "O" "git.read_only"
+    "d" "git.read_only"  "D" "git.read_only"  "c" "git.read_only"
+    "C" "git.read_only"  "r" "git.read_only"  "R" "git.read_only"
+    "S" "git.read_only"  "U" "git.read_only"
+    "p" "git.read_only"  "P" "git.read_only"  "X" "git.read_only"
+    "J" "git.read_only"  "." "git.read_only"  "~" "git.read_only"))
+
+(git-keys 'git-side.visual
   '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"
     "d" "git.read_only"  "c" "git.read_only"  "p" "git.read_only"
     "r" "git.read_only"  "J" "git.read_only"  "~" "git.read_only"))

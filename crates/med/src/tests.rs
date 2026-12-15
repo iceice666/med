@@ -81,6 +81,8 @@ const KEYS: &str = include_str!("../../../examples/keys.mlisp");
 const TREE: &str = include_str!("../../../examples/tree.mlisp");
 const PICKER: &str = include_str!("../../../examples/picker.mlisp");
 const GIT: &str = include_str!("../../../examples/git.mlisp");
+/// The git tab without the pane at its right, for what is not about it.
+const NO_SIDE: &str = "(set! git-side false)";
 const WHICH_KEY: &str = include_str!("../../../examples/which-key.mlisp");
 const TODO: &str = include_str!("../../../examples/todo.mlisp");
 const DIRED: &str = include_str!("../../../examples/dired.mlisp");
@@ -6754,6 +6756,121 @@ fn has_line(ws: &Entity<Workspace>, line: &str, cx: &mut VisualTestContext) -> b
     line_of(ws, None, line, cx).is_some()
 }
 
+/// A pane at the right of the git tab shows what its cursor is on, and its
+/// keys stage from there.
+#[gpui::test]
+fn shows_what_the_cursor_is_on_beside_the_git_tab(cx: &mut TestAppContext) {
+    let long: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    let project = Project::new(&[("a.txt", long.as_str()), ("b.txt", "b\n")]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    let changed = long
+        .replace("line 2\n", "line TWO\n")
+        .replace("line 19\n", "line NINETEEN\n");
+    fs::write(project.path("a.txt"), &changed).unwrap();
+    fs::write(project.path("b.txt"), "b\nbee\n").unwrap();
+    let staged = || {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project.0)
+            .args(["show", ":a.txt"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let (ws, cx) = open_with(&[GIT, "(set! git-side-delay 0)"], &project, &["a.txt"], cx);
+    let tab = format!("\"git: {}\"", project.0.display());
+    let side_tab = format!("\"git side: {}\"", project.0.display());
+    let busy = format!("(git-of \"{}\" :busy)", project.0.display());
+    let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
+    let side =
+        |cx: &mut VisualTestContext| eval_here(&ws, "(with-pane 1 (fn () (buffer-text)))", cx);
+
+    // The tab opens with a pane at its right, the keys staying in the tab,
+    // and that pane shows the diff of the file the cursor is on.
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (2)", cx)));
+    assert_eq!(eval_here(&ws, "(length (panes))", cx), "2");
+    assert_eq!(eval_here(&ws, "(scratch-name)", cx), tab);
+    assert_eq!(
+        eval_here(&ws, "(get (nth 1 (panes)) :scratch)", cx),
+        side_tab
+    );
+    assert!(wait_for(cx, |cx| side(cx).starts_with("\"Not staged: a.txt\\n")));
+    let shown = side(cx);
+    assert!(shown.contains("\\n  +line TWO\\n"), "{shown}");
+    assert!(shown.contains("\\n  +line NINETEEN\\n"), "{shown}");
+
+    // It follows the cursor: another file, then a commit.
+    cx.simulate_keystrokes("j");
+    assert!(wait_for(cx, |cx| side(cx).starts_with("\"Not staged: b.txt\\n")));
+    assert!(side(cx).contains("\\n  +bee\\n"), "{}", side(cx));
+    let commit = text(&ws, cx)
+        .lines()
+        .collect::<Vec<_>>()
+        .iter()
+        .rposition(|line| line.contains(" first"))
+        .unwrap();
+    eval_here(&ws, &format!("(set-cursor {} 1)", commit + 1), cx);
+    assert!(wait_for(cx, |cx| side(cx).starts_with("\"commit ")));
+    assert!(side(cx).contains("diff --git"), "{}", side(cx));
+    git_goto(&ws, None, "M a.txt", cx);
+    assert!(wait_for(cx, |cx| side(cx).starts_with("\"Not staged: a.txt\\n")));
+
+    // In it, s stages the hunk the cursor is in and no other; the pane
+    // shows what is left.
+    eval_here(&ws, "(run \"workspace.pane_right\")", cx);
+    assert_eq!(eval_here(&ws, "(scratch-name)", cx), side_tab);
+    let at = text(&ws, cx)
+        .lines()
+        .position(|line| line == "  +line TWO")
+        .unwrap();
+    eval_here(&ws, &format!("(set-cursor {} 1)", at + 1), cx);
+    // Its text is git's: a is not for typing, and what vim's keys change
+    // anyway is drawn again before s goes by it.
+    cx.simulate_keystrokes("a");
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+    cx.simulate_keystrokes("> >");
+    assert!(text(&ws, cx).contains("    +line TWO"), "{}", text(&ws, cx));
+    cx.simulate_keystrokes("s");
+    assert!(wait_for(cx, |_| staged() == long.replace("line 2\n", "line TWO\n")));
+    assert!(wait_for(cx, settled));
+    assert!(wait_for(cx, |cx| !text(&ws, cx).contains("+line TWO")));
+    assert!(
+        text(&ws, cx).contains("  +line NINETEEN"),
+        "{}",
+        text(&ws, cx)
+    );
+    assert_eq!(eval_here(&ws, "(scratch-name)", cx), side_tab);
+
+    // q closes the pane, and the keys go back to the tab.
+    cx.simulate_keystrokes("q");
+    cx.run_until_parked();
+    assert_eq!(eval_here(&ws, "(length (panes))", cx), "1");
+    assert_eq!(eval_here(&ws, "(scratch-name)", cx), tab);
+
+    // space g closes the tab and the pane with it.
+    cx.simulate_keystrokes("space g");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| eval_here(&ws, "(length (panes))", cx) == "2"));
+    assert!(wait_for(cx, |cx| side(cx).starts_with("\"Not staged: a.txt\\n")));
+    cx.simulate_keystrokes("space g");
+    cx.run_until_parked();
+    assert_eq!(eval_here(&ws, "(length (panes))", cx), "1");
+    assert_eq!(tab_titles(&ws, cx), ["a.txt"]);
+
+    // Closed some other way, it takes the pane with it too.
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| eval_here(&ws, "(length (panes))", cx) == "2"));
+    assert!(wait_for(cx, |cx| eval_here(&ws, "(scratch-name)", cx) == tab));
+    eval_here(&ws, "(run \"workspace.close_tab\")", cx);
+    cx.run_until_parked();
+    assert_eq!(eval_here(&ws, "(length (panes))", cx), "1");
+}
+
 #[gpui::test]
 fn stages_and_commits_from_the_git_tab(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "one\n")]);
@@ -6771,7 +6888,7 @@ fn stages_and_commits_from_the_git_tab(cx: &mut TestAppContext) {
             .map(|f| f.code())
     };
 
-    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
     let tab = format!("git: {}", project.0.display());
     // Nothing is going on, and nothing is waiting to be drawn.
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
@@ -6930,7 +7047,7 @@ fn stages_lines_and_shows_commits_from_the_git_tab(cx: &mut TestAppContext) {
     };
     let code = || repo.status().unwrap().first().map(|file| file.code());
 
-    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
     let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
 
@@ -7045,7 +7162,7 @@ fn rebases_and_merges_from_the_git_tab(cx: &mut TestAppContext) {
             .to_string()
     };
 
-    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
     let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
 
@@ -7191,7 +7308,7 @@ fn follows_remotes_and_names_tags_from_the_git_tab(cx: &mut TestAppContext) {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
 
-    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
     let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
     let asked = |cx: &mut VisualTestContext| lisp("(get git-asking :text)", cx);
@@ -7317,7 +7434,7 @@ fn blames_a_file_in_a_tab(cx: &mut TestAppContext) {
     let here =
         |ws: &Entity<Workspace>, cx: &mut VisualTestContext| eval_here(ws, "(scratch-name)", cx);
 
-    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
     // space b in a file: each of its lines with its commit and the day
     // before it, the cursor on the line it was on.
     cx.simulate_keystrokes("j space b");
@@ -7401,7 +7518,7 @@ fn stashes_and_amends_from_the_git_tab(cx: &mut TestAppContext) {
     fs::write(project.path("a.txt"), "one\ntwo\n").unwrap();
     let repo = med_git::Repo::discover(&project.0).unwrap();
 
-    let (ws, cx) = open_with(&[GIT], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
     let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
     cx.simulate_keystrokes("space g");

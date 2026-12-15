@@ -133,7 +133,11 @@ git 分頁的樣子和鍵維持現在的（`s` `u` `x` `tab` `cc`……），只
   - 引擎加了 `Wrap::Overflow`（`:nowrap`）：一行就是一行，超出分頁的右緣也照畫，給 diff 和 blame 的程式碼用，這樣 `y`、`/`、`git-item-line` 看到的都是整行；在右緣以外找 box 時當成右緣那一格。tab 跳到下一個 4 格。
   - 速度：blame 9000 行的檔案（release）原本 38 ms，現在約 130 ms，其中排版 82 ms（taffy 44 ms）。改了兩個地方才到這裡：canvas 每格不再是一個 `String`，每行只畫到有東西的地方；新開的 scratch 分頁先用它蓋過的那個分頁的大小排，不用先照 100 格排一次再重排。
   - 測試：git 的整合測試行為都沒改，只是比對行的方法改成「左邊的字，後面接兩個以上的空白或什麼都沒有」（`is_line`、`left_sides`）；`column_widths` 那個檢查拿掉。
-- [ ] **M4 多欄的 git**：右邊一個 split pane，放用引擎畫的 scratch 分頁，顯示左邊游標所在項目的 diff 或 commit，跟著左邊的游標換；`s`/`u`/`x` 在右邊的 pane 照樣作用在選的行上。關 git 分頁時一起關。
+- [x] **M4 多欄的 git**：右邊一個 split pane，放用引擎畫的 scratch 分頁，顯示左邊游標所在項目的 diff 或 commit，跟著左邊的游標換；`s`/`u`/`x` 在右邊的 pane 照樣作用在選的行上。關 git 分頁時一起關。
+  - 做完（2026-12-15）。右邊的 pane 依游標所在的東西顯示：檔案的 diff、commit / tag / 分支 / remote 分支（`git show`）、stash（`stash show`）。游標停 60 ms（`git-side-delay`）才換，只畫最後一次問的；同一個檔案裡移動只捲到那個 hunk。
+  - diff 的每一行帶著它算位置的那份 diff（`:diff`），所以右邊的 `s`/`u`/`x` 不靠 `:diffs`。檔名那行是整個檔案。
+  - Rust 只改了一處：`with-pane` 裡面發生的改變不再觸發 hook。不然 `cursor-moved` 的 hook 在別的 pane 畫東西，回來時又觸發自己，會無限循環。
+  - `q` 只關右邊；`space g`、`q`（分頁）、`:q` 都會一起關掉右邊。`git-side` 設 false 就不開。
 
 ## 6. 待決定
 
