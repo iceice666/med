@@ -2221,6 +2221,12 @@ impl Editor {
         }
     }
 
+    /// Whether this tab took up the unsaved changes a med that stopped
+    /// left, or kept its own.
+    pub(crate) fn keeps_unsaved(&self) -> bool {
+        self.unsaved.kept
+    }
+
     /// The file's name, for a message.
     fn file_name(&self) -> String {
         self.path

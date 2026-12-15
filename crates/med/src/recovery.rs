@@ -41,9 +41,7 @@ pub(crate) struct Recovery {
 
 impl Recovery {
     pub(crate) fn new(path: PathBuf, base: (usize, u64), text: String, cursor: usize) -> Self {
-        let written = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs());
+        let written = now();
         Self {
             format: FORMAT,
             path,
@@ -134,7 +132,82 @@ pub(crate) fn hold_lock(dir: &Path) -> std::io::Result<()> {
     file.lock()?;
     let _ = LOCK.set(file);
     sweep_locks(dir);
+    sweep_old(dir);
     Ok(())
+}
+
+/// How long changes left behind are kept: a med that has not opened the
+/// file in this long is not going to.
+const MAX_AGE: u64 = 30 * 24 * 60 * 60;
+
+/// The kept texts in `dir`, of this format, with where each is.
+fn all(dir: &Path) -> Vec<(PathBuf, Recovery)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let json = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"));
+    json.filter_map(|path| {
+        let kept: Recovery = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        (kept.format == FORMAT).then_some((path, kept))
+    })
+    .collect()
+}
+
+/// Take away the changes left behind longer ago than [`MAX_AGE`].
+fn sweep_old(dir: &Path) {
+    let now = now();
+    for (path, kept) in all(dir) {
+        if kept.written + MAX_AGE < now && owner(dir, kept.pid) == Owner::Gone {
+            fs::remove_file(path).ok();
+        }
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+/// Changes a med that is gone left of a file.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Left {
+    /// The file, its full path.
+    pub path: PathBuf,
+    /// When they were kept, in seconds since 1970.
+    pub written: u64,
+    /// The line the cursor was on, from 0.
+    pub line: usize,
+    /// The file is not the one they were made to any more: changed or
+    /// gone since. `:recover` takes them all the same.
+    pub stale: bool,
+}
+
+/// The changes meds that are gone left of the files under `root`, by
+/// path.
+pub(crate) fn left(dir: &Path, root: &Path) -> Vec<Left> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut left: Vec<Left> = all(dir)
+        .into_iter()
+        .filter(|(_, kept)| kept.path.starts_with(&root))
+        .filter(|(_, kept)| owner(dir, kept.pid) == Owner::Gone)
+        .map(|(_, kept)| {
+            // As the buffer reads it.
+            let disk = fs::read_to_string(&kept.path).map(|text| text.replace("\r\n", "\n"));
+            let line = kept.text.chars().take(kept.cursor).filter(|&c| c == '\n');
+            Left {
+                stale: !disk.is_ok_and(|text| kept.fits(&text)),
+                line: line.count(),
+                written: kept.written,
+                path: kept.path,
+            }
+        })
+        .collect();
+    left.sort_by(|a, b| a.path.cmp(&b.path));
+    left
 }
 
 /// Take away the locks of the meds that are gone, which they leave
@@ -325,6 +398,53 @@ mod tests {
         File::create(&other).unwrap();
         sweep_locks(&dir.0);
         assert!(!other.exists());
+    }
+
+    /// `text` kept for `file` by a med that is gone, `age` seconds ago.
+    fn left_by_one_gone(state: &Path, file: &Path, base: &str, text: &str, age: u64) {
+        let mut kept = Recovery::new(file.to_path_buf(), id(base), text.into(), text.len());
+        kept.pid = u32::MAX - 9;
+        kept.written -= age;
+        fs::create_dir_all(state).unwrap();
+        fs::write(path_for(state, file), serde_json::to_vec(&kept).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_was_left_is_listed_by_project() {
+        let dir = Dir::new();
+        let state = dir.0.join("recovery");
+        let project = dir.0.join("project");
+        fs::create_dir_all(project.join("src")).unwrap();
+        let (a, b) = (project.join("src/a.txt"), project.join("b.txt"));
+        fs::write(&a, "old\r\n").unwrap();
+        fs::write(&b, "changed since\n").unwrap();
+        left_by_one_gone(&state, &a, "old\n", "old\nnew\n", 60);
+        left_by_one_gone(&state, &b, "old\n", "new\n", 60);
+        // Of another project, and of this med, still running.
+        left_by_one_gone(&state, &dir.0.join("c.txt"), "", "new\n", 60);
+        let ours = Recovery::new(project.join("d.txt"), id(""), "new\n".into(), 0);
+        Keeper::default().write(0, &state, &ours);
+
+        let left = left(&state, &project);
+        let paths: Vec<_> = left.iter().map(|left| left.path.clone()).collect();
+        assert_eq!(paths, [b.clone(), a.clone()]);
+        assert!(left[0].stale && !left[1].stale);
+        assert_eq!(left[1].line, 2);
+
+        // Gone, the file is not what they were made to either.
+        fs::remove_file(&a).unwrap();
+        assert!(self::left(&state, &project).iter().all(|left| left.stale));
+    }
+
+    #[test]
+    fn what_was_left_long_ago_goes() {
+        let dir = Dir::new();
+        let (old, new) = (dir.0.join("old.txt"), dir.0.join("new.txt"));
+        left_by_one_gone(&dir.0, &old, "", "x", MAX_AGE + 60);
+        left_by_one_gone(&dir.0, &new, "", "x", MAX_AGE - 60);
+        sweep_old(&dir.0);
+        assert_eq!(read(&dir.0, &old), None);
+        assert!(read(&dir.0, &new).is_some());
     }
 
     #[test]

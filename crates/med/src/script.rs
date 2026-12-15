@@ -2335,6 +2335,31 @@ fn define_functions(interp: &mut Interp) {
         Ok(root.map_or(Value::Nil, |root| Value::from(root.display().to_string())))
     });
 
+    // (recovery-files): the files of the project with unsaved changes that
+    // a med which stopped left, as (:path :time :stale): the path from the
+    // root, when they were kept in seconds since 1970, and whether the file
+    // changed since, so that `:recover` alone takes them.
+    interp.define_native("recovery-files", 0, |call, _| {
+        let cx = app(call)?;
+        let Some(origin) = origin(cx) else {
+            return Ok(Value::Nil);
+        };
+        let me = origin.workspace.entity_id();
+        let read = |workspace: &Workspace, cx: &App| {
+            let root = workspace.root().to_path_buf();
+            let left = workspace.left_unsaved(me, cx).into_iter().map(|left| {
+                let path = left.path.strip_prefix(&root).unwrap_or(&left.path);
+                crate::host::record([
+                    ("path", Value::from(path.display().to_string())),
+                    ("time", Value::Int(left.written as i64)),
+                    ("stale", Value::Bool(left.stale)),
+                ])
+            });
+            Value::list(left)
+        };
+        Ok(origin.workspace.read_with(cx, read).unwrap_or(Value::Nil))
+    });
+
     // (recent-projects): the directories windows were opened on, the last
     // first, as long as they are still there.
     interp.define_native("recent-projects", 0, |call, _| {

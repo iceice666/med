@@ -62,6 +62,10 @@ pub struct Workspace {
     /// Keep what is open as the project's session on quitting: it was
     /// opened with no files named, as it would be restored.
     keeps_session: bool,
+    /// What is open as the session was last kept, or as it was read, and
+    /// the keeping of it a moment after it changes.
+    session_shape: Option<Saved>,
+    _session_task: Option<Task<()>>,
     /// The `:` line for when a panel has the keyboard, which has no line
     /// of its own: made the first time it is opened.
     line: Option<Entity<Editor>>,
@@ -490,6 +494,8 @@ impl Workspace {
             jump_index: 0,
             seen: None,
             keeps_session: session,
+            session_shape: None,
+            _session_task: None,
             line: None,
             line_return: None,
             _subscriptions: subscriptions,
@@ -507,12 +513,24 @@ impl Workspace {
         } else if !restored {
             this.activate(0, window, cx);
         }
-        // What the init file had to say, or what was wrong with it; or, with
-        // no keys bound, how to get some.
+        // What the init file had to say, or what was wrong with it; or what
+        // opening the files had to and the unsaved changes kept for other
+        // files; or, with no keys bound, how to get some.
+        let opening = this.message.take().map(String::from);
+        let opening = match (opening, this.left_unsaved_said(cx.entity_id(), cx)) {
+            (Some(opening), Some(left)) => Some(format!("{opening}; {left}")),
+            (opening, left) => opening.or(left),
+        };
         this.message = script::take_message(cx)
             .or(session_problem)
+            .or(opening)
             .or_else(|| defaults::no_keys_hint(cx))
             .map(SharedString::from);
+        // Kept again a moment after what is open changes, not only on
+        // quitting: med may not get to quit.
+        this.session_shape = this.session(cx).map(|session| session.shape());
+        let keep = cx.observe_self(|this, cx| this.session_may_have_changed(cx));
+        this._subscriptions.push(keep);
         this.read_branch(cx);
         if project_env {
             this.load_env(false, cx);
@@ -2101,6 +2119,40 @@ impl Workspace {
         }
     }
 
+    /// After anything: if the tabs, the panes or which are shown are not
+    /// as the session was last kept, keep it again once they have stayed
+    /// so for a moment. Where the cursors are is kept then too, but their
+    /// moving does not keep it.
+    fn session_may_have_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.keeps_session || cx.global::<crate::Settings>().session_dir.is_none() {
+            return;
+        }
+        let shape = self.session(cx).map(|session| session.shape());
+        if shape == self.session_shape {
+            return;
+        }
+        self.session_shape = shape;
+        self._session_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SESSION_DELAY).await;
+            this.update(cx, |this, cx| {
+                this._session_task = None;
+                // Quitting kept it last.
+                if !this.keeps_session {
+                    return;
+                }
+                let Some(dir) = cx.global::<crate::Settings>().session_dir.clone() else {
+                    return;
+                };
+                let session = this.session(cx);
+                this.session_shape = session.as_ref().map(Session::shape);
+                if let Err(error) = session::write(&dir, &this.root, session.as_ref()) {
+                    this.set_message(format!("Could not keep the session: {error}"), cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
     fn keep_session(&mut self, kept: Option<(PathBuf, Option<Session>)>) {
         let Some((dir, session)) = kept else {
             return;
@@ -2127,6 +2179,87 @@ impl Workspace {
             Err(error) => format!("Could not write the session: {error}"),
         };
         self.set_message(message, cx);
+    }
+
+    /// The unsaved changes that meds which stopped left of the project's
+    /// files, but for those a tab of this med took up. `me` is this
+    /// workspace, which may be being updated.
+    pub(crate) fn left_unsaved(&self, me: EntityId, cx: &App) -> Vec<crate::recovery::Left> {
+        let settings = cx.global::<crate::Settings>();
+        let Some(dir) = settings.recovery_dir.clone().filter(|_| settings.recovery) else {
+            return Vec::new();
+        };
+        let mut taken = HashSet::new();
+        let mut take = |workspace: &Workspace| {
+            for editor in workspace.all_editors() {
+                let editor = editor.read(cx);
+                if let Some(path) = editor.path.clone().filter(|_| editor.keeps_unsaved()) {
+                    taken.insert(path);
+                }
+            }
+        };
+        take(self);
+        let others = cx.try_global::<Workspaces>().map(|all| all.0.as_slice());
+        for (_, workspace) in others.unwrap_or_default() {
+            if workspace.entity_id() != me
+                && let Some(workspace) = workspace.upgrade()
+            {
+                take(workspace.read(cx));
+            }
+        }
+        let mut left = crate::recovery::left(&dir, &self.root);
+        left.retain(|left| !taken.contains(&left.path));
+        left
+    }
+
+    /// On opening, how many files not open have unsaved changes kept.
+    fn left_unsaved_said(&self, me: EntityId, cx: &App) -> Option<String> {
+        let open: HashSet<PathBuf> = self
+            .all_editors()
+            .filter_map(|editor| editor.read(cx).path.clone())
+            .collect();
+        let mut left = self.left_unsaved(me, cx);
+        left.retain(|left| !open.contains(&left.path));
+        match left.len() {
+            0 => None,
+            1 => Some(format!(
+                "{} has unsaved changes kept from before: :workspace.recover_list",
+                self.relative(&left[0].path)
+            )),
+            count => Some(format!(
+                "{count} files have unsaved changes kept from before: :workspace.recover_list"
+            )),
+        }
+    }
+
+    /// `:workspace.recover_list`: the files with unsaved changes kept,
+    /// for a program to list; or the first of them opened.
+    fn recover_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let left = self.left_unsaved(cx.entity_id(), cx);
+        let Some(first) = left.first() else {
+            self.set_message("No unsaved changes are kept for the project's files", cx);
+            return;
+        };
+        let list = Value::list(left.iter().map(|left| {
+            let when = crate::recovery::when(left.written);
+            let label = match left.stale {
+                false => format!("unsaved changes from {when}"),
+                true => format!("unsaved changes from {when}, the file changed since"),
+            };
+            crate::host::location(&self.root, left.path.clone(), left.line, 0, Some(label))
+        }));
+        if script::run_hook("locations", vec![list], window, cx) {
+            return;
+        }
+        let (path, line, count) = (first.path.clone(), first.line, left.len());
+        let at = lsp::Position::new(line as u32, 0);
+        self.open_location(&path, at, window, cx);
+        if count > 1 {
+            self.set_message(
+                format!("The first of {count} files with unsaved changes kept"),
+                cx,
+            );
+        }
     }
 
     /// Open what the project's session has, in its panes, in place of the
@@ -2186,7 +2319,11 @@ impl Workspace {
                         continue;
                     };
                     self.watch(&editor, window, cx);
-                    editor.update(cx, |editor, cx| editor.goto_line_col(tab.line, tab.col, cx));
+                    // With its unsaved changes back, where the cursor was
+                    // then: the session is not kept as the cursor moves.
+                    if !editor.read(cx).keeps_unsaved() {
+                        editor.update(cx, |editor, cx| editor.goto_line_col(tab.line, tab.col, cx));
+                    }
                     if index <= pane.active {
                         active = tabs.len();
                     }
@@ -4119,6 +4256,11 @@ pub(crate) fn register(commands: &mut Commands) {
         }),
     );
     commands.register(
+        "workspace.recover_list",
+        "List the files of the project with unsaved changes kept since a med stopped; with nothing to list them, open the first",
+        W(|ws, _, window, cx| ws.recover_list(window, cx)),
+    );
+    commands.register(
         "workspace.recover",
         "Put in the unsaved changes kept for the file since a med stopped, whatever the file is now; with ! drop them",
         W(|ws, args, _, cx| {
@@ -4598,6 +4740,9 @@ fn line_handle(drag: LineDrag, row: bool) -> impl IntoElement {
             cx.new(|_| drag.clone())
         })
 }
+
+/// How long what is open stays as it is before the session is kept.
+const SESSION_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long the language servers are waited for to say what else is to
 /// change when a file is moved.

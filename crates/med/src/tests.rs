@@ -12487,3 +12487,179 @@ fn unsaved_changes_are_kept_only_as_the_options_say(cx: &mut TestAppContext) {
     after(3000, cx);
     assert!(kept(&project, &state, "a.txt").is_some());
 }
+
+#[gpui::test]
+fn unsaved_changes_left_behind_are_said_and_listed(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n"), ("src/b.txt", "b\n"), ("c.txt", "c\n")]);
+    let elsewhere = Project::new(&[("d.txt", "d\n")]);
+    let state = Project::new(&[]);
+    leave(&project, &state, "a.txt", "one\n", "one\nkept\n", GONE);
+    leave(
+        &project,
+        &state,
+        "src/b.txt",
+        "old b\n",
+        "old b\nkept\n",
+        GONE,
+    );
+    leave(&elsewhere, &state, "d.txt", "d\n", "d\nkept\n", GONE);
+    let dir = state.0.clone();
+    cx.update(|cx| {
+        crate::init(cx);
+        let settings = cx.global_mut::<crate::Settings>();
+        settings.lsp = false;
+        settings.recovery_dir = Some(dir);
+        bind_example_keys(cx);
+    });
+    let root = project.0.clone();
+    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(root, Vec::new(), window, cx));
+    cx.run_until_parked();
+
+    // Those of the project are said on opening; not the other's.
+    assert_eq!(
+        message(&ws, cx),
+        "2 files have unsaved changes kept from before: :workspace.recover_list"
+    );
+    // Run for the window, as a program the window starts is.
+    let eval = |source: &str, cx: &mut VisualTestContext| {
+        ex_line(&format!("eval {source}"), cx);
+        message(&ws, cx)
+    };
+    let listed = "(map (fn (file) (list (get file :path) (get file :stale))) (recovery-files))";
+    assert_eq!(eval(listed, cx), r#"(("a.txt" false) ("src/b.txt" true))"#);
+
+    // With nothing to list them, the first is opened, and taken up.
+    ex_line("workspace.recover_list", cx);
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+    assert_eq!(text(&ws, cx), "one\nkept\n");
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    assert_eq!(
+        message(&ws, cx),
+        "The first of 2 files with unsaved changes kept"
+    );
+    assert_eq!(eval(listed, cx), r#"(("src/b.txt" true))"#);
+
+    // A program lists them.
+    lisp("(def listed nil)", cx);
+    lisp(
+        "(add-hook 'locations (fn (places) (set! listed places)))",
+        cx,
+    );
+    ex_line("workspace.recover_list", cx);
+    assert_eq!(
+        lisp("(map (fn (place) (get place :file)) listed)", cx),
+        r#"("src/b.txt")"#
+    );
+    let label = lisp("(get (car listed) :text)", cx);
+    assert!(label.starts_with("\"unsaved changes from "), "{label}");
+    assert!(label.ends_with(", the file changed since\""), "{label}");
+
+    // None left, none to list.
+    ex_line("e src/b.txt", cx);
+    ex_line("recover!", cx);
+    assert_eq!(eval("(recovery-files)", cx), "nil");
+    ex_line("workspace.recover_list", cx);
+    assert_eq!(
+        message(&ws, cx),
+        "No unsaved changes are kept for the project's files"
+    );
+
+    // Said both: those put back in a file opened, and the others.
+    leave(&project, &state, "c.txt", "c\n", "c\nkept\n", GONE);
+    leave(&project, &state, "src/b.txt", "b\n", "b\nkept\n", GONE);
+    let root = project.0.clone();
+    let files = vec![project.path("c.txt")];
+    let (other, cx) = cx.add_window_view(|window, cx| Workspace::new(root, files, window, cx));
+    cx.run_until_parked();
+    assert_eq!(text(&other, cx), "c\nkept\n");
+    let said = message(&other, cx);
+    assert!(said.starts_with("c.txt: unsaved changes from "), "{said}");
+    assert!(
+        said.ends_with(
+            " are back (`u` for the file as it is on disk); src/b.txt has unsaved changes kept from before: :workspace.recover_list"
+        ),
+        "{said}"
+    );
+}
+
+#[gpui::test]
+fn the_session_is_kept_a_moment_after_the_tabs_change(cx: &mut TestAppContext) {
+    use crate::session::Saved;
+    let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b1\nb2\n"), ("c.txt", "c\n")]);
+    let state = project.path(".state");
+    let dir = state.clone();
+    cx.update(|cx| {
+        crate::init(cx);
+        let settings = cx.global_mut::<crate::Settings>();
+        settings.lsp = false;
+        settings.session_dir = Some(dir);
+        bind_example_keys(cx);
+    });
+    // The files of the session kept, with the line of each.
+    let kept = || -> Vec<(String, usize)> {
+        let session = crate::session::read(&state, &project.0).unwrap();
+        let Some(Saved::Pane(pane)) = session.map(|session| session.layout) else {
+            return Vec::new();
+        };
+        let tabs = pane.tabs.into_iter().map(|tab| {
+            let name = tab.path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, tab.line)
+        });
+        tabs.collect()
+    };
+    let root = project.0.clone();
+    let (_ws, vcx) = cx.add_window_view(|window, cx| Workspace::new(root, Vec::new(), window, cx));
+    vcx.run_until_parked();
+
+    ex_line("e a.txt", vcx);
+    after(1000, vcx);
+    assert_eq!(kept(), []);
+    ex_line("e b.txt", vcx);
+    after(1500, vcx);
+    // Two seconds after the last change.
+    assert_eq!(kept(), []);
+    after(600, vcx);
+    assert_eq!(kept(), [("a.txt".into(), 0), ("b.txt".into(), 0)]);
+
+    // The cursor moving does not keep it; it is kept as it is then.
+    vcx.simulate_keystrokes("j");
+    after(3000, vcx);
+    assert_eq!(kept(), [("a.txt".into(), 0), ("b.txt".into(), 0)]);
+    ex_line("q", vcx);
+    after(2100, vcx);
+    assert_eq!(kept(), [("a.txt".into(), 0)]);
+    ex_line("e b.txt", vcx);
+    vcx.simulate_keystrokes("j");
+    ex_line("e c.txt", vcx);
+    after(2100, vcx);
+    let all = [
+        ("a.txt".into(), 0),
+        ("b.txt".into(), 1),
+        ("c.txt".into(), 0),
+    ];
+    assert_eq!(kept(), all);
+
+    // A window opened on files keeps no session.
+    let root = project.0.clone();
+    let files = vec![project.path("c.txt")];
+    let (_other, vcx) = cx.add_window_view(|window, cx| Workspace::new(root, files, window, cx));
+    vcx.run_until_parked();
+    ex_line("e b.txt", vcx);
+    after(3000, vcx);
+    assert_eq!(kept(), all);
+
+    // Restored with its unsaved changes back, a file has the cursor they
+    // were kept with, not the session's.
+    let state_dir = Project::new(&[]);
+    leave(&project, &state_dir, "a.txt", "a\n", "a\nb\nc\n", GONE);
+    let dir = state_dir.0.clone();
+    vcx.update(|_, cx| cx.global_mut::<crate::Settings>().recovery_dir = Some(dir));
+    let root = project.0.clone();
+    let (restored, vcx) =
+        cx.add_window_view(|window, cx| Workspace::new(root, Vec::new(), window, cx));
+    vcx.run_until_parked();
+    ex_line("e a.txt", vcx);
+    assert_eq!(active_file(&restored, vcx), Some(project.path("a.txt")));
+    assert_eq!(text(&restored, vcx), "a\nb\nc\n");
+    assert_eq!(cursor(&restored, vcx), (3, 1));
+}

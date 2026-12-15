@@ -239,7 +239,7 @@ tab 的組成改變時（開、關、移動、分割、換作用中的 tab），
 
 - [x] **M1 存檔的安全**：`atomic.rs`（D1）；存檔前比對 mtime、`:w!`、`:e!`、`sync_with_disk` 的訊息（D2）。測試 1、2、3、12。這一步跟復原檔無關，可以單獨發布。
 - [x] **M2 復原檔**：`recovery.rs`、lock 檔、寫和刪的時機（D3、D4）；開檔時套用、`:recover`、`:recover!`（D5）；選項和 `MED_NO_RECOVERY`（D7）。測試 4、6、7、8、9、10。`kill -9` 的實測。
-- [ ] **M3 啟動時告知與 session**：啟動時的訊息、`:workspace.recover_list`、`(recovery-files)`、清掉太舊的（D6）；延後寫 session（D8）。測試 11、13。
+- [x] **M3 啟動時告知與 session**：啟動時的訊息、`:workspace.recover_list`、`(recovery-files)`、清掉太舊的（D6）；延後寫 session（D8）。測試 11、13。
 - [ ] **M4 當機紀錄**：panic hook、紀錄檔、下次啟動的訊息（D9）。測試 5。故意 panic 的實測。
 - [ ] **M5（可選）自動儲存**：`auto-save`、`auto-save-delay`、兩個 hook（D10）。測試 14。看 Q3 決定做不做、放不放在這份規劃裡。
 - [ ] **M6 文件與實測**：`docs/` 和 README 的兩個語言版本；§5 最後一段剩下的實測（大檔案）。
@@ -252,6 +252,17 @@ tab 的組成改變時（開、關、移動、分割、換作用中的 tab），
 - 「檔案太大」的訊息在該寫的時候才說，不在打字時說：打字的下一個鍵會把狀態列的訊息清掉。
 - 每個 med 拿自己的 lock 時，順手刪掉已經結束的 med 留下的 lock 檔。
 - `kill -9` 實測（2026-12-15）：用 init 檔 `insert` 一行，約 1 秒後復原檔出現；`kill -9` 之後硬碟上的檔案沒變；再開一次，修改回來了，`:w` 寫入後復原檔被刪掉。`feed-keys` 在背景啟動的視窗裡不會進到 buffer，所以實測用 `insert`。
+
+### M3 做的時候多決定的事
+
+- 啟動時打開檔案（session 還原或指定的檔案）時套用了復原檔的訊息，以前會被啟動時的其他訊息蓋掉（M2 留下的問題）。現在留著，跟 D6 的訊息用「; 」接起來，兩個都看得到。指定檔案啟動時也說 D6 的訊息。
+- 列出遺留的復原檔時，這個 med 裡任何一個視窗的 tab 已經接手的不列（接手後到重寫成自己的 pid 之前有一秒左右，復原檔裡還是舊的 pid）。打開了但不相符、還沒 `:recover` 的會列出來。
+- `:workspace.recover_list` 沒有 `locations` hook 時打開第一個，停在復原檔的游標那一行，狀態列說「The first of N files with unsaved changes kept」。給 hook 的 `:text` 是「unsaved changes from 12-15 11:57」，不相符的加上「, the file changed since」。
+- `(recovery-files)` 沒有的時候回傳 `nil`（空的 list）。
+- 超過 30 天的遺留復原檔在 med 拿自己的 lock 時刪掉，只刪已經結束的 med 留下的。
+- D8：每次 workspace 有變動（`observe_self`）時比較「開著哪些檔案、怎麼分割、哪個 tab 顯示、哪個 pane 有焦點」跟上次寫的 session 一不一樣，不一樣就 2 秒後寫。游標不算在比較裡，但寫的時候是當下的位置。寫不成功時狀態列會說。
+- 還原 session 時，修改被套用回來的檔案用復原檔裡的游標，不再被 session 的游標蓋掉（D8 的要求；之前的順序是先套用、再跳到 session 的位置）。
+- 實測（2026-12-15）：開 c.txt、a.txt、b.txt，在 c 和 b 打字，沒有結束就 `kill -9`。session 檔在 kill 之前已經有三個 tab，b 的游標在第 2 行。從 session 拿掉 c.txt 後再開：a、b 回來了，b 的修改回來了，`(recovery-files)` 回傳 `((:path "c.txt" :time … :stale false))`。
 
 ## 7. 待確認
 

@@ -78,6 +78,29 @@ impl Session {
             layout,
         }
     }
+
+    /// What is open and how, the cursors left out: what is worth keeping
+    /// the session again for when it changes.
+    pub(crate) fn shape(&self) -> Saved {
+        fn shape(saved: &Saved) -> Saved {
+            match saved {
+                Saved::Pane(pane) => Saved::Pane(SavedPane {
+                    tabs: pane
+                        .tabs
+                        .iter()
+                        .map(|tab| SavedTab {
+                            path: tab.path.clone(),
+                            line: 0,
+                            col: 0,
+                        })
+                        .collect(),
+                    ..pane.clone()
+                }),
+                Saved::Split(axis, parts) => Saved::Split(*axis, parts.iter().map(shape).collect()),
+            }
+        }
+        shape(&self.layout)
+    }
 }
 
 /// The file the session of `root` is kept in.
