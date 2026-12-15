@@ -237,3 +237,54 @@ fn the_mouse_selects_by_cell_word_and_line() {
     terminal.clear_selection();
     assert_eq!(terminal.selection_text(), None);
 }
+
+/// What a program writes just before it exits is on its screen, even
+/// with a view looking at the screen all the while, and many terminals
+/// at once.
+#[test]
+fn the_last_of_what_a_program_writes_is_kept() {
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..50 {
+                    let (terminal, mut events) = Terminal::spawn(Options {
+                        program: Some("/bin/sh".into()),
+                        args: vec!["-c".into(), "printf 'first\\n'; printf last; exit 3".into()],
+                        cols: 20,
+                        rows: 4,
+                        ..Options::default()
+                    })
+                    .expect("a pty");
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    let code = loop {
+                        assert!(Instant::now() < deadline, "the program did not exit");
+                        // As a view does, but without a pause.
+                        let _ = terminal.screen(&Palette::dark());
+                        match events.try_recv() {
+                            Ok(Event::Exited(code)) => break code,
+                            Ok(_) | Err(mpsc::TryRecvError::Empty) => {}
+                            Err(mpsc::TryRecvError::Closed) => panic!("no exit"),
+                        }
+                    };
+                    assert_eq!(terminal.history().text, "first\nlast");
+                    assert_eq!(code, Some(3));
+                }
+            });
+        }
+    });
+}
+
+/// A program that leaves another behind with the pty open is still
+/// reported done, soon after it exits.
+#[test]
+fn a_program_that_leaves_another_on_the_pty_is_done_soon() {
+    let start = Instant::now();
+    // Without the trap, `sleep` would be hung up on when `sh` exits.
+    let terminal = finished("(trap '' HUP; sleep 5) & printf done", 20, 2);
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(terminal.history().text, "done");
+}
