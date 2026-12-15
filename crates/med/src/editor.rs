@@ -2019,17 +2019,31 @@ impl Editor {
     /// Write the file. Not over a change made on disk since it was read,
     /// unless `force` (`:w!`).
     pub fn save(&mut self, force: bool, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        self.write(force, true, cx)
+    }
+
+    /// Write the file as the text is, with no code actions and no
+    /// formatting on save: as a program saves it, not one who typed `:w`,
+    /// so that what is being written is not changed under one's eyes. Not
+    /// over a change made on disk since it was read.
+    pub fn save_as_is(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        self.write(false, false, cx)
+    }
+
+    fn write(&mut self, force: bool, tidy: bool, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let path = self.path.clone().context("No file name")?;
         // Before anything is done to the text for the writing.
         if !force {
             self.check_disk(&path)?;
         }
         // First, so that what they leave is formatted too.
-        for kind in self.code_actions_on_save(cx) {
-            self.code_action_now(&kind, cx);
-        }
-        if self.format_on_save(cx) {
-            self.format_now(cx);
+        if tidy {
+            for kind in self.code_actions_on_save(cx) {
+                self.code_action_now(&kind, cx);
+            }
+            if self.format_on_save(cx) {
+                self.format_now(cx);
+            }
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).ok();

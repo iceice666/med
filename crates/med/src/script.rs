@@ -136,6 +136,8 @@ const DRAW_STEP_LIMIT: u64 = 200_000;
 ///   function is called with its name.
 /// - `panel-tab-closed`: a panel's tab was closed; the function is called
 ///   with its number, its panel's name and the value it was opened with.
+/// - `window-blurred`, `window-focused`: the window stopped being the one
+///   keys go to, or became it again.
 const HOOKS: &[&str] = &[
     "opened",
     "files-changed",
@@ -149,7 +151,13 @@ const HOOKS: &[&str] = &[
     "terminal-exited",
     THEME_CHANGED,
     PANEL_TAB_CLOSED,
+    WINDOW_BLURRED,
+    WINDOW_FOCUSED,
 ];
+
+pub(crate) const WINDOW_BLURRED: &str = "window-blurred";
+
+pub(crate) const WINDOW_FOCUSED: &str = "window-focused";
 
 pub(crate) const PANEL_TAB_CLOSED: &str = "panel-tab-closed";
 
@@ -2333,6 +2341,19 @@ fn define_functions(interp: &mut Interp) {
     interp.define_native("project-root", 0, |call, _| {
         let root = project_root(app(call)?);
         Ok(root.map_or(Value::Nil, |root| Value::from(root.display().to_string())))
+    });
+
+    // (save-files): write every file of the window with unsaved changes,
+    // as the text is: not formatted, as `:w` would, and not over a file
+    // changed on disk since it was read, nor in the middle of an insert.
+    // Says nothing. The paths of the files written.
+    interp.define_native("save-files", 0, |call, _| {
+        let cx = app(call)?;
+        let written = in_workspace(cx, |workspace, window, cx| workspace.save_files(window, cx));
+        let written = written.unwrap_or_default().into_iter();
+        Ok(Value::list(
+            written.map(|path| Value::from(path.display().to_string())),
+        ))
     });
 
     // (recovery-files): the files of the project with unsaved changes that

@@ -66,6 +66,9 @@ pub struct Workspace {
     /// the keeping of it a moment after it changes.
     session_shape: Option<Saved>,
     _session_task: Option<Task<()>>,
+    /// Quitting, with what is unsaved let go: nothing is to save it now,
+    /// as the window losing the keys on its way out would have it.
+    closing: bool,
     /// The `:` line for when a panel has the keyboard, which has no line
     /// of its own: made the first time it is opened.
     line: Option<Entity<Editor>>,
@@ -465,10 +468,14 @@ impl Workspace {
                 let name = gpui::component::Theme::global(cx).theme_name().to_string();
                 script::run_hook(script::THEME_CHANGED, vec![name.into()], window, cx);
             }),
-            // Pick up files changed behind our back when coming to the front.
+            // Pick up files changed behind our back when coming to the front;
+            // and tell the programs, as one saving on leaving it.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.sync_with_disk(window, cx);
+                    script::run_hook(script::WINDOW_FOCUSED, Vec::new(), window, cx);
+                } else {
+                    script::run_hook(script::WINDOW_BLURRED, Vec::new(), window, cx);
                 }
             }),
         ];
@@ -496,6 +503,7 @@ impl Workspace {
             keeps_session: session,
             session_shape: None,
             _session_task: None,
+            closing: false,
             line: None,
             line_return: None,
             _subscriptions: subscriptions,
@@ -620,7 +628,7 @@ impl Workspace {
     }
 
     /// The editors of every pane.
-    fn all_editors(&self) -> impl Iterator<Item = &Entity<Editor>> {
+    pub(crate) fn all_editors(&self) -> impl Iterator<Item = &Entity<Editor>> {
         self.panes
             .iter()
             .flat_map(|pane| pane.tabs.iter().filter_map(Item::editor))
@@ -2124,7 +2132,8 @@ impl Workspace {
     /// is no status bar to say what went wrong by now.
     /// Quitting: the unsaved changes there are, `!` let go, and what was
     /// kept of them is taken away, or it would come back.
-    fn let_unsaved_go(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn let_unsaved_go(&mut self, cx: &mut Context<Self>) {
+        self.closing = true;
         for editor in self.all_editors().cloned().collect::<Vec<_>>() {
             editor.update(cx, |editor, cx| editor.drop_unsaved(cx));
         }
@@ -2839,6 +2848,47 @@ impl Workspace {
                 false
             }
         }
+    }
+
+    /// `(save-files)`: write every file of the window with unsaved
+    /// changes, as they are ([`Editor::save_as_is`]), saying nothing. A
+    /// file in the middle of an insert, changed on disk since it was read,
+    /// or that cannot be written is left as it is. The files written:
+    /// none once the window is closing with its changes let go.
+    pub(crate) fn save_files(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<PathBuf> {
+        if self.closing {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let editors: Vec<Entity<Editor>> = self
+            .all_editors()
+            .filter(|editor| seen.insert(editor.entity_id()))
+            .cloned()
+            .collect();
+        let mut written = Vec::new();
+        for editor in editors {
+            let read = editor.read(cx);
+            let saves = read.path.is_some()
+                && read.scratch.is_none()
+                && read.preview.is_none()
+                && read.buf.is_dirty()
+                && !read.buf.in_step();
+            if saves
+                && editor
+                    .update(cx, |editor, cx| editor.save_as_is(cx))
+                    .is_ok()
+            {
+                written.extend(editor.read(cx).path.clone());
+            }
+        }
+        if !written.is_empty() {
+            self.files_changed(window, cx);
+        }
+        written
     }
 
     /// `:e!`: the focused file as it is on disk, its unsaved changes

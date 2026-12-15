@@ -1,0 +1,31 @@
+; Save the files with unsaved changes on leaving the window: going to
+; another app, or to another of med's windows.
+;
+;   (use "med:auto-save")
+;
+; They are written as the text is, not formatted or tidied as `:w` would:
+; that would change the text you were looking at. A file changed on disk
+; since it was read, one in the middle of an insert, and a tab of no file
+; are left as they are, for `:w` to say why. Nothing is said of what is
+; written: the tabs show it.
+;
+; `auto-save.toggle` turns it off, and on again; to start with it off,
+; `(set! auto-save/on false)` after the `use`. Unsaved changes are kept
+; all the same between saves, in case med stops (docs/keys.md).
+
+(module auto-save
+  :description "Save the files with changes on leaving the window"
+  :export (on))
+
+(def on true)
+
+(add-hook 'window-blurred
+  (fn () (if on (save-files) nil)))
+
+(defcommand 'auto-save.toggle
+  "Turn saving the files with changes on leaving the window off, or on again"
+  (fn ()
+    (set! on (not on))
+    (message (if on
+                 "Files are saved on leaving the window"
+                 "Files are no longer saved on leaving the window"))))

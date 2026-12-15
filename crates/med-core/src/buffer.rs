@@ -501,6 +501,12 @@ impl Buffer {
         self.is_dirty() || self.open.as_ref().is_some_and(|tx| !tx.changes.is_empty())
     }
 
+    /// Whether a step is under way with changes in it, as insert mode's
+    /// is until it is left.
+    pub fn in_step(&self) -> bool {
+        self.open.as_ref().is_some_and(|tx| !tx.changes.is_empty())
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved_tx = self.current_tx();
     }

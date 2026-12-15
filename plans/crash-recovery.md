@@ -1,7 +1,7 @@
 # 當機復原與自動儲存規劃
 
 > 狀態：草案（2026-12-08）。各 milestone 在 §6 的清單中，完成一個勾一個。
-> §7 的 Q1、Q2 已決定（2026-12-15）；Q3–Q5 還沒確認。其他決定見 §3。
+> §7 的 Q1–Q4 已決定（2026-12-15）；Q5 還沒確認。其他決定見 §3。
 
 ## 1. 目標與不做的事
 
@@ -241,7 +241,7 @@ tab 的組成改變時（開、關、移動、分割、換作用中的 tab），
 - [x] **M2 復原檔**：`recovery.rs`、lock 檔、寫和刪的時機（D3、D4）；開檔時套用、`:recover`、`:recover!`（D5）；選項和 `MED_NO_RECOVERY`（D7）。測試 4、6、7、8、9、10。`kill -9` 的實測。
 - [x] **M3 啟動時告知與 session**：啟動時的訊息、`:workspace.recover_list`、`(recovery-files)`、清掉太舊的（D6）；延後寫 session（D8）。測試 11、13。
 - [x] **M4 當機紀錄**：panic hook、紀錄檔、下次啟動的訊息（D9）。測試 5。故意 panic 的實測。
-- [ ] **M5（可選）自動儲存**：`auto-save`、`auto-save-delay`、兩個 hook（D10）。測試 14。看 Q3 決定做不做、放不放在這份規劃裡。
+- [x] **M5（可選）自動儲存**：`auto-save`、`auto-save-delay`、兩個 hook（D10）。測試 14。看 Q3 決定做不做、放不放在這份規劃裡。照 Q4 的決定，做的是兩個 hook、`(save-files)` 和範例插件，沒有內建的選項，見下面。
 - [ ] **M6 文件與實測**：`docs/` 和 README 的兩個語言版本；§5 最後一段剩下的實測（大檔案）。
 
 ### M2 做的時候多決定的事
@@ -276,10 +276,23 @@ tab 的組成改變時（開、關、移動、分割、換作用中的 tab），
 - 測試 5 放在 `crates/med/tests/crash.rs`，自己一個程序：hook 是整個程序共用的，放在 lib 的測試裡會收到別的測試的 panic。
 - 實測（2026-12-15）：init 檔執行 `workspace.debug_panic`，med abort，`crash/` 裡有紀錄（版本、系統、執行緒、位置、backtrace，131 行），stderr 最後一行說紀錄在哪；再開一次，`crash/said` 記下了那個紀錄。release build 預設沒有 debug info，backtrace 應該只有函式名稱、沒有行號（沒有用 release build 試過）。
 
+### M5 做的時候多決定的事
+
+- 照 Q4，沒有 `auto-save`、`auto-save-delay` 選項，也沒有 `'idle`。做的是：
+  - `window-blurred`、`window-focused` 兩個 hook。視窗回到前景時先 `sync_with_disk`，再呼叫 `window-focused`。
+  - `(save-files)`：把這個視窗裡有修改的檔案 tab 都存檔，回傳存了的路徑，不在狀態列說話。
+  - `examples/auto-save.mlisp`：`(use "med:auto-save")` 之後，離開視窗時呼叫 `(save-files)`。`auto-save.toggle` 關掉或再打開，`auto-save/on` 是開關。不在 `:install_default_config` 的預設插件裡。
+- 照 Q3，`(save-files)` 不跑 format-on-save，也不跑 code actions on save（`Editor::save_as_is`）。`tests/lsp.rs` 用 clangd 測：format-on-save 開著時，`save_as_is` 寫的是沒排版的文字，`save` 寫的是排版過的。
+- 用 `!` 結束（`:qa!`、`workspace.quit_window!`）丟掉修改之後，`(save-files)` 什麼都不存：視窗在關掉的途中失去焦點時，不會把剛丟掉的修改寫進檔案。真的 app 裡關視窗會不會先失去焦點沒有試過，這個保護是以防萬一。
+- `(save-files)` 不存這些，跟 D10 一樣不說話：沒有路徑的 tab、scratch tab、預覽、硬碟上變了的檔案（D2），還有 insert mode 打到一半的檔案（`Buffer::in_step`）。最後這個是新加的：在 insert mode 的那一步還沒結束時存檔，離開 insert mode 之後 tab 會又被當成未存檔。`encodings.md` 的 `lossy` 等那份規劃做了再加。
+- 實測（2026-12-15）：init 檔 `(use "med:auto-save")`，打開檔案、`insert` 一行；視窗失去焦點時 `window-blurred` 被呼叫，檔案存了，內容就是打的字。從背景啟動的 med 視窗開起來後很快就會失去焦點，所以實測看到的是那一次失去焦點，不是切到 Finder 那一次。
+- 同一個 state 資料夾連續實測時，前一次被 kill 的 med 留下的復原檔會在下一次打開時套用回來（M2 的行為），所以檔案裡會多出前幾次打的字。實測要每次用新的 state 資料夾。
+- `cargo test --workspace` 裡 `lsp_rust` 偶爾會失敗（rust-analyzer 回 `content modified`），M4 的 commit 上也一樣（5 次裡 1 次），跟這次的修改無關。
+
 ## 7. 待確認
 
 - **Q1** 遺留的復原檔，base 相符時自動套用（D5），還是一律只說「有保留，`:recover` 取回」？**決定（2026-12-15）：自動套用。**建議：自動套用。它是一個可以復原的步驟，按 `u` 就是硬碟上的版本；而只告知的話，使用者沒注意到狀態列那一行就直接開始編輯，之後再 `:recover` 會蓋掉新打的東西。
 - **Q2** 復原檔存整份文字（D3），還是存「硬碟上的文字加上復原紀錄」？**決定（2026-12-15）：整份文字。**後者小很多（`History` 已經可以序列化），但當掉之後檔案被改過就完全套不上去，前者還能用 `:recover` 取回。建議：整份文字。
-- **Q3** 自動儲存要不要跑 format-on-save？建議：不要（D10）。另一個選擇是 `'focus` 時排版、`'idle` 時不排版。
-- **Q4** 自動儲存（M5）要放在這份規劃裡，還是 M1–M4 做完後另外寫一份？有了 `window-blurred` hook，`'focus` 那種其實可以用十行 Lisp 寫成插件（對每個有修改的 tab 存檔需要一個新的宿主函式）。建議：先只做 hook 和一個範例插件，內建的選項等有人要再說。
+- **Q3** 自動儲存要不要跑 format-on-save？**決定（2026-12-15）：不要。**建議：不要（D10）。另一個選擇是 `'focus` 時排版、`'idle` 時不排版。
+- **Q4** 自動儲存（M5）要放在這份規劃裡，還是 M1–M4 做完後另外寫一份？**決定（2026-12-15）：只做 hook 和範例插件。**有了 `window-blurred` hook，`'focus` 那種其實可以用十行 Lisp 寫成插件（對每個有修改的 tab 存檔需要一個新的宿主函式）。建議：先只做 hook 和一個範例插件，內建的選項等有人要再說。
 - **Q5** 還沒命名的 tab（沒有路徑）要不要也有復原檔？它們沒有路徑可以當 key，session 也不存它們，所以要另外設計「屬於哪個專案的第幾個未命名 tab」和啟動時怎麼還原。建議：第一版不做，另外規劃。

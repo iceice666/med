@@ -323,6 +323,39 @@ async fn scenario(
     }
     println!("ok  format");
 
+    // 8b. Saved as it is, as `(save-files)` saves, the text is written
+    //     unformatted, format-on-save or not; saved as `:w` saves, it is
+    //     formatted first.
+    editor.update(cx, |editor, cx| {
+        editor.options.format_on_save = Some(true);
+        editor.feed_keys(keys("ggjj0i"), cx);
+        editor.type_text("        ", cx);
+        editor.press(Key::Esc, cx);
+    });
+    let pushed = editor.read_with(cx, |e, _| e.buf.text());
+    if !pushed.lines().any(|line| line.starts_with("     ")) {
+        return Err(format!("no line was pushed out of place: {pushed:?}"));
+    }
+    let path = editor
+        .read_with(cx, |e, _| e.path.clone())
+        .ok_or("no path")?;
+    editor
+        .update(cx, |editor, cx| editor.save_as_is(cx))
+        .map_err(|error| format!("saved as it is: {error:#}"))?;
+    let disk = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    if disk != pushed {
+        return Err(format!("saved as it is, the file is {disk:?}"));
+    }
+    editor
+        .update(cx, |editor, cx| editor.save(false, cx))
+        .map_err(|error| format!("saved: {error:#}"))?;
+    let disk = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    if disk.lines().any(|line| line.starts_with("     ")) {
+        return Err(format!("saved with format-on-save, the file is {disk:?}"));
+    }
+    editor.update(cx, |editor, _| editor.options.format_on_save = None);
+    println!("ok  saved as it is, or formatted");
+
     // 9. Code action: take a semicolon away, and the fix for the error
     //    that makes is on offer; choosing it puts the semicolon back.
     let call = editor.read_with(cx, |e, _| {

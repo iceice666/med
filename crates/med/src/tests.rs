@@ -90,6 +90,7 @@ const TITLEBAR: &str = include_str!("../../../examples/titlebar.mlisp");
 const RSS: &str = include_str!("../../../examples/rss.mlisp");
 const IMAGES: &str = include_str!("../../../examples/images.mlisp");
 const STRUCTURAL: &str = include_str!("../../../examples/structural.mlisp");
+const AUTO_SAVE: &str = include_str!("../../../examples/auto-save.mlisp");
 
 /// How tall the title bar is, which the window's other bars and panels are
 /// below.
@@ -5753,7 +5754,7 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
         error("(add-hook 'closed (fn () 1))", cx),
         "1:1: closed is not a hook (opened files-changed locations keys-pending \
          buffer-entered buffer-changed cursor-moved mode-changed diagnostics-changed \
-         terminal-exited theme-changed panel-tab-closed)"
+         terminal-exited theme-changed panel-tab-closed window-blurred window-focused)"
     );
     assert!(
         error("(load \"/nowhere/at/all.mlisp\")", cx).starts_with("1:1: /nowhere/at/all.mlisp: ")
@@ -6191,7 +6192,7 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
     let config = Project::new(&[(
         "init.mlisp",
         "(use \"med:tree\")\n(use \"med:dired\")\n(use \"med:rss\")\n(use \"med:images\")\n\
-         (use \"med:init\")\n",
+         (use \"med:auto-save\")\n(use \"med:init\")\n",
     )]);
     // Each a plugin in its own module, as it is installed; the ones
     // med:init leaves out first, for its space e to be oil's.
@@ -12693,4 +12694,90 @@ fn the_first_window_says_the_last_panic(cx: &mut TestAppContext) {
         cx.add_window_view(|window, cx| Workspace::new(root, Vec::new(), window, cx));
     vcx.run_until_parked();
     assert!(!message(&other, vcx).contains("bug"));
+}
+
+#[gpui::test]
+fn the_files_with_changes_are_saved_on_leaving_the_window(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        ("b.txt", "b\n"),
+        ("c.txt", "c\n"),
+        ("d.txt", "d\n"),
+    ]);
+    let (ws, cx) = open_with(&[AUTO_SAVE], &project, &["a.txt"], cx);
+    // A window under test is not the one keys go to until it is made so.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    lisp("(def focused 0)", cx);
+    lisp(
+        "(add-hook 'window-focused (fn () (set! focused (+ focused 1))))",
+        cx,
+    );
+    add_line("a2", cx);
+    ex_line("e b.txt", cx);
+    add_line("b2", cx);
+    // Changed on disk since: left for `:w` to say so.
+    ex_line("e c.txt", cx);
+    add_line("c2", cx);
+    let path = project.path("c.txt");
+    fs::write(&path, "c on disk\n").unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(30);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(later).unwrap();
+    // A tab of no file, and one in the middle of an insert.
+    ex_line("enew", cx);
+    cx.simulate_input("no file");
+    cx.simulate_keystrokes("escape");
+    ex_line("e d.txt", cx);
+    cx.simulate_keystrokes("shift-g o");
+    cx.simulate_input("d2");
+    cx.run_until_parked();
+    ws.update(cx, |ws, _| ws.message = None);
+
+    cx.deactivate_window();
+    assert_eq!(project.read("a.txt"), "a\na2\n");
+    assert_eq!(project.read("b.txt"), "b\nb2\n");
+    assert_eq!(project.read("c.txt"), "c on disk\n");
+    assert_eq!(project.read("d.txt"), "d\n");
+    assert_eq!(message(&ws, cx), "");
+    // c.txt, the tab of no file and d.txt.
+    let unsaved = ws.read_with(cx, |ws, cx| {
+        let editors = ws.all_editors();
+        editors
+            .filter(|editor| editor.read(cx).buf.has_changes())
+            .count()
+    });
+    assert_eq!(unsaved, 3);
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(lisp("focused", cx), "1");
+
+    // Turned off, nothing is saved.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    ex_line("auto-save.toggle", cx);
+    assert_eq!(
+        message(&ws, cx),
+        "Files are no longer saved on leaving the window"
+    );
+    cx.deactivate_window();
+    assert_eq!(project.read("d.txt"), "d\n");
+    ex_line("auto-save.toggle", cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.deactivate_window();
+    assert_eq!(project.read("d.txt"), "d\nd2\n");
+
+    // Quitting with `!` lets the changes go: they are not saved on the
+    // way out.
+    add_line("let go", cx);
+    let saved = cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.let_unsaved_go(cx);
+            ws.save_files(window, cx)
+        })
+    });
+    assert!(saved.is_empty(), "{saved:?}");
+    assert_eq!(project.read("d.txt"), "d\nd2\n");
 }
