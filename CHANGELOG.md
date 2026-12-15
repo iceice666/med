@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.13](https://github.com/iceice666/med/compare/v0.2.12...v0.2.13) - 2026-12-15
+
+### Added
+
+- *(med/auto-save)* save files on leaving the window, by a plugin
+- *(med/crash)* keep a log of a panic and say it next time
+- *(med/recovery)* say what was left and keep the session as it goes
+- *(med/recovery)* keep unsaved changes for a crash
+- *(med/save)* write files whole, not over changes
+- *(med/git)* redo the git plugin as a tab of text
+- *(med/lsp)* replace code by a rule of rust-analyzer
+- *(med/lsp)* ask rust-analyzer and clangd their own
+- *(med/lsp)* ask servers for nine more things
+- *(med/lsp)* fill in rename, hints and lenses
+- *(med/lsp)* answer what a server asks
+- *(med/lsp)* ask servers for diagnostics
+- *(med/lsp)* detail diagnostics, resolve actions
+- *(med/lsp)* cancel, shut down, log, watch files
+- *(med/lsp)* show what a server adds to a label
+- *(med/lsp)* import what a completion names
+
+### Fixed
+
+- *(med/images)* read the size of an SVG picture
+
 ## [0.2.12](https://github.com/iceice666/med/compare/v0.2.11...v0.2.12) - 2026-12-12
 
 ### Added
