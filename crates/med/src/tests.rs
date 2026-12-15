@@ -10428,6 +10428,25 @@ fn programs_see_the_panes_and_work_in_them(cx: &mut TestAppContext) {
     assert_eq!(text(&ws, cx), "two\n");
     let said = eval_here(&ws, "(with-pane 5 (fn () 1))", cx);
     assert!(said.contains("no pane 5"), "{said}");
+
+    // What the function changes there is not the keys' tab's: a hook that
+    // draws in the other pane is not set off again by it.
+    eval_here(
+        &ws,
+        "(def moves 0)
+         (add-hook 'cursor-moved
+           (fn () (set! moves (+ moves 1))
+                  (with-pane 0 (fn () (open-scratch \"notes\" (str moves))))))",
+        cx,
+    );
+    cx.simulate_keystrokes("l");
+    cx.run_until_parked();
+    assert_eq!(eval_here(&ws, "moves", cx), "1");
+    assert_eq!(
+        eval_here(&ws, "(with-pane 0 (fn () (buffer-text)))", cx),
+        "\"1\\n\""
+    );
+    assert_eq!(eval_here(&ws, "(scratch-name)", cx), "nil");
 }
 
 #[gpui::test]

@@ -590,7 +590,9 @@ another pane has (`open-scratch`, `open-file`, `:e`) brings it over, and
 that pane shows the tab before it. `(panes)` says what each pane shows,
 from the top left, and `(with-pane n f)` calls `f` with the `n`th of them
 (from 0) as the one being edited, the keys staying where they are: dired
-reads every listing up again with it.
+reads every listing up again with it. What `f` changes there is not
+told to the hooks: a `cursor-moved` hook can draw in another pane
+without setting itself off again.
 
 ### A layout as text
 

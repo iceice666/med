@@ -59,6 +59,9 @@ pub struct Workspace {
     jump_index: usize,
     /// The editor programs were last told about, and how it was then.
     seen: Option<Seen>,
+    /// How many panes a program is in (`with-pane`) one inside another:
+    /// while in any, what changes is not the file being edited's.
+    entered: usize,
     /// Keep what is open as the project's session on quitting: it was
     /// opened with no files named, as it would be restored.
     keeps_session: bool,
@@ -500,6 +503,7 @@ impl Workspace {
             jumps: Vec::new(),
             jump_index: 0,
             seen: None,
+            entered: 0,
             keeps_session: session,
             session_shape: None,
             _session_task: None,
@@ -1218,6 +1222,11 @@ impl Workspace {
     /// edited: that it is another one, or that its text, its cursor or its
     /// mode changed.
     fn editor_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // A program is drawing in another pane: the keys' pane is told of
+        // once it is back.
+        if self.entered > 0 {
+            return;
+        }
         let Some(editor) = self.active_editor().cloned() else {
             self.seen = None;
             script::set_language_up(cx.entity_id(), None, cx);
@@ -2680,6 +2689,7 @@ impl Workspace {
             focus: window.focused(cx),
         };
         self.focused = pane;
+        self.entered += 1;
         Some(left)
     }
 
@@ -2700,6 +2710,7 @@ impl Workspace {
             None => self.focus_handle.focus(window, cx),
         }
         window.set_window_title(&self.title(cx));
+        self.entered = self.entered.saturating_sub(1);
         self.editor_changed(window, cx);
         cx.notify();
     }
