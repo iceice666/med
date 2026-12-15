@@ -65,7 +65,11 @@ med completions zsh       # shell 補完（或 bash、fish）
 
 ### Session
 
-沒有指定檔案啟動時（`med` 或 `med dir`），med 會開啟這個專案上次結束時開著的內容：pane 的分割方式、每個 pane 裡的檔案，以及游標所在位置。已經不在磁碟上的檔案會略過，終端機與程式的文字永遠不會保存。指定了檔案（或 `-`）啟動時，med 只開那些檔案，結束時也不會動到專案的 session；不論哪種情況，`:mksession`（`:mks`）都會把目前開著的內容存起來。Session 存在 `MED_STATE_DIR` 底下的 `sessions/`，每個專案一個檔案；`MED_NO_SESSION` 可關閉此功能。
+沒有指定檔案啟動時（`med` 或 `med dir`），med 會開啟這個專案上次結束時開著的內容：pane 的分割方式、每個 pane 裡的檔案，以及游標所在位置。已經不在磁碟上的檔案會略過，終端機與程式的文字永遠不會保存。指定了檔案（或 `-`）啟動時，med 只開那些檔案，結束時也不會動到專案的 session；不論哪種情況，`:mksession`（`:mks`）都會把目前開著的內容存起來。Session 存在 `MED_STATE_DIR` 底下的 `sessions/`，每個專案一個檔案，開著的內容一有變動就會在片刻後寫入，結束時也會寫；`MED_NO_SESSION` 可關閉此功能。
+
+### med 停下時
+
+med 寫檔案時要嘛整份寫完、要嘛完全不寫，檔案不會只寫到一半：先寫到旁邊的新檔案，再換到原本的位置。有不只一個名字（hard link）的檔案，以及在 med 不能建立檔案的資料夾裡的檔案，照舊直接寫在原處。還沒存檔的修改會在打字時保留在硬碟上，所以 med 沒存檔就停了的話，再打開檔案時修改會回來，session 也會有當時開著的分頁（做法和關閉方式見[按鍵](docs/keys.zh-TW.md)）。med 因為 bug 停下時，它說的話會保留在 `MED_STATE_DIR` 底下的 `crash/`（最近的十份），下一個 med 會說在哪裡，可以附在 issue 裡。
 
 每個視窗就是一個專案。`:project dir` 會在新視窗中開啟另一個專案；載入 `picker.mlisp` 後，`space p` 或點擊標題列上的目錄，會列出以前開過的專案。在最後一個分頁上 `:q`，或在任何分頁上 `:qa`，都只會關掉那個視窗；`cmd-q` 則會全部結束。
 
@@ -102,6 +106,7 @@ med completions zsh       # shell 補完（或 bash、fish）
 | `statusline.mlisp`、`titlebar.mlisp` | 以可編輯版面呈現的狀態列與標題列 |
 | `rss.mlisp` | 訂閱閱讀器（`:newsticker`）；`init.mlisp` 不會載入 |
 | `images.mlisp` | 側欄列出專案的圖片，每張圖開成一個分頁來看（`space i`）；`init.mlisp` 不會載入 |
+| `auto-save.mlisp` | 離開視窗時把有修改的檔案存檔；`init.mlisp` 不會載入 |
 
 `:help`（`:h`）會說明任一命令，並列出綁定到它的按鍵。
 

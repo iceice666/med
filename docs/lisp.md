@@ -353,6 +353,8 @@ at once.
 | `(current-file)`, `(project-root)` | where the editor is |
 | `(recent-projects)` | the directories windows were opened on, the last first, those still there |
 | `(open-project dir)` | brings up the window on a directory: the one open on it, or a new one |
+| `(recovery-files)` | the files of the project with unsaved changes kept since a med stopped: `((:path :time :stale)...)`, the path from the root, when they were kept in seconds since 1970, and whether the file changed since, so that only `:recover` takes them |
+| `(save-files)` | writes every file of the window with unsaved changes as the text is, not formatted as `:w` would, and not a file changed on disk since it was read, one in the middle of an insert or a tab of no file; says nothing, and gives the paths written |
 | `(buffer-language)` | the language of the tab up, as the status bar names it: `"rust"`, `"text"` for none |
 | `(open-file path [line [column]])` | the file in a tab, at a place counted from 1 |
 | `(list-dir path [all])` | what is in a directory: `((:name :path :dir)...)`, without what git ignores unless `all` |
@@ -409,8 +411,10 @@ The hooks are `opened` (a window is up, and there is a project),
 from, such as the references to a name, its implementations or the
 symbols of the file), `keys-pending` (below),
 `terminal-exited` (see Terminals), `theme-changed` (see Layouts),
-`panel-tab-closed` (see Panels in tabs), and the ones about the file
-being edited (further below).
+`panel-tab-closed` (see Panels in tabs), `window-blurred` and
+`window-focused` (the window stopped being the one keys go to, or is
+again: `auto-save.mlisp` saves the files on the first), and the ones
+about the file being edited (further below).
 
 ### Code by its shape
 

@@ -185,6 +185,8 @@
 | `(current-file)`、`(project-root)` | 編輯器目前的位置 |
 | `(recent-projects)` | 開過視窗的目錄，最近的在前，只列出仍存在的 |
 | `(open-project dir)` | 叫出某個目錄的視窗：已開在該目錄上的那個，或開一個新的 |
+| `(recovery-files)` | 專案裡留有 med 停下時未存檔修改的檔案：`((:path :time :stale)...)`，路徑相對於根目錄，保留的時間是 1970 年起的秒數，`:stale` 表示檔案在那之後變了，只有 `:recover` 會套用 |
+| `(save-files)` | 把視窗裡有修改的檔案照文字原樣存檔，不像 `:w` 那樣排版；硬碟上已經變了的檔案、insert 打到一半的檔案和沒有檔案的分頁不存。不在狀態列說話，回傳存了的路徑 |
 | `(buffer-language)` | 目前顯示的分頁的語言，名稱與狀態列相同：`"rust"`，沒有語言時為 `"text"` |
 | `(open-file path [line [column]])` | 在分頁中開啟檔案，並跳到某個位置（從 1 開始計算） |
 | `(list-dir path [all])` | 目錄的內容：`((:name :path :dir)...)`，除非指定 `all`，否則不含 git 忽略的項目 |
@@ -220,7 +222,7 @@
 
 每個視窗就是一個專案。`:project dir`（`workspace.open_project`）會在新視窗中開啟另一個專案；如果已經有視窗開在那個目錄上，就把它叫到前面；點擊標題列上的目錄（`workspace.switch_project`）也可以切換專案。在最後一個分頁上 `:q`、`:qa`（`workspace.quit_window`），或關閉視窗，都只會關掉那一個視窗；`cmd-q`（`workspace.quit_all`）則會結束所有視窗，並保存每個視窗的 session。哪些 panel 開著由各個視窗各自決定；init 檔開啟的 panel 會出現在每個視窗。開過的專案列在 `MED_STATE_DIR` 底下的 `projects`。所有視窗共用同一個直譯器，所以程式中的名稱在每個視窗裡都相同：要保存某個專案的資料，應以 `(project-root)` 區分，就像 `tree.mlisp` 和 `picker.mlisp` 那樣。命令、hook 與點擊都在它們來自的視窗中執行；layout 則從 `:root` 得知所屬視窗的專案。
 
-hook 有 `opened`（視窗已開啟，且有專案）、`files-changed`（有檔案被儲存、視窗回到前景，或執行了 `workspace.sync`）、`locations`（一份可供選擇的位置清單，例如某個名稱的參照、它的實作，或檔案中的符號）、`keys-pending`（見下文）、`terminal-exited`（見 Terminal 一節）、`theme-changed`（見「版面」一節）、`panel-tab-closed`（見「分頁中的面板」一節），以及與正在編輯的檔案相關的 hook（見後文）。
+hook 有 `opened`（視窗已開啟，且有專案）、`files-changed`（有檔案被儲存、視窗回到前景，或執行了 `workspace.sync`）、`locations`（一份可供選擇的位置清單，例如某個名稱的參照、它的實作，或檔案中的符號）、`keys-pending`（見下文）、`terminal-exited`（見 Terminal 一節）、`theme-changed`（見「版面」一節）、`panel-tab-closed`（見「分頁中的面板」一節）、`window-blurred` 和 `window-focused`（視窗不再接收按鍵，或再次接收按鍵；`auto-save.mlisp` 在前者時存檔），以及與正在編輯的檔案相關的 hook（見後文）。
 
 ### 依結構找程式碼
 

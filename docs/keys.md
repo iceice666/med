@@ -39,12 +39,32 @@ pattern with no capital letter matches any case, one with a capital only
 its own, and `\c` / `\C` in it say which; `*` and `#` match the word in
 any case.
 
-`:w` writes the file whole or not at all, and not over a change made on
-disk since med read it: then it says so, `:w!` writes all the same, and
+`:w` writes the file whole or not at all (but for a file with more than
+one name, a hard link, and one in a folder med cannot make files in,
+which are written in place), and not over a change made on disk since
+med read it: then it says so, `:w!` writes all the same, and
 `:e!` reads the file again, dropping the changes here (`u` gives them
 back). A tab with no changes takes a change on disk when the window comes
 to the front; one with changes keeps them and says, once, that the file
 changed.
+
+Unsaved changes are kept on disk, a second after they are made and at
+most 15 seconds into a long run of typing, under `recovery/` in med's
+state directory. They go once the file has none left: saved, undone back
+to the file, or closed with `!`. So if med stops without saving them, by
+a crash, a kill or the power going off, opening the file again puts them
+back, as one change that `u` takes back, if the file is still the one
+they were made to. If it has changed since, the status line says so:
+`:recover` puts them in all the same, and `:recover!` drops them. Changes
+that another med, still running, keeps are left to it. On opening a
+project, med says how many of its files that are not open have changes
+kept; `:workspace.recover_list` lists them (with `picker.mlisp`, to
+choose one) or opens the first. What is kept over 30 days is dropped.
+`(set-option 'recovery false)` keeps nothing; `recovery-delay` is the
+wait in milliseconds (1000), `recovery-max-size` the largest file kept,
+in bytes (32 MiB), and `MED_NO_RECOVERY` turns it off for a run. Tabs of
+no file are not kept. To save the files on leaving the window, there is
+the example `auto-save.mlisp`.
 
 | Key | Action |
 | --- | --- |
@@ -354,6 +374,8 @@ run at startup, or from the command line with `:eval`:
                                               ; linked-editing, indent-guides,
                                               ; sticky-scroll,
                                               ; git-gutter, undo-file, theme,
+                                              ; recovery, recovery-delay,
+                                              ; recovery-max-size,
                                               ; project-env, med-examples-dir
 ```
 

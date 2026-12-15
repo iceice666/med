@@ -99,7 +99,20 @@ terminals and the texts of programs are never kept. Started with files
 (or with `-`), med opens only those, and quitting leaves the project's
 session as it was; `:mksession` (`:mks`) keeps what is open now either
 way. Sessions are kept in `sessions/` under `MED_STATE_DIR`, one file per
-project; `MED_NO_SESSION` turns them off.
+project, a moment after what is open changes as well as on quitting;
+`MED_NO_SESSION` turns them off.
+
+### When med stops
+
+Writing a file, med writes all of it or none, so a file is not left cut
+short: it writes the file beside it and puts it in its place. A file
+with more than one name (a hard link), and one in a folder med cannot
+make files in, are written in place, as before. Unsaved changes are kept on disk as you type, so if med stops
+without saving them, they come back when the file is opened again, and
+the session has the tabs that were open
+([Keys](docs/keys.md#keys) says how, and how to turn it off). If med
+stops on a bug, what it said is kept in `crash/` under `MED_STATE_DIR`,
+the last ten, and the next med says where: worth putting in an issue.
 
 Each window is one project. `:project dir` opens another in a window of
 its own, and with `picker.mlisp`, `space p` lists the projects opened
@@ -154,6 +167,7 @@ from a checkout as they are, not installed.
 | `statusline.mlisp`, `titlebar.mlisp` | the status and title bars as editable layouts |
 | `rss.mlisp` | a feed reader (`:newsticker`); not loaded by `init.mlisp` |
 | `images.mlisp` | the project's pictures in a sidebar, and a tab to look at each (`space i`); not loaded by `init.mlisp` |
+| `auto-save.mlisp` | save the files with changes on leaving the window; not loaded by `init.mlisp` |
 
 `:help` (`:h`) describes any command and lists the keys bound to it.
 

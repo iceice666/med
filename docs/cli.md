@@ -162,7 +162,7 @@ links. The release workflow writes the cask with
 | `--no-session` | Neither open nor keep the project's session (as `MED_NO_SESSION`) |
 | `--no-project-env` | Keep med's own environment, not the login shell's and direnv's (as `MED_NO_PROJECT_ENV`) |
 | `--config-dir DIR` | Where the init file and themes are (as `MED_CONFIG_DIR`) |
-| `--state-dir DIR` | Where sessions, undo history, plugins, the socket and the log are (as `MED_STATE_DIR`) |
+| `--state-dir DIR` | Where sessions, undo history, unsaved changes, crash logs, plugins, the socket and the log are (as `MED_STATE_DIR`) |
 | `-h`, `--help` | Print the options |
 | `-V`, `--version` | Print the version |
 
@@ -178,5 +178,6 @@ that stays.
 | `MED_STATE_DIR` | Where med keeps what it writes; default `$XDG_STATE_HOME/med`, else `~/.local/state/med` |
 | `MED_FONT`, `MED_FONT_SIZE` | The font, and its size (default 14) |
 | `MED_NO_LSP`, `MED_NO_SESSION`, `MED_NO_PROJECT_ENV` | As the options above, when set, even to nothing |
+| `MED_NO_RECOVERY` | Keep no unsaved changes on disk, when set, even to nothing (see [Keys](keys.md#keys)) |
 | `MED_FOREGROUND` | As `--foreground`, when set to anything but nothing |
 | `MED_EXAMPLES_DIR` | Take `med:` plugins from this checkout of `examples/`, as they are |

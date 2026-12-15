@@ -54,6 +54,7 @@ commands and its keys:
 | `statusline.mlisp` | | the status bar, as a layout to change: the one the window draws without it |
 | `titlebar.mlisp` | | the title bar: what is being edited, the project's directory (a click switches project) and its branch |
 | | click the branch | switch branch (also `:titlebar.branches`) |
+| `auto-save.mlisp` | | not loaded by `init.mlisp`: saves the files with changes on leaving the window, as they are, not formatted; `:auto-save.toggle` turns it off and on |
 
 With `which-key.mlisp`, a command that is half typed (`g`, `space`, `d g`)
 lists what can follow at the bottom of the window once nothing has been

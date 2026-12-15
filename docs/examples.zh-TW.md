@@ -46,6 +46,7 @@
 | `statusline.mlisp` | | 以可修改版面呈現的狀態列：就是沒有它時視窗所畫的那一個 |
 | `titlebar.mlisp` | | 標題列：正在編輯的內容、專案目錄（點擊可切換專案）及其分支 |
 | | 點擊分支 | 切換分支（也可用 `:titlebar.branches`） |
+| `auto-save.mlisp` | | `init.mlisp` 不會載入：離開視窗時把有修改的檔案照原樣存檔，不排版；`:auto-save.toggle` 關掉或再打開 |
 
 有了 `which-key.mlisp`，輸入到一半的命令（`g`、`space`、`d g`）在 300 毫秒（`which-key-delay`）內沒有新輸入時，會在視窗底部列出接下來可以按的鍵，在編輯器和面板中都一樣，按 escape 則放棄該命令。只作為較長綁定開頭的按鍵，會顯示以它開頭的綁定數量，或顯示一個名稱：`(which-key/which-key-name "<Space>g" "git")`。它會把 `key-timeout` 設為 `nil`：`space` 不會在一秒後自行向右移動，而是等待下一個按鍵。`(which-key/which-key-help-key 'tree "?")` 讓 `?` 在某個按鍵表中立即列出其中所有按鍵，接著按下的鍵就照它在那裡的綁定執行；`init.mlisp` 在 oil 清單的按鍵都綁好之後，以 `g ?` 替它這樣設定，因為之後才綁的鍵不會出現在清單上。
 

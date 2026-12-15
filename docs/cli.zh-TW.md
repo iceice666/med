@@ -112,7 +112,7 @@ mkdir -p ~/.zfunc && med completions zsh > ~/.zfunc/_med
 | `--no-session` | 不開也不保存專案的 session（同 `MED_NO_SESSION`） |
 | `--no-project-env` | 用 med 自己的環境，不用登入 shell 和 direnv 的（同 `MED_NO_PROJECT_ENV`） |
 | `--config-dir DIR` | init 檔和主題所在的地方（同 `MED_CONFIG_DIR`） |
-| `--state-dir DIR` | session、undo 紀錄、插件、socket 和紀錄檔所在的地方（同 `MED_STATE_DIR`） |
+| `--state-dir DIR` | session、undo 紀錄、未存檔的修改、當機紀錄、插件、socket 和紀錄檔所在的地方（同 `MED_STATE_DIR`） |
 | `-h`、`--help` | 印出選項 |
 | `-V`、`--version` | 印出版本 |
 
@@ -126,5 +126,6 @@ mkdir -p ~/.zfunc && med completions zsh > ~/.zfunc/_med
 | `MED_STATE_DIR` | med 寫東西的地方；預設 `$XDG_STATE_HOME/med`，否則 `~/.local/state/med` |
 | `MED_FONT`、`MED_FONT_SIZE` | 字型和字級（預設 14） |
 | `MED_NO_LSP`、`MED_NO_SESSION`、`MED_NO_PROJECT_ENV` | 跟上面對應的選項一樣，只要有設，即使是空的 |
+| `MED_NO_RECOVERY` | 不在硬碟上保留未存檔的修改，只要有設，即使是空的（見[按鍵](keys.zh-TW.md)） |
 | `MED_FOREGROUND` | 跟 `--foreground` 一樣，設成非空的值時 |
 | `MED_EXAMPLES_DIR` | `med:` 插件直接從這個 `examples/` 的 checkout 拿，不安裝 |
