@@ -102,6 +102,16 @@
 //! - `'diff file staged`, `'diff-all`, `'show revision`, `'stash-show
 //!   index`, `'message revision` (a commit's whole message): text. `file`
 //!   is one of `'status`'s.
+//! - `'changes file`: the file's changes from HEAD to disk as one diff,
+//!   and which of them are staged: `(:diff :staged :unstaged :lines
+//!   :hunks)`. `:staged` and `:unstaged` are what `'diff` gives of each.
+//!   `:lines` has each changed line of `:diff`, counted from 0, as `(at
+//!   side lines)`: `side` is `'staged` or `'unstaged`, and `lines` the
+//!   lines of that diff that `'apply` takes for it. Each of `:hunks` is
+//!   `(:from :to :staged :stage :unstage)`: its lines of `:diff`, from its
+//!   `@@` line up to but not `:to`; `'yes`, `'no` or `'partly`; and the
+//!   lines of `:unstaged` that stage all of it, of `:staged` that unstage
+//!   it.
 //! - `'stage path`, `'unstage path`, `'stage-all`, `'unstage-all`,
 //!   `'discard file`, `'commit message`, `'amend message`, `'extend` (what
 //!   is staged into the last commit, its message kept), `'checkout
@@ -137,8 +147,8 @@ use crate::{structural, syntax};
 use anyhow::Context as _;
 use gpui::App;
 use med_git::{
-    Apply, BlameLine, Branch, Commit, FileStatus, Head, Overview, RemoteBranch, Repo, Reset, Stash,
-    Tag,
+    Apply, BlameLine, Branch, Changes, Commit, FileStatus, Head, Overview, RemoteBranch, Repo,
+    Reset, Stash, Tag,
 };
 use med_lisp::{Arity, Error, ErrorKind, Interp, Value};
 use std::collections::HashMap;
@@ -1165,6 +1175,7 @@ enum Reply {
     Commits(Vec<Commit>),
     Stashes(Vec<Stash>),
     Overview(PathBuf, Overview),
+    Changes(Changes),
 }
 
 type Job = Box<dyn FnOnce(&Repo) -> anyhow::Result<Reply> + Send>;
@@ -1329,6 +1340,7 @@ impl Reply {
             Reply::Blame(lines) => blame_value(lines),
             Reply::Commits(commits) => commits_value(commits),
             Reply::Stashes(stashes) => stashes_value(stashes),
+            Reply::Changes(changes) => changes_value(changes),
             Reply::Overview(root, overview) => record([
                 ("head", head_value(&root, overview.head)),
                 ("files", files_value(&root, &overview.files)),
@@ -1340,6 +1352,50 @@ impl Reply {
             ]),
         }
     }
+}
+
+/// `(:diff :staged :unstaged :lines :hunks)`: see `'changes`.
+fn changes_value(changes: Changes) -> Value {
+    let numbers = |lines: &[usize]| Value::list(lines.iter().map(|&line| Value::Int(line as i64)));
+    let side = |staged: bool| Value::symbol(if staged { "staged" } else { "unstaged" });
+    let lines = changes
+        .lines
+        .iter()
+        .map(|(at, place)| {
+            Value::list(vec![
+                Value::Int(*at as i64),
+                side(place.staged),
+                numbers(&place.lines),
+            ])
+        })
+        .collect::<Vec<_>>();
+    let hunks = changes
+        .hunks
+        .iter()
+        .map(|hunk| {
+            record([
+                ("from", Value::Int(hunk.from as i64)),
+                ("to", Value::Int(hunk.to as i64)),
+                (
+                    "staged",
+                    Value::symbol(match hunk.staged {
+                        med_git::Staged::Yes => "yes",
+                        med_git::Staged::No => "no",
+                        med_git::Staged::Partly => "partly",
+                    }),
+                ),
+                ("stage", numbers(&hunk.stage)),
+                ("unstage", numbers(&hunk.unstage)),
+            ])
+        })
+        .collect::<Vec<_>>();
+    record([
+        ("diff", Value::from(changes.diff)),
+        ("staged", Value::from(changes.staged)),
+        ("unstaged", Value::from(changes.unstaged)),
+        ("lines", Value::list(lines)),
+        ("hunks", Value::list(hunks)),
+    ])
 }
 
 /// How a diff's lines are to be applied: 'stage, 'unstage or 'discard.
@@ -1409,6 +1465,10 @@ fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
         ("diff", [file, staged]) => {
             let (file, staged) = (file_status(file)?, staged.is_truthy());
             said(move |repo| repo.diff_file(&file, staged))
+        }
+        ("changes", [file]) => {
+            let file = file_status(file)?;
+            Box::new(move |repo| Ok(Reply::Changes(repo.changes(&file)?)))
         }
         ("diff-all", []) => said(|repo| repo.diff_all()),
         ("show", [revision]) => {
