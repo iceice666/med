@@ -39,6 +39,7 @@ commands and its keys:
 | `structural.mlisp` | `space R` / `⌘⇧R` | find code by its shape, and replace it (below) |
 | `git.mlisp` | `space g` / `⌘⇧G` | the repository as a tab of text (below) |
 | | `space b` | who last changed each line of the file, in a tab |
+| | `space h p`, `space h s`, `space h r` | the change from HEAD at the cursor: shows it, stages it, puts it back as it was (below) |
 | `plugins.mlisp` | `space P` | the plugins: those used, to update and turn off, and those found on GitHub (see [Plugins](plugins.md#the-plugins-screen)) |
 | `which-key.mlisp` | | the keys that can come next, after a pause |
 | | `g ?` | in an oil listing: all of its keys at once (as `init.mlisp` sets it up) |
@@ -225,6 +226,15 @@ the line's commit, by the name it had then: who wrote what the line
 took the place of. In the tab of the repository, `space b` is for the
 file on the line. The lines are those written to disk, not what is
 being edited.
+
+In a file, with the `git-gutter` option (on unless turned off), the marks beside the numbers
+show what is not as at HEAD, and `]h` and `[h` go from one change to the
+next. `space h p` shows the change at the cursor in a popup, what it was
+and what it is, as does a click on its mark; there `s` stages it, `r`
+puts it back and `esc` closes it. `space h s` stages it: what the file
+on disk has of it, so a file with changes not written is written first,
+after asking. `space h r` puts its lines back as they are at HEAD, in the
+file being edited and not on disk: `u` undoes that.
 
 What git says of the last thing done is under the branch at the top,
 until the next: a failed push, or which files conflict. The keys are

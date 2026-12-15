@@ -31,6 +31,7 @@
 | `structural.mlisp` | `space R` / `⌘⇧R` | 依結構找程式碼並取代（見下文） |
 | `git.mlisp` | `space g` / `⌘⇧G` | 把 repository 呈現為文字分頁（見下文） |
 | | `space b` | 在分頁中顯示檔案每一行最後是誰改的 |
+| | `space h p`、`space h s`、`space h r` | 游標所在、相對於 HEAD 的變更：顯示、暫存、還原成原本的樣子（見下文） |
 | `plugins.mlisp` | `space P` | 插件：用到的插件（可更新、停用），和在 GitHub 上找到的插件（見[插件](plugins.zh-TW.md#插件畫面)） |
 | `which-key.mlisp` | | 停頓片刻後，列出接下來可按的鍵 |
 | | `g ?` | 在 oil 清單中：立即列出它的所有按鍵（由 `init.mlisp` 設定） |
@@ -94,5 +95,7 @@
 Remotes 底下是各個 remote 的分支，內容是上次 fetch 時的樣子。它在 `a`、`ro`、`cb` 與各種 reset 中都當作分支使用；`enter` 會切到本地追蹤它的分支，沒有的話先建立；`x` 會在詢問後刪除 remote 上的那個分支。在 tag 上按 `x` 只刪除本地的 tag，remote 上的仍會留著。Remotes 與 Tags 一開始是收起來的，在標題上按 `tab` 才展開；`git/git-folded` 是一開始收起來的標題清單，預設為 `'(remotes tags)`。
 
 在檔案中按 `space b`，會開一個分頁顯示每一行最後是誰改的：每行前面是它來自的 commit 與日期，同一個 commit 連續的幾行只在第一行標示，該行後面附上作者與 commit 的標題。在那個分頁中，`enter` 顯示該行的 commit，`o` 開啟檔案到該行，`q` 關閉分頁。`~` 會以該行的 commit 之前的版本（用檔案當時的名稱）重新 blame：看這一行取代掉的內容是誰寫的。在 repository 的分頁中，`space b` 對該行的檔案動作。顯示的是已寫入磁碟的內容，不是正在編輯而尚未寫入的。
+
+在檔案中開啟 `git-gutter` 選項時（預設開啟），行號旁的標記會顯示與 HEAD 不同的地方，`]h` 和 `[h` 在變更之間移動。`space h p` 在 popup 中顯示游標所在的變更：原本的內容與現在的內容，點那塊變更的標記也一樣；在 popup 中 `s` 暫存它、`r` 還原它、`esc` 關閉。`space h s` 暫存它：暫存的是磁碟上的檔案中的這塊變更，所以檔案有尚未寫入的改動時，會先問要不要寫入。`space h r` 把它的行還原成 HEAD 的樣子，改的是正在編輯的內容，不是磁碟上的檔案：`u` 可以復原。
 
 git 對上一件事說了什麼，會顯示在最上方的分支底下，直到下一件事為止：例如 push 失敗，或哪些檔案有衝突。每個標題後面列有按鍵；`(set! git/git-hints false)` 可以不顯示。`git/git-log-limit` 是列出幾個 commit（40），`git/git-diff-limit` 是單一檔案的差異最多顯示幾行（2000）。

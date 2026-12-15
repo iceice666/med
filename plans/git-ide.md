@@ -111,7 +111,14 @@ JetBrains 的勾選跟 git 的暫存區（index）是兩回事：沒勾的檔案
     - 一列可以代表 diff 的兩行，所以 `(git 'apply diff lines how)` 也收一串行號。`s`/`u`/`x` 照舊：沒選取是整個 hunk，選取時是選到的列。
     - `]h`/`[h` 是 git 的命令，找 `@@` 那一行，在 git 分頁、右側 pane 和 commit 分頁都能用；不是編輯器的 `]h`（那個是跟 HEAD 比的 gutter）。
     - 分頁寬度變了不會在 split 和 unified 之間切換，要等下次重畫（右側 pane 跟著游標時、git 分頁讀取時）；commit 分頁開的時候決定。
-- [ ] **G2 編輯器的 hunk**：`buffer-hunks`；預覽 popup、暫存、還原（`<Space>hp`/`hs`/`hr`）；點標記開預覽。
+- [x] **G2 編輯器的 hunk**：`buffer-hunks`；預覽 popup、暫存、還原（`<Space>hp`/`hs`/`hr`）；點標記開預覽。
+  - 做成的樣子（2026-12-15）：
+    - `med_git::Hunk` 多了 `old`（HEAD 那邊的行）。lisp 有 `(buffer-hunks)`、`(buffer-hunk [line])`、`(revert-hunk [line])`；還原在 Rust 做，因為要處理檔尾的換行，一次就能 undo。
+    - 點 git 標記那一格（行號和文字之間）：游標移到那一行，執行 `git-mark-clicked` hook；git.mlisp 在那裡開預覽。沒載入 git.mlisp 時只移游標。
+    - 預覽是 popup panel，舊的行在紅底、新的在綠底，沒有語法顏色（GPUI 的 panel 還不吃 `:spans`）。
+    - 暫存：`git status` 找到檔案，拿暫存區對磁碟的 diff，挑出碰到這塊行號的那幾串 `-`/`+`，用 G1 的 `(git 'apply diff lines 'stage)`。沒寫入時用 git 分頁的 y/n popup 先問。
+    - `buffer-hunks`、`buffer-hunk`、`revert-hunk` 在文字改過、背景的 diff 還沒算好時當場重算，所以剛打完字、剛存檔（格式化）後拿到的是現在的行。
+    - 只認得專案那個 repository（跟 git 分頁一樣）。
 - [ ] **G3 Commit 視窗**：變更區的目錄樹和勾選框（檔案、hunk）；常駐的訊息 pane；amend 切換。
 - [ ] **G4 Log**：parents、`log-graph`；Commits 區塊換成帶圖的 log、`F` 篩選、分批讀取；右側 pane 是 commit 的檔案樹，`enter` 開 G1 的 diff。
 - [ ] **G5 三方合併**：三個 pane、衝突塊的記號、`co`/`ct`/`cb`、`]n`/`[n`、左右跟著捲、解決後 `git add`。

@@ -6329,6 +6329,7 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "structural",
             "git-confirm",
             "git-prompt",
+            "git-hunk",
             "statusline",
             "titlebar",
             "titlebar-branches",
@@ -6435,6 +6436,7 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             "structural",
             "git-confirm",
             "git-prompt",
+            "git-hunk",
             "statusline",
             "titlebar",
             "titlebar-branches",
@@ -12268,6 +12270,148 @@ fn git_marks_say_what_each_line_is() {
     assert_eq!(marks(4), at(Some(Modified), false, false));
     assert_eq!(marks(5), at(None, false, true));
     assert_eq!(git_marks(&[], 0, 0), GitMarks::default());
+}
+
+/// In a file, the change from HEAD at the cursor is shown in a popup,
+/// staged, or put back as it was.
+#[gpui::test]
+fn shows_stages_and_puts_back_a_change_in_a_file(cx: &mut TestAppContext) {
+    let long: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    let project = Project::new(&[("a.txt", long.as_str())]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    let both = long
+        .replace("line 2\n", "line TWO\n")
+        .replace("line 19\n", "line NINETEEN\n");
+    fs::write(project.path("a.txt"), &both).unwrap();
+    let staged = || {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project.0)
+            .args(["show", ":a.txt"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let (ws, cx) = open_with(
+        &[GIT, NO_SIDE, "(set-option 'git-gutter true)"],
+        &project,
+        &["a.txt"],
+        cx,
+    );
+    let settle = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    };
+    settle(cx);
+
+    // What the marks show, for programs.
+    assert_eq!(
+        eval_here(&ws, "(buffer-hunks)", cx),
+        "((:kind modified :from 2 :to 3 :old-text \"line 2\\n\") \
+         (:kind modified :from 19 :to 20 :old-text \"line 19\\n\"))"
+    );
+    assert_eq!(eval_here(&ws, "(buffer-hunk 5)", cx), "nil");
+    assert_eq!(eval_here(&ws, "(get (buffer-hunk 19) :from)", cx), "19");
+
+    // space h p shows it; s there stages it and no other.
+    eval_here(&ws, "(set-cursor 2 1)", cx);
+    cx.simulate_keystrokes("space h p");
+    assert_eq!(eval_here(&ws, "(panel-shown? 'git-hunk)", cx), "true");
+    // What it draws, as it is drawn: a layout may only describe.
+    let drawn = cx.update(|_, cx| {
+        let vars = crate::panel::Vars::default().set("focused", true);
+        crate::panel::layout("git-hunk", vars, cx).map(|_| ())
+    });
+    assert!(drawn.is_ok(), "{drawn:?}");
+    assert_eq!(
+        eval_here(&ws, "(get git-hunk-shown :new)", cx),
+        "(\"line TWO\")"
+    );
+    cx.simulate_keystrokes("s");
+    assert!(wait_for(cx, |_| staged() == long.replace("line 2\n", "line TWO\n")));
+    assert_eq!(eval_here(&ws, "(panel-shown? 'git-hunk)", cx), "false");
+
+    // space h r puts it back as at HEAD, and u undoes that.
+    eval_here(&ws, "(set-cursor 19 1)", cx);
+    cx.simulate_keystrokes("space h r");
+    assert_eq!(eval_here(&ws, "(buffer-line 19)", cx), "\"line 19\"");
+    assert_eq!(eval_here(&ws, "(modified?)", cx), "true");
+    cx.simulate_keystrokes("u");
+    assert_eq!(eval_here(&ws, "(buffer-line 19)", cx), "\"line NINETEEN\"");
+    // From the popup too, the keys back in the file after.
+    settle(cx);
+    cx.simulate_keystrokes("space h p r");
+    assert_eq!(eval_here(&ws, "(buffer-line 19)", cx), "\"line 19\"");
+    assert_eq!(eval_here(&ws, "(panel-shown? 'git-hunk)", cx), "false");
+    cx.simulate_keystrokes("u");
+    assert_eq!(eval_here(&ws, "(buffer-line 19)", cx), "\"line NINETEEN\"");
+
+    // Lines taken out come back where they were.
+    eval_here(&ws, "(set-cursor 10 1)", cx);
+    cx.simulate_keystrokes("d d");
+    settle(cx);
+    assert_eq!(
+        eval_here(&ws, "(get (buffer-hunk 10) :kind)", cx),
+        "deleted"
+    );
+    cx.simulate_keystrokes("space h r");
+    assert_eq!(eval_here(&ws, "(buffer-line 10)", cx), "\"line 10\"");
+    assert_eq!(eval_here(&ws, "(buffer-line 11)", cx), "\"line 11\"");
+
+    // With the file not written, it asks to write it first: what is
+    // staged is what was typed. Asked straight after, the change is of
+    // the text as it is, not as it was a moment ago.
+    eval_here(&ws, "(edit '(19 6) '(19 14) \"19 and more\")", cx);
+    assert_eq!(
+        eval_here(&ws, "(get (buffer-hunk 19) :old-text)", cx),
+        "\"line 19\\n\""
+    );
+    eval_here(&ws, "(set-cursor 19 1)", cx);
+    cx.simulate_keystrokes("space h s");
+    assert_eq!(eval_here(&ws, "(panel-shown? 'git-confirm)", cx), "true");
+    cx.simulate_keystrokes("y");
+    let typed = both.replace("line NINETEEN\n", "line 19 and more\n");
+    assert!(wait_for(cx, |_| staged() == typed), "{}", staged());
+    assert_eq!(eval_here(&ws, "(modified?)", cx), "false");
+
+    // Nothing here, nothing done.
+    settle(cx);
+    eval_here(&ws, "(set-cursor 5 1)", cx);
+    cx.simulate_keystrokes("space h r");
+    assert_eq!(eval_here(&ws, "(buffer-line 5)", cx), "\"line 5\"");
+
+    // A click on the mark beside a line shows its change; the keys go back
+    // to the file once the popup is put away.
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+    let line = editor.read_with(cx, |e, _| e.buf.line_start(18));
+    let cell = editor
+        .read_with(cx, |e, _| e.cell_origin(line))
+        .expect("on screen");
+    cx.simulate_click(point(cell.x - px(3.), cell.y + px(4.)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cursor(&ws, cx).0, 19);
+    assert_eq!(eval_here(&ws, "(panel-shown? 'git-hunk)", cx), "true");
+    cx.simulate_keystrokes("r");
+    assert_eq!(eval_here(&ws, "(buffer-line 19)", cx), "\"line 19\"");
+    cx.simulate_keystrokes("u");
+    assert_eq!(
+        eval_here(&ws, "(buffer-line 19)", cx),
+        "\"line 19 and more\""
+    );
+    cx.simulate_keystrokes("j");
+    assert_eq!(cursor(&ws, cx).0, 20);
+    // Not on the mark, a click puts the cursor there and no more.
+    let line = editor.read_with(cx, |e, _| e.buf.line_start(1));
+    let cell = editor
+        .read_with(cx, |e, _| e.cell_origin(line))
+        .expect("on screen");
+    cx.simulate_click(point(cell.x + px(2.), cell.y + px(4.)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    assert_eq!(eval_here(&ws, "(panel-shown? 'git-hunk)", cx), "false");
 }
 
 #[gpui::test]

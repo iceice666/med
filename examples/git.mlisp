@@ -1887,6 +1887,152 @@
 
 ; ---- its keys
 
+; ---- the changes in a file
+
+; In a file of the repository, the changes from HEAD that the marks beside
+; the numbers show: <Space>hp shows the one at the cursor in a popup,
+; <Space>hs stages it, <Space>hr puts it back as it was. A click on a mark
+; shows it too.
+
+; The change in the popup, as `buffer-hunk` has it, and its lines as
+; they are now (:new): a layout cannot read the file.
+(def git-hunk-shown nil)
+
+(defn git-hunk-or-say ()
+  (or (buffer-hunk) (do (message "No change from HEAD here") nil)))
+
+(defn git-hunk-name (hunk)
+  (let ((from (get hunk :from))
+        (to (get hunk :to))
+        (kind (get hunk :kind)))
+    (cond ((= kind 'deleted) (str "Taken out before line " from))
+          ((= to (+ from 1)) (str (if (= kind 'added) "Added" "Changed") " line " from))
+          (true (str (if (= kind 'added) "Added" "Changed") " lines " from "–" (- to 1))))))
+
+(defcommand "git.hunk_preview" "Show the change from HEAD at the cursor"
+  (fn ()
+    (let ((hunk (git-hunk-or-say)))
+      (when hunk
+        (let ((line (get hunk :from))
+              (new nil))
+          (while (and (< line (get hunk :to)) (< (length new) git-hunk-lines))
+            (set! new (cons (buffer-line line) new))
+            (set! line (+ line 1)))
+          (set! git-hunk-shown (append hunk (list :new (reverse new)))))
+        (focus-panel 'git-hunk)))))
+
+; What it was, then what it is, a line of each at most `git-hunk-lines`.
+(def git-hunk-lines 30)
+
+(defpanel 'git-hunk :at 'popup :width 720
+  (fn (panel)
+    (let ((hunk git-hunk-shown)
+          (old (git-take git-hunk-lines
+                         (let ((all (lines (get hunk :old-text ""))))
+                           (if (= (last all) "") (reverse (rest (reverse all))) all))))
+          (new (get hunk :new)))
+      (col :width 'full :gap 0 :padding-x 8 :padding-y 8 :mono true :size 12
+        (text (git-hunk-name hunk) :color 'info)
+        (text "")
+        (map (fn (line) (text (str "- " line) :bg 'diff-removed :width 'full :nowrap true))
+             old)
+        (map (fn (line) (text (str "+ " line) :bg 'diff-added :width 'full :nowrap true))
+             new)
+        (text "")
+        (text "s stage  ·  r revert  ·  esc close" :color 'muted-foreground)))))
+
+(defcommand "git.hunk_close" "Put away the change from HEAD in the popup"
+  (fn ()
+    (set! git-hunk-shown nil)
+    (hide-panel 'git-hunk)))
+
+(defcommand "git.hunk_stage" "Stage the change from HEAD at the cursor"
+  (fn ()
+    (let ((hunk (git-hunk-or-say)))
+      (hide-panel 'git-hunk)
+      (set! git-hunk-shown nil)
+      (when hunk
+        (if (modified?)
+            (git-ask (str "Write " (path-name (current-file)) " first, and stage the change?")
+                     (fn ()
+                       (run "workspace.save")
+                       ; Formatted as it was written, it may be elsewhere.
+                       (let ((hunk (git-hunk-or-say)))
+                         (when hunk (git-stage-hunk hunk)))))
+            (git-stage-hunk hunk))))))
+
+(defcommand "git.hunk_revert" "Put the change at the cursor back as it is at HEAD"
+  (fn ()
+    (do
+      (hide-panel 'git-hunk)
+      (set! git-hunk-shown nil)
+      (if (revert-hunk)
+          (message "Put back as at HEAD: u undoes it")
+          (message "No change from HEAD here")))))
+
+; Stage what the file on disk has of the change: the lines of its diff
+; from the index that are on its lines.
+(defn git-stage-hunk (hunk)
+  (let ((root (project-root))
+        (path (current-file)))
+    (git 'status
+      (fn (files problem)
+        (let ((file (first (filter (fn (file) (= (get file :path) path)) (or files nil)))))
+          (cond (problem (message problem))
+                ((nil? file) (message "Nothing of " (path-name path) " to stage"))
+                (true
+                 (git 'diff file false
+                   (fn (diff problem)
+                     (let ((chosen (when diff (git-hunk-diff-lines diff hunk))))
+                       (cond (problem (message problem))
+                             ((nil? chosen) (message "That change is staged already"))
+                             (true (git-do root (str "Stage " (git-hunk-name hunk))
+                                     (list 'apply diff chosen 'stage))))))))))))))
+
+; The lines of a diff, counted from 0, of the changes on lines `from` up
+; to `to` of the file as it is now: those of each run of lines taken out
+; and put in that touches them.
+(defn git-hunk-diff-lines (diff hunk)
+  (let ((from (get hunk :from))
+        (to (get hunk :to))
+        (chosen nil)
+        (run nil)       ; the lines of the diff of the run going on
+        (start 0)       ; where in the file it starts
+        (added 0)       ; and how many lines it puts in
+        (new 0)
+        (at 0)
+        (close (fn ()
+                 (when run
+                   (let ((end (+ start added))
+                         (touches (if (or (= start end) (= from to))
+                                      (and (<= start to) (<= from end))
+                                      (and (< start to) (< from end)))))
+                     (when touches (set! chosen (append chosen (reverse run))))))
+                 (set! run nil)
+                 (set! added 0))))
+    (map (fn (line)
+           (cond ((starts-with? line "@@")
+                  (close)
+                  (set! new (git-number (nth 1 (regex-match "\\+(\\d+)" line)))))
+                 ((or (starts-with? line "+++") (starts-with? line "---")) nil)
+                 ((starts-with? line "-")
+                  (unless run (set! start new))
+                  (set! run (cons at run)))
+                 ((starts-with? line "+")
+                  (unless run (set! start new))
+                  (set! run (cons at run))
+                  (set! added (+ added 1))
+                  (set! new (+ new 1)))
+                 ((starts-with? line " ")
+                  (close)
+                  (set! new (+ new 1))))
+           (set! at (+ at 1)))
+         (lines diff))
+    (close)
+    chosen))
+
+(add-hook 'git-mark-clicked (fn (line) (run "git.hunk_preview")))
+
 (defn git-keys (table pairs)
   (while pairs
     (bind table (first pairs) (nth 1 pairs))
@@ -1946,10 +2092,16 @@
   '("<CR>" "git.blame_show"  "~" "git.blame_before"
     "o" "git.blame_open"  "q" "git.blame_close"))
 
+(git-keys 'git-hunk
+  '("s" "git.hunk_stage"  "r" "git.hunk_revert"  "q" "git.hunk_close"))
+
 (git-keys 'git-confirm
   '("y" "git.yes"  "Y" "git.yes"  "<CR>" "git.yes"
     "n" "git.no"  "N" "git.no"  "q" "git.no"))
 
 (bind 'normal "<Space>g" "git.toggle")
 (bind 'normal "<Space>b" "git.blame")
+(bind 'normal "<Space>hp" "git.hunk_preview")
+(bind 'normal "<Space>hs" "git.hunk_stage")
+(bind 'normal "<Space>hr" "git.hunk_revert")
 (bind 'app "cmd-shift-g" "git.toggle")
