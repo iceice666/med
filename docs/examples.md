@@ -170,6 +170,7 @@ when the files change on disk.
 | `rv`, `rs` `rm` `rh` | reverts the commit; resets to it, soft, mixed or hard (which asks first) |
 | `rc`, `ra`, `rk` | when git stopped in the middle (a rebase, a merge, a cherry-pick, a revert): goes on, gives up (after asking), skips |
 | `p`, `P`, `f` | pull, push, fetch; on a tag, `P` sends that tag |
+| `]h`, `[h` | goes to the next hunk of a diff, or the one before |
 | `g r`, `q`, `g ?` | reads the repository again; closes the tab and the pane at its right; lists these keys, with `which-key.mlisp` |
 
 To stage only some lines of a diff, select them first: `V`, `j`, `s`
@@ -185,6 +186,16 @@ tab, the file's name standing for the whole file; `enter` opens the
 file at the line; `q` closes the pane. Closing the tab closes it too.
 `(set! git/git-side false)` leaves it out, and `git/git-side-delay` is
 how long the cursor stays before it follows (60 ms).
+
+A diff with room for it is side by side, there, in the tab and in the
+tab of a commit's changes: the file as it was at the left and as it is
+at the right, each line with its number, beside the line it became. A
+line taken out or put in has nothing beside it. The code is in the
+colors of its syntax, over red where it was taken out and green where
+it was put in, the words a change took brighter. `s`, `u` and `x` go by
+rows: with a row selected, they act on what is on it, both sides. A
+diff narrower than `git/git-split-width` cells (100) is as git writes
+it. `]h` and `[h` go from hunk to hunk.
 
 `cc` and `ca` open the message as text in a pane below, with what is
 staged listed in lines that start with `#`, which are left out. It is

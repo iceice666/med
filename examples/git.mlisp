@@ -91,13 +91,15 @@
 
 (module git
   :description "The repository as text: changes, branches, commits and stashes"
-  :export (git-log-limit git-diff-limit git-hints git-folded git-side git-side-delay))
+  :export (git-log-limit git-diff-limit git-hints git-folded git-side git-side-delay
+            git-split-width))
 
 (def git-log-limit 40)      ; how many commits are listed
 (def git-diff-limit 2000)   ; how many lines of one file's diff are shown
 (def git-hints true)        ; false to leave the keys out of the headings
 (def git-side true)         ; false for no pane at the right
 (def git-side-delay 60)     ; how long, in ms, the cursor stays before it follows
+(def git-split-width 100)   ; a diff at least this wide is shown side by side
 ; The headings with nothing shown under them until tab opens them: of
 ; conflicts, unstaged, staged, stashes, branches, remotes, tags, commits.
 (def git-folded '(remotes tags))
@@ -375,7 +377,10 @@
     (cons (row :item item :key (git-item-key item) :gap 1
             (text letter :color (git-letter-color letter))
             (text name :truncate true))
-          (when diff (git-diff-rows section file diff)))))
+          (when diff
+            (if (git-split?)
+                (list (git-split-file section file diff))
+                (git-diff-rows section file diff))))))
 
 ; A line of a grid, for a thing.
 (defn git-grid-row (item & cells)
@@ -522,6 +527,218 @@
 (add-hook 'buffer-entered (fn (path) (git-catch-up)))
 (add-hook 'mode-changed (fn (mode) (git-catch-up)))
 
+; ---- a diff side by side
+
+; A diff in a tab at least `git-split-width` cells wide is two columns,
+; the file as it was at the left and as it is at the right, a line beside
+; the line it became. Lines taken out are over red and those put in over
+; green, the words a change took brighter, and the code is in the colors
+; of its syntax. A narrower one is as git writes it.
+
+(defn git-split? ()
+  (let ((size (view-size)))
+    (or (nil? size) (>= (first size) git-split-width))))
+
+(defn git-pad (text width)
+  (let ((padded (str text)))
+    (while (< (length padded) width)
+      (set! padded (str " " padded)))
+    padded))
+
+; A line of a diff without the char that says what it is.
+(defn git-unmarked (line)
+  (or (nth 1 (regex-match "^.(.*)$" line)) ""))
+
+; The rows of a file's diff side by side, from its first hunk on. A
+; hunk's first line is a row (:kind 'hunk :text line); each other is
+; (:kind 'same, 'changed, 'removed or 'added :old side :new side), a side
+; (number text at) or nil where it has no line: a line taken out and the
+; one put in its place are a row, 'changed. Each row knows the lines of
+; the diff its hunk is (:from to :to), and `at` is where in the diff a
+; side's line is, counted from 0.
+(defn git-split-rows (all)
+  (let ((count (length all))
+        (rows nil)
+        (hunk nil)
+        (removed nil)
+        (added nil)
+        (old 0)
+        (new 0)
+        (at 0)
+        (from nil)
+        (pair (fn ()
+                (while (or removed added)
+                  (let ((o (first removed))
+                        (n (first added)))
+                    (set! hunk (cons (list :kind (cond ((and o n) 'changed)
+                                                       (o 'removed)
+                                                       (true 'added))
+                                           :old o :new n)
+                                     hunk))
+                    (set! removed (rest removed))
+                    (set! added (rest added))))))
+        (close (fn (to)
+                 (pair)
+                 (map (fn (row) (set! rows (cons (append row (list :from from :to to)) rows)))
+                      (reverse hunk))
+                 (set! hunk nil))))
+    (map (fn (line)
+           (cond
+             ((starts-with? line "@@")
+              (when from (close at))
+              (set! from at)
+              (let ((found (regex-match "^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)" line)))
+                (set! old (git-number (nth 1 found)))
+                (set! new (git-number (nth 2 found))))
+              (set! hunk (cons (list :kind 'hunk :text line) hunk)))
+             ((or (nil? from) (= line "") (starts-with? line "\\")) nil)
+             ((starts-with? line "-")
+              (set! removed (append removed (list (list old (git-unmarked line) at))))
+              (set! old (+ old 1)))
+             ((starts-with? line "+")
+              (set! added (append added (list (list new (git-unmarked line) at))))
+              (set! new (+ new 1)))
+             (true
+              (pair)
+              (let ((same (git-unmarked line)))
+                (set! hunk (cons (list :kind 'same :old (list old same at)
+                                       :new (list new same at))
+                                 hunk)))
+              (set! old (+ old 1))
+              (set! new (+ new 1))))
+           (set! at (+ at 1)))
+         all)
+    (when from (close count))
+    (reverse rows)))
+
+(defn git-split-number (side width)
+  (if side
+      (text (git-pad (first side) width) :color 'muted-foreground)
+      (text "" :bg 'diff-filler)))
+
+; One side of a row: its line over the color of what happened to it,
+; in the colors of its syntax, the words a change took brighter.
+(defn git-split-side (side kind which colors words)
+  (if (nil? side)
+      (text "" :bg 'diff-filler)
+      (let ((bg (cond ((= kind 'same) nil)
+                      ((= which 'old) 'diff-removed)
+                      (true 'diff-added)))
+            (word-bg (if (= which 'old) 'diff-removed-word 'diff-added-word)))
+        (text (nth 1 side) :clip true :bg bg
+              :spans (append colors
+                             (map (fn (range) (list (first range) (nth 1 range) nil word-bg))
+                                  words))))))
+
+; The rows as a grid: the numbers and lines of each side, `language` (a
+; name or a path) telling the colors of their syntax, and `item-of`
+; giving a row what it stands for, or nil.
+(defn git-split-grid (rows language item-of)
+  (let ((olds (filter (fn (side) side) (map (fn (row) (get row :old)) rows)))
+        (news (filter (fn (side) side) (map (fn (row) (get row :new)) rows)))
+        (colors (fn (sides)
+                  (highlight (join (map (fn (side) (nth 1 side)) sides) "\n") language)))
+        (old-colors (colors olds))
+        (new-colors (colors news))
+        (width (length (str (reduce max 1 (map first (append olds news))))))
+        (o -1)
+        (n -1))
+    (grid :columns (list width '(grow 1) 1 width '(grow 1)) :gap 1
+      (map (fn (row)
+             (let ((kind (get row :kind))
+                   (old (get row :old))
+                   (new (get row :new))
+                   (item (item-of row))
+                   (key (when item (git-item-key item)))
+                   (words (when (= kind 'changed) (diff-words (nth 1 old) (nth 1 new)))))
+               (when old (set! o (+ o 1)))
+               (when new (set! n (+ n 1)))
+               (if (= kind 'hunk)
+                   (grid-row :item item :key key
+                     (text "") (text (get row :text) :color 'info :clip true)
+                     (text "") (text "") (text ""))
+                   (grid-row :item item :key key
+                     (git-split-number old width)
+                     (git-split-side old kind 'old (when old (nth o old-colors)) (first words))
+                     (text "│" :color 'border)
+                     (git-split-number new width)
+                     (git-split-side new kind 'new (when new (nth n new-colors)) (nth 1 words))))))
+           rows))))
+
+; A file's diff side by side, its lines things s u x act on as they do
+; under the file in the tab: a row is the lines of the diff on it (:ats).
+(defn git-split-file (section file diff)
+  (let ((rows (git-take git-diff-limit (git-split-rows (lines diff)))))
+    (if (nil? rows)
+        (git-note "  (nothing to show as text)")
+        (git-split-grid rows (get file :file)
+          (fn (row)
+            (let ((sides (filter (fn (side) side) (list (get row :old) (get row :new)))))
+              (if (= (get row :kind) 'hunk)
+                  (list :kind 'hunk :section section :file file
+                        :from (get row :from) :to (get row :to) :diff diff)
+                  (list :kind 'line :section section :file file
+                        :at (nth 2 (first (reverse sides)))
+                        :ats (map (fn (side) (nth 2 side)) sides)
+                        :from (get row :from) :to (get row :to) :diff diff))))))))
+
+; What `git show` says, side by side: its own lines as they are, then
+; each file's diff under its name. A line stands for where it is in the
+; file, for enter to open it there.
+(defn git-split-show (said)
+  (let ((head nil)
+        (files nil)
+        (path nil)
+        (body nil)
+        (done (fn ()
+                (when path (set! files (cons (list path (reverse body)) files))))))
+    (map (fn (line)
+           (let ((found (regex-match "^diff --git a/.* b/(.*)$" line)))
+             (cond (found
+                    (done)
+                    (set! path (nth 1 found))
+                    (set! body nil))
+                   (path (set! body (cons line body)))
+                   (true (set! head (cons line head))))))
+         (lines said))
+    (done)
+    (col (map (fn (line) (text line :color (git-diff-color line) :nowrap true))
+              (reverse head))
+         (map (fn (file)
+                (let ((path (first file))
+                      (rows (git-take git-diff-limit (git-split-rows (nth 1 file)))))
+                  (list (text "")
+                        (text path :color 'info :truncate true)
+                        (if rows
+                            (git-split-grid rows path
+                              (fn (row)
+                                (let ((side (or (get row :new) (get row :old))))
+                                  (when side
+                                    (list :kind 'shown :path path :line (first side))))))
+                            (git-note "  (nothing to show as text)")))))
+              (reverse files)))))
+
+; Where the next hunk of a diff starts, `step` 1 down or -1 up, or nil.
+(defn git-hunk-line (step)
+  (let ((line (+ (car (cursor)) step))
+        (last (line-count))
+        (found nil))
+    (while (and (nil? found) (> line 0) (<= line last))
+      (when (regex-match "@@ -\\d" (buffer-line line))
+        (set! found line))
+      (set! line (+ line step)))
+    found))
+
+(defcommand "git.next_hunk" "Go to the next hunk of the diff"
+  (fn ()
+    (let ((line (git-hunk-line 1)))
+      (if line (set-cursor line 1) (message "No hunk after this one")))))
+
+(defcommand "git.prev_hunk" "Go to the hunk of the diff before this one"
+  (fn ()
+    (let ((line (git-hunk-line -1)))
+      (if line (set-cursor line 1) (message "No hunk before this one")))))
+
 ; ---- the pane at the right
 
 ; At the right of the tab, a pane shows what the cursor is on: a file's
@@ -583,7 +800,10 @@
       (file
        (let ((item (list :kind 'file :section section :file file)))
          (col (row :item item :key (git-item-key item) title)
-              (git-diff-rows section file said))))
+              (if (git-split?)
+                  (git-split-file section file said)
+                  (git-diff-rows section file said)))))
+      ((git-split?) (col title (text "") (git-split-show said)))
       (true
        (col title
             (text "")
@@ -1012,14 +1232,16 @@
                                           (= (get (get other :file) :file) path)))
                                    items))
                      (whole (find-index (fn (other) (= (get other :kind) 'file)) mine))
-                     ; Where in the diff each of the lines is.
-                     (ats (map (fn (other) (get other :at (get other :from))) mine)))
+                     ; Where in the diff each of the lines is: a row of a
+                     ; diff side by side has two.
+                     (ats (apply append
+                                 (map (fn (other)
+                                        (or (get other :ats)
+                                            (list (get other :at (get other :from)))))
+                                      mine))))
                  (set! requests
                        (cons (cond (whole (git-file-request (get item :file) how))
-                                   (exact (git-lines-request root item
-                                            (reduce min (first ats) ats)
-                                            (+ 1 (reduce max (first ats) ats))
-                                            how))
+                                   (exact (list 'apply (git-diff-of root item) ats how))
                                    (true (git-lines-request root item
                                            (get item :from) (get item :to) how)))
                              requests))))))
@@ -1168,23 +1390,26 @@
                          all)))
     (max 1 (git-file-line (nth from all) between))))
 
+; Side by side if there is room, or else as git wrote it, in its colors.
 (defn git-show-text (root title text)
   (let ((all (lines text))
         (line 0))
     (open-scratch title text)
     (set-buffer-keys '(git-view))
     (forget-undo)
-    (set-cursor 1 1)
-    (decorate 'git
-      (filter (fn (mark) mark)
-        (map (fn (text)
-               (set! line (+ line 1))
-               (let ((color (git-diff-color text)))
-                 (when (and color (not (= text "")))
-                   (list :start (list line 1)
-                         :end (list line (+ 1 (length text)))
-                         :color color))))
-             (git-take 5000 all))))))
+    (if (git-split?)
+        (render-view (git-split-show text))
+        (decorate 'git
+          (filter (fn (mark) mark)
+            (map (fn (text)
+                   (set! line (+ line 1))
+                   (let ((color (git-diff-color text)))
+                     (when (and color (not (= text "")))
+                       (list :start (list line 1)
+                             :end (list line (+ 1 (length text)))
+                             :color color))))
+                 (git-take 5000 all)))))
+    (set-cursor 1 1)))
 
 ; Ask git for some text, and put it in a tab of its own.
 (defn git-view (root title & request)
@@ -1207,6 +1432,7 @@
           (commit (git-commit-of item))
           (stash (get item :stash)))
       (cond
+        ((= kind 'shown) (git-open-shown root item))
         ((and file (not (file-exists? (get file :path))))
          (message (get file :file) " is not there to open"))
         ((= kind 'file) (open-file (get file :path)))
@@ -1251,16 +1477,26 @@
       (set! line (- line 1)))
     (when path (list path (max 1 (git-file-line header between))))))
 
+; A line of what `git show` said, side by side: its file, at that line.
+(defn git-open-shown (root item)
+  (let ((path (path-join (get (git-of root :head) :root root) (get item :path))))
+    (if (file-exists? path)
+        (open-file path (get item :line))
+        (message (get item :path) " is not there now"))))
+
 (defcommand "git.view_open" "Open the file the cursor's line of the diff is in"
   (fn ()
-    (let ((place (git-view-place))
+    (let ((item (view-item))
+          (place (unless item (git-view-place)))
           (root (get (git-of (project-root) :head) :root (project-root))))
-      (if place
-          (let ((path (path-join root (first place))))
-            (if (file-exists? path)
-                (open-file path (nth 1 place))
-                (message (first place) " is not there now")))
-          (message "No line of a file's diff here")))))
+      (cond
+        ((= (get item :kind) 'shown) (git-open-shown (project-root) item))
+        (place
+         (let ((path (path-join root (first place))))
+           (if (file-exists? path)
+               (open-file path (nth 1 place))
+               (message (first place) " is not there now"))))
+        (true (message "No line of a file's diff here"))))))
 
 (defcommand "git.view_close" "Close the tab of a commit's changes"
   (fn () (run "workspace.close_tab")))
@@ -1671,6 +1907,7 @@
     "rc" "git.continue"  "ra" "git.abort"  "rk" "git.skip"
     "p" "git.pull"  "P" "git.push"  "f" "git.fetch"
     "gr" "git.refresh"  "q" "git.close"
+    "]h" "git.next_hunk"  "[h" "git.prev_hunk"
     ; Vim's edits that are none of git's.
     "i" "git.read_only"  "I" "git.read_only"  "d" "git.read_only"
     "D" "git.read_only"  "C" "git.read_only"  "R" "git.read_only"
@@ -1686,6 +1923,7 @@
   '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"
     "<CR>" "git.open"  "o" "git.open"
     "gr" "git.refresh"  "q" "git.side_close"
+    "]h" "git.next_hunk"  "[h" "git.prev_hunk"
     ; Vim's edits: none of them are the pane's.
     "i" "git.read_only"  "I" "git.read_only"  "a" "git.read_only"
     "A" "git.read_only"  "O" "git.read_only"
@@ -1701,7 +1939,8 @@
     "r" "git.read_only"  "J" "git.read_only"  "~" "git.read_only"))
 
 (git-keys 'git-view
-  '("<CR>" "git.view_open"  "o" "git.view_open"  "q" "git.view_close"))
+  '("<CR>" "git.view_open"  "o" "git.view_open"  "q" "git.view_close"
+    "]h" "git.next_hunk"  "[h" "git.prev_hunk"))
 
 (git-keys 'git-blame
   '("<CR>" "git.blame_show"  "~" "git.blame_before"

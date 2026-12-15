@@ -83,6 +83,8 @@ const PICKER: &str = include_str!("../../../examples/picker.mlisp");
 const GIT: &str = include_str!("../../../examples/git.mlisp");
 /// The git tab without the pane at its right, for what is not about it.
 const NO_SIDE: &str = "(set! git-side false)";
+/// Diffs as git writes them, not side by side, however wide the tab.
+const UNIFIED: &str = "(set! git-split-width 10000)";
 const WHICH_KEY: &str = include_str!("../../../examples/which-key.mlisp");
 const TODO: &str = include_str!("../../../examples/todo.mlisp");
 const DIRED: &str = include_str!("../../../examples/dired.mlisp");
@@ -6756,6 +6758,217 @@ fn has_line(ws: &Entity<Workspace>, line: &str, cx: &mut VisualTestContext) -> b
     line_of(ws, None, line, cx).is_some()
 }
 
+/// A diff in a wide tab is side by side: a line beside the line it became,
+/// nothing beside one taken out or put in, and the keys stage a row's
+/// changes and no others.
+#[gpui::test]
+fn shows_a_diff_side_by_side(cx: &mut TestAppContext) {
+    let comments: String = (4..=15).map(|n| format!("// {n}\n")).collect();
+    let base = format!("fn one() -> i32 {{\n    1\n}}\n{comments}fn two() -> i32 {{\n    2\n}}\n");
+    let project = Project::new(&[("a.rs", base.as_str())]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    let changed = base
+        .replace("    1\n", "    10\n")
+        .replace("// 15\n", "")
+        .replace("    2\n", "    20\n")
+        + "fn three() {}\n";
+    fs::write(project.path("a.rs"), &changed).unwrap();
+    let staged = || {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project.0)
+            .args(["show", ":a.rs"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let (ws, cx) = open_with(&[GIT, "(set! git-side-delay 0)"], &project, &["a.rs"], cx);
+    let side_tab = format!("\"git side: {}\"", project.0.display());
+    let busy = format!("(git-of \"{}\" :busy)", project.0.display());
+    let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+    eval_here(&ws, "(run \"workspace.pane_right\")", cx);
+    assert_eq!(eval_here(&ws, "(scratch-name)", cx), side_tab);
+    assert!(wait_for(cx, |cx| text(&ws, cx).contains("fn three")));
+
+    // Each row: the line as it was, the bar, the line as it is, a number
+    // before each.
+    let row = |has: &str, cx: &mut VisualTestContext| {
+        let all = text(&ws, cx);
+        let at = all.lines().position(|line| line.contains(has));
+        let at = at.unwrap_or_else(|| panic!("no {has:?} in {all}"));
+        (at + 1, all.lines().nth(at).unwrap().trim_end().to_string())
+    };
+    let halves = |line: &str| {
+        let (old, new) = line.split_once('│').unwrap();
+        let words = |half: &str| half.split_whitespace().collect::<Vec<_>>().join(" ");
+        (words(old), words(new))
+    };
+    assert_eq!(halves(&row("    10", cx).1), ("2 1".into(), "2 10".into()));
+    assert_eq!(halves(&row("// 15", cx).1), ("15 // 15".into(), "".into()));
+    assert_eq!(
+        halves(&row("fn three", cx).1),
+        ("".into(), "18 fn three() {}".into())
+    );
+    assert_eq!(
+        halves(&row("fn two", cx).1),
+        ("16 fn two() -> i32 {".into(), "15 fn two() -> i32 {".into())
+    );
+
+    // In colors: those of the syntax, and over them those of the change.
+    let spans = ws.read_with(cx, |ws, cx| {
+        ws.active_editor()
+            .unwrap()
+            .read(cx)
+            .decoration_spans("render-view")
+    });
+    assert!(spans.iter().any(|(_, color, _)| *color), "{spans:?}");
+    assert!(spans.iter().any(|(_, _, bg)| *bg), "{spans:?}");
+
+    // ]h and [h go from hunk to hunk.
+    eval_here(&ws, "(set-cursor 1 1)", cx);
+    cx.simulate_keystrokes("] h");
+    let first = eval_here(&ws, "(car (cursor))", cx);
+    assert!(
+        text(&ws, cx)
+            .lines()
+            .nth(first.parse::<usize>().unwrap() - 1)
+            .unwrap()
+            .contains("@@ -1,")
+    );
+    cx.simulate_keystrokes("] h");
+    let second = eval_here(&ws, "(car (cursor))", cx);
+    assert!(second.parse::<usize>().unwrap() > first.parse::<usize>().unwrap());
+    cx.simulate_keystrokes("[ h");
+    assert_eq!(eval_here(&ws, "(car (cursor))", cx), first);
+
+    // With a row selected, s stages what is on it: a line and what it
+    // became, not the rest of its hunk.
+    let (line, _) = row("    20", cx);
+    eval_here(&ws, &format!("(set-cursor {line} 1)"), cx);
+    cx.simulate_keystrokes("shift-v s");
+    let some = base.replace("    2\n", "    20\n");
+    assert!(wait_for(cx, |_| staged() == some), "{}", staged());
+    assert!(wait_for(cx, settled));
+    // What is left: the line as it is now on both sides.
+    assert!(wait_for(cx, |cx| halves(&row("    20", cx).1)
+        == ("17 20".into(), "16 20".into())));
+    // And a line taken out, alone on its row.
+    let (line, _) = row("// 15", cx);
+    eval_here(&ws, &format!("(set-cursor {line} 1)"), cx);
+    cx.simulate_keystrokes("shift-v s");
+    let some = some.replace("// 15\n", "");
+    assert!(wait_for(cx, |_| staged() == some), "{}", staged());
+    assert!(wait_for(cx, settled));
+    // Without, the rest of the hunk.
+    let (line, _) = row("fn three", cx);
+    eval_here(&ws, &format!("(set-cursor {line} 1)"), cx);
+    cx.simulate_keystrokes("s");
+    let some = some + "fn three() {}\n";
+    assert!(wait_for(cx, |_| staged() == some), "{}", staged());
+    assert!(wait_for(cx, settled));
+
+    // A commit's changes, side by side too: o opens the file at the
+    // cursor's line.
+    eval_here(&ws, "(run \"workspace.pane_left\")", cx);
+    let commit = text(&ws, cx)
+        .lines()
+        .collect::<Vec<_>>()
+        .iter()
+        .rposition(|line| line.contains(" first"))
+        .unwrap();
+    eval_here(&ws, &format!("(set-cursor {} 1)", commit + 1), cx);
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |cx| eval_here(&ws, "(scratch-name)", cx)
+        .starts_with("\"commit ")));
+    assert!(wait_for(cx, |cx| text(&ws, cx).contains("│")));
+    let (line, shown) = row("fn two", cx);
+    assert_eq!(halves(&shown), ("".into(), "16 fn two() -> i32 {".into()));
+    eval_here(&ws, &format!("(set-cursor {line} 1)"), cx);
+    cx.simulate_keystrokes("o");
+    cx.run_until_parked();
+    assert_eq!(eval_here(&ws, "(scratch-name)", cx), "nil");
+    assert_eq!(eval_here(&ws, "(car (cursor))", cx), "16");
+}
+
+/// A file's diff shown under it in the git tab is side by side too, and
+/// its keys stage and unstage there as in a diff as git writes it.
+#[gpui::test]
+fn stages_from_a_diff_side_by_side_in_the_git_tab(cx: &mut TestAppContext) {
+    let long: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    let project = Project::new(&[("a.txt", long.as_str())]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    let both = long
+        .replace("line 2\n", "line TWO\n")
+        .replace("line 19\n", "line NINETEEN\n");
+    fs::write(project.path("a.txt"), &both).unwrap();
+    let staged = || {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project.0)
+            .args(["show", ":a.txt"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
+    let busy = format!("(git-of \"{}\" :busy)", project.0.display());
+    let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
+    let row_of = |has: &str, cx: &mut VisualTestContext| {
+        text(&ws, cx)
+            .lines()
+            .position(|line| line.contains(has))
+            .map(|at| at + 1)
+    };
+
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
+    git_goto(&ws, None, "M a.txt", cx);
+    cx.simulate_keystrokes("tab");
+    assert!(wait_for(cx, |cx| row_of("line TWO", cx).is_some()));
+    let shown = text(&ws, cx);
+    let row = shown
+        .lines()
+        .find(|line| line.contains("line TWO"))
+        .unwrap();
+    assert!(row.contains("line 2 ") && row.contains('│'), "{shown}");
+
+    // s on a row stages its hunk, and no other.
+    let at = row_of("line TWO", cx).unwrap();
+    eval_here(&ws, &format!("(set-cursor {at} 1)"), cx);
+    cx.simulate_keystrokes("s");
+    assert!(wait_for(cx, |_| staged() == long.replace("line 2\n", "line TWO\n")));
+    assert!(wait_for(cx, settled));
+
+    // Under Staged, side by side as well: u unstages it.
+    assert!(wait_for(cx, |cx| has_line(&ws, "Staged (1)", cx)));
+    git_goto(&ws, Some("Staged (1)"), "M a.txt", cx);
+    cx.simulate_keystrokes("tab");
+    assert!(wait_for(cx, |cx| {
+        text(&ws, cx)
+            .lines()
+            .skip_while(|line| !line.starts_with("Staged"))
+            .any(|line| line.contains("line TWO") && line.contains('│'))
+    }));
+    let at = text(&ws, cx)
+        .lines()
+        .enumerate()
+        .skip_while(|(_, line)| !line.starts_with("Staged"))
+        .find(|(_, line)| line.contains("line TWO"))
+        .unwrap()
+        .0;
+    eval_here(&ws, &format!("(set-cursor {} 1)", at + 1), cx);
+    cx.simulate_keystrokes("u");
+    assert!(wait_for(cx, |_| staged() == long));
+    assert!(wait_for(cx, settled));
+}
+
 /// A pane at the right of the git tab shows what its cursor is on, and its
 /// keys stage from there.
 #[gpui::test]
@@ -6780,7 +6993,12 @@ fn shows_what_the_cursor_is_on_beside_the_git_tab(cx: &mut TestAppContext) {
         String::from_utf8(out.stdout).unwrap()
     };
 
-    let (ws, cx) = open_with(&[GIT, "(set! git-side-delay 0)"], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(
+        &[GIT, UNIFIED, "(set! git-side-delay 0)"],
+        &project,
+        &["a.txt"],
+        cx,
+    );
     let tab = format!("\"git: {}\"", project.0.display());
     let side_tab = format!("\"git side: {}\"", project.0.display());
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
@@ -6888,7 +7106,7 @@ fn stages_and_commits_from_the_git_tab(cx: &mut TestAppContext) {
             .map(|f| f.code())
     };
 
-    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE, UNIFIED], &project, &["a.txt"], cx);
     let tab = format!("git: {}", project.0.display());
     // Nothing is going on, and nothing is waiting to be drawn.
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
@@ -7047,7 +7265,7 @@ fn stages_lines_and_shows_commits_from_the_git_tab(cx: &mut TestAppContext) {
     };
     let code = || repo.status().unwrap().first().map(|file| file.code());
 
-    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE, UNIFIED], &project, &["a.txt"], cx);
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
     let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
 
@@ -7162,7 +7380,7 @@ fn rebases_and_merges_from_the_git_tab(cx: &mut TestAppContext) {
             .to_string()
     };
 
-    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE, UNIFIED], &project, &["a.txt"], cx);
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
     let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
 
@@ -7308,7 +7526,7 @@ fn follows_remotes_and_names_tags_from_the_git_tab(cx: &mut TestAppContext) {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
 
-    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE, UNIFIED], &project, &["a.txt"], cx);
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
     let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
     let asked = |cx: &mut VisualTestContext| lisp("(get git-asking :text)", cx);
@@ -7434,7 +7652,7 @@ fn blames_a_file_in_a_tab(cx: &mut TestAppContext) {
     let here =
         |ws: &Entity<Workspace>, cx: &mut VisualTestContext| eval_here(ws, "(scratch-name)", cx);
 
-    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE, UNIFIED], &project, &["a.txt"], cx);
     // space b in a file: each of its lines with its commit and the day
     // before it, the cursor on the line it was on.
     cx.simulate_keystrokes("j space b");
@@ -7518,7 +7736,7 @@ fn stashes_and_amends_from_the_git_tab(cx: &mut TestAppContext) {
     fs::write(project.path("a.txt"), "one\ntwo\n").unwrap();
     let repo = med_git::Repo::discover(&project.0).unwrap();
 
-    let (ws, cx) = open_with(&[GIT, NO_SIDE], &project, &["a.txt"], cx);
+    let (ws, cx) = open_with(&[GIT, NO_SIDE, UNIFIED], &project, &["a.txt"], cx);
     let busy = format!("(git-of \"{}\" :busy)", project.0.display());
     let settled = |cx: &mut VisualTestContext| lisp(&busy, cx) == "nil";
     cx.simulate_keystrokes("space g");
