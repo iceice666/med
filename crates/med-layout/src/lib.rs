@@ -70,11 +70,13 @@ pub struct GridRow<P, T> {
     pub cells: Vec<Node<P, T>>,
 }
 
-/// A part of some text, in a color of its own, or else the box's.
+/// A part of some text, in a color of its own, or else the box's, and
+/// over a color of its own, or else what is behind it.
 #[derive(Clone, Debug)]
 pub struct Run<P> {
     pub text: String,
     pub color: Option<P>,
+    pub bg: Option<P>,
 }
 
 #[derive(Clone, Debug)]
@@ -205,6 +207,7 @@ impl<P, T> Node<P, T> {
         let run = Run {
             text: text.into(),
             color: None,
+            bg: None,
         };
         Node::new(Style::default(), Content::Text(vec![run]))
     }
@@ -340,8 +343,9 @@ impl Leaf {
                 .map(|l| text::min_width(l))
                 .max()
                 .unwrap_or(0),
-            Wrap::Clip => self.max_width(),
-            Wrap::Truncate | Wrap::Overflow => self.max_width().min(1),
+            // Cut where its box ends, it can be in as little room as
+            // there is: two columns of code that grow share the room.
+            Wrap::Clip | Wrap::Truncate | Wrap::Overflow => self.max_width().min(1),
         }
     }
 
@@ -572,12 +576,15 @@ struct Area {
 }
 
 impl Area {
+    /// The part of it in `other`: empty, its far sides at its near ones,
+    /// where there is none.
     fn within(self, other: Area) -> Area {
+        let (top, left) = (self.top.max(other.top), self.left.max(other.left));
         Area {
-            top: self.top.max(other.top),
-            left: self.left.max(other.left),
-            bottom: self.bottom.min(other.bottom),
-            right: self.right.min(other.right),
+            top,
+            left,
+            bottom: self.bottom.min(other.bottom).max(top),
+            right: self.right.min(other.right).max(left),
         }
     }
 
@@ -875,7 +882,8 @@ impl<P: Clone + PartialEq, T: Clone> Painter<'_, P, T> {
                 for (row, line) in leaf.lines_at(room).iter().enumerate() {
                     let mut at = inner.left;
                     for glyph in line {
-                        let paint = runs[glyph.run].color.clone().or(color.clone());
+                        let run = &runs[glyph.run];
+                        let paint = run.color.clone().or(color.clone());
                         self.canvas.put(
                             inner.top + row,
                             at,
@@ -884,6 +892,15 @@ impl<P: Clone + PartialEq, T: Clone> Painter<'_, P, T> {
                             paint,
                             text_area,
                         );
+                        if let Some(bg) = &run.bg {
+                            let cells = Area {
+                                top: inner.top + row,
+                                left: at,
+                                bottom: inner.top + row + 1,
+                                right: at + glyph.width,
+                            };
+                            self.canvas.fill(cells.within(text_area), bg);
+                        }
                         at += glyph.width;
                     }
                 }
@@ -1148,6 +1165,39 @@ mod tests {
     }
 
     #[test]
+    fn a_run_has_a_color_behind_it_of_its_own() {
+        let word = |text: &str, bg| Run {
+            text: text.into(),
+            color: None,
+            bg,
+        };
+        let changed = styled(
+            Style {
+                wrap: Wrap::Overflow,
+                ..Style::default()
+            },
+            Content::Text(vec![
+                word("let ", None),
+                word("中文", Some("changed")),
+                word(" = 1;", None),
+            ]),
+        );
+        // Past the edge, as code goes on.
+        let laid = lay_out(&col(vec![changed]), 6);
+        assert_eq!(laid.lines, ["let 中文 = 1;"]);
+        assert_eq!(
+            laid.paints,
+            [Paint {
+                line: 0,
+                start: 4,
+                end: 6,
+                color: None,
+                bg: Some("changed"),
+            }]
+        );
+    }
+
+    #[test]
     fn colors_are_given_in_chars() {
         let mut heading = styled(
             Style::default(),
@@ -1155,10 +1205,12 @@ mod tests {
                 Run {
                     text: "段先生 ".into(),
                     color: Some("warning"),
+                    bg: None,
                 },
                 Run {
                     text: "first".into(),
                     color: None,
+                    bg: None,
                 },
             ]),
         );
@@ -1216,6 +1268,7 @@ mod tests {
                 Content::Text(vec![Run {
                     text: words.into(),
                     color: None,
+                    bg: None,
                 }]),
             )
         };
@@ -1237,6 +1290,7 @@ mod tests {
                 Content::Text(vec![Run {
                     text: words.into(),
                     color: Some("code"),
+                    bg: None,
                 }]),
             )
         };
@@ -1265,6 +1319,44 @@ mod tests {
     }
 
     #[test]
+    fn columns_that_grow_share_the_room_whatever_is_cut_in_them() {
+        let clipped = |words: &str| {
+            styled(
+                Style {
+                    wrap: Wrap::Clip,
+                    ..Style::default()
+                },
+                Content::Text(vec![Run {
+                    text: words.into(),
+                    color: None,
+                    bg: None,
+                }]),
+            )
+        };
+        let table = grid(
+            vec![Track::Grow(1.), Track::Cells(1), Track::Grow(1.)],
+            vec![vec![
+                clipped("a line longer than half"),
+                text("|"),
+                clipped("b"),
+            ]],
+        );
+        assert_eq!(lines(&table, 21), ["a line lon|b"]);
+        // A color behind what is cut off is cut off with it.
+        let mut behind = clipped("a line longer than half");
+        if let Content::Text(runs) = &mut behind.content {
+            runs[0].bg = Some("changed");
+        }
+        let table = grid(
+            vec![Track::Grow(1.), Track::Cells(1), Track::Grow(1.)],
+            vec![vec![behind, text("|"), clipped("b")]],
+        );
+        let laid = lay_out(&table, 21);
+        assert_eq!(laid.lines, ["a line lon|b"]);
+        assert_eq!((laid.paints[0].start, laid.paints[0].end), (0, 10));
+    }
+
+    #[test]
     fn a_wide_char_that_does_not_fit_is_left_out() {
         let mut narrow = col(vec![styled(
             Style {
@@ -1274,6 +1366,7 @@ mod tests {
             Content::Text(vec![Run {
                 text: "ab中".into(),
                 color: None,
+                bg: None,
             }]),
         )]);
         narrow.style.width = Some(Size::Cells(3));

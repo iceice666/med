@@ -79,7 +79,7 @@
 
 樣式是 `:name value` 成對的值：`width` 和 `height`（像素或 `'full`）、`grow`（`true`，或與其他同樣會伸展的元素分配剩餘空間時的比例）、`shrink`、`padding-x` `padding-y` `padding-left` `padding-right`、`offset-x` 和 `offset-y`（把元素從排版位置向右、向下移動的像素，周圍的元素不受影響）、`gap`、`align` 和 `justify`（`'start` `'center` `'end`，以及 `'between`）、`bg`、`color`、`border` `border-top` `border-right` `border-bottom` `border-left`、`border-color`、`rounded`、`size`（文字大小）、`bold`、`underline`、`mono`、`nowrap`、`clip`、`truncate`（在文字分頁中：只排一行，太長就截斷並加上 `…`）；`hover`，滑鼠懸停時套用的樣式清單，例如 `(list :bg 'list-hover)`；`on-click`，一個命令名稱或函式；以及 `on-scroll` 和 `on-drag`，以 `dx` `dy` 呼叫的函式：滑鼠滾輪或觸控板捲動這個框的像素，或按住按鍵拖曳時指標自上次呼叫以來移動的像素。顏色可以是主題中的顏色（`'sidebar`、`'muted-foreground`、`'list-active`、`'warning`…）或 `"#rrggbb"`。
 
-主題的顏色有 `accent` `accent-foreground` `background` `border` `danger` `foreground` `info` `link` `list-active` `list-hover` `muted` `muted-foreground` `popover` `popover-foreground` `primary` `selection` `sidebar` `sidebar-border` `sidebar-foreground` `status-bar` `success` `tab-bar` `title-bar` `title-bar-border` `warning`，以及主題檔的 `base.*` 顏色：`red` `green` `blue` `yellow` `magenta` `cyan`，每個都另有一個 `-light`（例如 `'red-light`）。med 自己的顏色有 `cursor-inactive`（鍵盤不在的窗格中，游標的外框）、`color-column` `indent-guide` `indent-guide-active` `whitespace` `fold` `search` `flash-target` `flash-label` `flash-label-foreground` `git-added` `git-modified` `git-deleted` `diagnostic-error` `diagnostic-warning` `diagnostic-info` `diagnostic-hint` `terminal-foreground` `terminal-background` `terminal-cursor` `terminal-selection` `popup-overlay`（popup 面板後方的遮罩），以及 terminal 的 16 色：`terminal-black` `terminal-red` `terminal-green` `terminal-yellow` `terminal-blue` `terminal-magenta` `terminal-cyan` `terminal-white`，每個另有 `bright-` 版本（例如 `'terminal-bright-red`）；主題檔也可以指定這些顏色（見 `docs/keys.zh-TW.md`）。版面用名字指定的顏色會隨主題改變。程式也可以讀取這些顏色，或用自己的顏色取代：
+主題的顏色有 `accent` `accent-foreground` `background` `border` `danger` `foreground` `info` `link` `list-active` `list-hover` `muted` `muted-foreground` `popover` `popover-foreground` `primary` `selection` `sidebar` `sidebar-border` `sidebar-foreground` `status-bar` `success` `tab-bar` `title-bar` `title-bar-border` `warning`，以及主題檔的 `base.*` 顏色：`red` `green` `blue` `yellow` `magenta` `cyan`，每個都另有一個 `-light`（例如 `'red-light`）。med 自己的顏色有 `cursor-inactive`（鍵盤不在的窗格中，游標的外框）、`color-column` `indent-guide` `indent-guide-active` `whitespace` `fold` `search` `flash-target` `flash-label` `flash-label-foreground` `git-added` `git-modified` `git-deleted` `diff-added` `diff-added-word` `diff-removed` `diff-removed-word` `diff-filler`（diff 各行的背景、改動的字詞，以及一邊沒有對應行的地方）`diagnostic-error` `diagnostic-warning` `diagnostic-info` `diagnostic-hint` `terminal-foreground` `terminal-background` `terminal-cursor` `terminal-selection` `popup-overlay`（popup 面板後方的遮罩），以及 terminal 的 16 色：`terminal-black` `terminal-red` `terminal-green` `terminal-yellow` `terminal-blue` `terminal-magenta` `terminal-cyan` `terminal-white`，每個另有 `bright-` 版本（例如 `'terminal-bright-red`）；主題檔也可以指定這些顏色（見 `docs/keys.zh-TW.md`）。版面用名字指定的顏色會隨主題改變。程式也可以讀取這些顏色，或用自己的顏色取代：
 
 ```lisp
 (theme-color 'red)                    ; "#f38ba8"，目前主題的顏色
@@ -345,6 +345,8 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | `(view-items from to)` | 從一個位置到另一個位置之間的行上，游標所在那一欄的方框代表的東西 |
 | `(view-place key)` | `:key` 是這個值的方框從哪裡開始，`(行 欄)` 從 1 算起，沒有這個方框則為 nil：給 `set-cursor` 用 |
 | `(view-size)` | 目前分頁容得下的 `(欄數 行數)`，還不知道時為 nil |
+| `(highlight text language)` | 文字語法的顏色，給 `:spans` 用：每一行一個清單；language 是語言名稱，或用來判斷語言的檔案路徑；med 沒有該語言的語法時為 nil |
+| `(diff-words old new)` | 一行改成另一行時改了哪些部分：`(olds news)`，兩邊各自不在另一邊的字元，為 `(start end)` 的清單 |
 
 ```lisp
 (open-scratch "log")
@@ -365,7 +367,8 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 
 - 寬度、高度、padding 和 gap 的單位是格，不是像素：一格和一個英文字母一樣寬，中文、日文、韓文的字佔兩格。邊框用 `─│┌┐└┘` 畫。
 - grid 的 `:columns` 決定每一欄多寬：格數、`'auto`（跟欄裡最寬的內容一樣寬），或 `'(grow n)`（剩下的空間分 `n` 份；`'grow` 是一份）。
-- 文字在字與字之間換行，除非它是 `:clip`（切在方框的邊緣）、`:nowrap`（不管多長都排在一行，必要時超出分頁的右緣：給程式碼用，要放在一行的最後），或 `:truncate`，空間不夠時它最先讓出寬度。tab 會跳到下一個 4 格的位置。分頁有多寬就排多寬，寬度改變時會重新排版。
+- 文字在字與字之間換行，除非它是 `:clip`（切在方框的邊緣）、`:nowrap`（不管多長都排在一行，必要時超出分頁的右緣：給程式碼用，要放在一行的最後），或 `:truncate`，空間不夠時它最先讓出寬度。tab 會跳到下一個 4 格的位置。
+- 文字的 `:spans` 為其中幾段上色：一個 `(start end color [bg])` 的清單，以字元計、從 0 起算，不含 end。幾段重疊時，最後一個有給顏色的勝出，背景色也一樣；`nil` 保留文字原本的顏色。這樣差異就能用語法的顏色顯示（`highlight`），改動的字詞（`diff-words`）再以較亮的背景標出。分頁有多寬就排多寬，寬度改變時會重新排版。
 - 方框上的 `:item` 表示它代表什麼，供 `view-item` 和 `view-items` 使用；放在 `grid-row` 上時，整列都代表它，欄與欄之間的空白也是。重新繪製時，游標會留在 `:key` 相同（沒有 `:key` 就用 `:item`）的方框上，在方框裡的位置也不變。
 - `rows` 會把每一列都排出來，一列接一列。輸入框、圖片和 caret 是空的方框，`markdown` 顯示原本的文字。文字大小、`bold`、`rounded` 以及滑鼠的操作都會被忽略。
 

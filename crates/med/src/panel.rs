@@ -58,7 +58,50 @@ pub struct Node {
     /// What tells it apart from the others when the tab is drawn again,
     /// the cursor staying on it: its item, if not given.
     key: Option<Value>,
+    /// Parts of a text in colors of their own, in a tab of text.
+    spans: Rc<[Span]>,
     content: Content,
+}
+
+/// Chars of a text, from `start` to the one before `end`, in a color, over
+/// one, or both.
+#[derive(Clone, Copy)]
+struct Span {
+    start: usize,
+    end: usize,
+    color: Option<Color>,
+    bg: Option<Color>,
+}
+
+/// `:spans` as a program gives them: `((start end color [bg]) ...)`, a
+/// color nil for the text's own.
+fn spans(value: &Value) -> Result<Rc<[Span]>, Error> {
+    let expected = "a list of (start end color [bg])";
+    let mut found = Vec::new();
+    for span in value
+        .to_vec()
+        .map_err(|_| wrong("spans", expected, value))?
+    {
+        let parts = span.to_vec().map_err(|_| wrong("spans", expected, &span))?;
+        let place = |at: usize| match parts.get(at).map(Value::as_int) {
+            Some(Ok(at)) if at >= 0 => Ok(at as usize),
+            _ => Err(wrong("spans", expected, &span)),
+        };
+        let paint = |at: usize| match parts.get(at) {
+            None | Some(Value::Nil) => Ok(None),
+            Some(value) => color("spans", value).map(Some),
+        };
+        let (start, end) = (place(0)?, place(1)?);
+        if start < end {
+            found.push(Span {
+                start,
+                end,
+                color: paint(2)?,
+                bg: paint(3)?,
+            });
+        }
+    }
+    Ok(found.into())
 }
 
 enum Content {
@@ -508,6 +551,7 @@ impl Node {
             on_drag: None,
             item: None,
             key: None,
+            spans: Rc::from([]),
             content,
         }
     }
@@ -683,6 +727,53 @@ pub(crate) struct Tag {
 /// the palette that goes with it.
 pub(crate) type TextTree = med_layout::Node<usize, Tag>;
 
+/// A text in runs: where spans overlap, each part has the color of the
+/// last span over it that has one, and the color behind it likewise, so
+/// that the words a change took can be shown over the colors of syntax.
+fn runs(words: &str, spans: &[Span], palette: &mut Vec<Color>) -> med_layout::Content<usize, Tag> {
+    use med_layout::Run;
+    let chars: Vec<char> = words.chars().collect();
+    let count = chars.len();
+    let mut cuts: Vec<usize> = spans
+        .iter()
+        .flat_map(|span| [span.start.min(count), span.end.min(count)])
+        .chain([0, count])
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut paint = |color: Option<Color>| {
+        color.map(|color| {
+            palette.push(color);
+            palette.len() - 1
+        })
+    };
+    let mut runs = Vec::new();
+    for part in cuts.windows(2) {
+        let (from, to) = (part[0], part[1]);
+        let over = spans
+            .iter()
+            .filter(|span| span.start <= from && to <= span.end);
+        let (mut color, mut bg) = (None, None);
+        for span in over {
+            color = span.color.or(color);
+            bg = span.bg.or(bg);
+        }
+        runs.push(Run {
+            text: chars[from..to].iter().collect(),
+            color: paint(color),
+            bg: paint(bg),
+        });
+    }
+    if runs.is_empty() {
+        runs.push(Run {
+            text: String::new(),
+            color: None,
+            bg: None,
+        });
+    }
+    med_layout::Content::Text(runs)
+}
+
 /// Calls a program's function, from a function of its own.
 pub(crate) type Caller<'a> = dyn FnMut(&Value, &[Value]) -> Result<Value, Error> + 'a;
 
@@ -700,6 +791,7 @@ pub(crate) fn text_tree(
         C::Text(vec![Run {
             text: text.to_string(),
             color: None,
+            bg: None,
         }])
     };
     let content = match &node.content {
@@ -730,7 +822,7 @@ pub(crate) fn text_tree(
                 rows: laid,
             }
         }
-        Content::Text(words) => text(words),
+        Content::Text(words) => runs(words, &node.spans, palette),
         Content::Markdown { text: words, .. } => text(words),
         Content::Rows { values, item, .. } => {
             let with_index = item.arity().is_some_and(|arity| !arity.allows(1));
@@ -882,10 +974,23 @@ pub(crate) fn define_functions(interp: &mut Interp) {
     interp.define_native("grid-row", any, |_, args| container(args, Content::GridRow));
 
     // (text value styles...): the value as `str` would show it.
+    // In a tab of text it also takes `:spans`, parts of it in colors of
+    // their own.
     interp.define_native("text", Arity::at_least(1), |_, args| {
         let text = SharedString::from(args[0].display());
         let mut node = Node::new(Content::Text(text));
-        match node.take_styles(&args[1..], no_options)? {
+        let mut given = None;
+        let rest = node.take_styles(&args[1..], |key, value| {
+            let own = key == "spans";
+            if own {
+                given = Some(value.clone());
+            }
+            Ok(own)
+        })?;
+        if let Some(value) = given {
+            node.spans = spans(&value)?;
+        }
+        match rest {
             [] => Ok(Value::foreign(node)),
             [extra, ..] => Err(Error::new(
                 ErrorKind::Raised,

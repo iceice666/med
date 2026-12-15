@@ -2888,6 +2888,86 @@ fn define_functions(interp: &mut Interp) {
         )))
     });
 
+    // (highlight text language): the colors the theme gives the text's
+    // syntax, for each of its lines a list of (start end color) as `text`
+    // takes them in `:spans`, in chars of the line. The language is a name
+    // as `buffer-language` gives it, or a file's path to tell it by; nil if
+    // med has no grammar for it.
+    interp.define_native("highlight", 2, |call, args| {
+        let text = args[0].as_str()?;
+        let name = args[1].as_str()?;
+        let lang = crate::syntax::lang_named(name)
+            .or_else(|| crate::syntax::lang_for_path(Path::new(name)));
+        let buf = med_core::Buffer::new(text);
+        let Some(syntax) = lang.and_then(|lang| crate::syntax::Syntax::new(lang, &buf)) else {
+            return Ok(Value::Nil);
+        };
+        let cx = call.host::<App>()?;
+        let theme = gpui::component::ActiveTheme::theme(&*cx)
+            .highlight_theme
+            .clone();
+        let colors: Vec<Option<String>> = syntax
+            .capture_names()
+            .iter()
+            .map(|name| {
+                let style = theme.style(name)?;
+                style.color.map(crate::theme::hex)
+            })
+            .collect();
+        // Each char's color: a capture inside another is over it.
+        let mut painted: Vec<Option<usize>> = vec![None; buf.len_chars()];
+        for capture in syntax.captures(&buf, 0..buf.len_bytes()) {
+            let index = capture.index as usize;
+            if colors[index].is_none() {
+                continue;
+            }
+            let from = buf.byte_to_char(capture.range.start);
+            let to = buf.byte_to_char(capture.range.end).min(painted.len());
+            for char in &mut painted[from..to] {
+                *char = Some(index);
+            }
+        }
+        let mut lines = Vec::new();
+        let mut at = 0;
+        for line in text.split('\n') {
+            let count = line.chars().count();
+            let mut spans = Vec::new();
+            let mut start = 0;
+            while start < count {
+                let color = painted.get(at + start).copied().flatten();
+                let mut end = start + 1;
+                while end < count && painted.get(at + end).copied().flatten() == color {
+                    end += 1;
+                }
+                if let Some(index) = color {
+                    let hex = colors[index].clone().unwrap_or_default();
+                    spans.push(Value::list([
+                        Value::Int(start as i64),
+                        Value::Int(end as i64),
+                        Value::from(hex),
+                    ]));
+                }
+                start = end;
+            }
+            lines.push(Value::list(spans));
+            at += count + 1;
+        }
+        Ok(Value::list(lines))
+    });
+
+    // (diff-words old new): what of a line was changed into another: the
+    // chars of each that are not in the other, (olds news), each a list of
+    // (start end).
+    interp.define_native("diff-words", 2, |_, args| {
+        let (old, new) = med_git::word_changes(args[0].as_str()?, args[1].as_str()?);
+        let ranges = |ranges: Vec<std::ops::Range<usize>>| {
+            Value::list(ranges.into_iter().map(|range| {
+                Value::list([Value::Int(range.start as i64), Value::Int(range.end as i64)])
+            }))
+        };
+        Ok(Value::list([ranges(old), ranges(new)]))
+    });
+
     // (set-theme-color name color): put a color, "#rrggbb" or another of
     // the theme's, in place of the theme's, over whichever theme is put
     // on; nil for the theme's own again.

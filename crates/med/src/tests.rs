@@ -8031,6 +8031,47 @@ fn programs_decorate_the_file(cx: &mut TestAppContext) {
     assert_eq!(decoration_lines(&ws, "other", cx), [2]);
 }
 
+/// Parts of a text in colors of their own: those of its syntax, and those
+/// of the words a change took.
+#[gpui::test]
+fn programs_color_parts_of_a_text(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_here(&ws, source, cx);
+
+    // The syntax's colors, a list for each line: `fn` is a keyword.
+    let said = eval("(highlight \"fn main() {}\n// hi\" \"rust\")", cx);
+    assert!(said.starts_with("(((0 2 \"#"), "{said}");
+    assert_eq!(
+        eval("(length (highlight \"a\nb\nc\" \"src/x.rs\"))", cx),
+        "3"
+    );
+    assert_eq!(eval("(highlight \"x\" \"no such language\")", cx), "nil");
+
+    // What a change took, in chars of each line.
+    assert_eq!(
+        eval("(diff-words \"let total = 1;\" \"let count = 1;\")", cx),
+        "(((4 9)) ((4 9)))"
+    );
+
+    // In a tab, `:spans` color parts of a text; nil leaves its own color.
+    eval(
+        "(open-scratch \"spans\")
+         (render-view (text \"abcdef\" :spans (list (list 1 3 'danger) (list 3 4 nil 'selection))))",
+        cx,
+    );
+    cx.run_until_parked();
+    let spans = ws.read_with(cx, |ws, cx| {
+        ws.active_editor()
+            .unwrap()
+            .read(cx)
+            .decoration_spans("render-view")
+    });
+    assert_eq!(spans, [(1..3, true, false), (3..4, false, true)]);
+    let said = eval("(render-view (text \"x\" :spans (list (list 0))))", cx);
+    assert!(said.contains("spans: expected"), "{said}");
+}
+
 /// A layout shown as the text of a program's tab: laid out on its cells,
 /// what is at the cursor found again, and the cursor kept on its box.
 #[gpui::test]

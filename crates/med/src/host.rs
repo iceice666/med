@@ -1342,6 +1342,16 @@ impl Reply {
     }
 }
 
+/// How a diff's lines are to be applied: 'stage, 'unstage or 'discard.
+fn apply_how(how: &Value) -> Option<Apply> {
+    match word(how).as_deref() {
+        Some("stage") => Some(Apply::Stage),
+        Some("unstage") => Some(Apply::Unstage),
+        Some("discard") => Some(Apply::Discard),
+        _ => None,
+    }
+}
+
 /// What is to be done in the repository for `(git what params...)`.
 fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
     let what = word(what).ok_or_else(|| wrong("git", "what to do, as a name", what))?;
@@ -1419,12 +1429,20 @@ fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
             let described = "a diff, the lines from and to, and 'stage, 'unstage or 'discard";
             let diff = text(diff, described)?;
             let lines = index(from, described)?..index(to, described)?;
-            let how = match word(how).as_deref() {
-                Some("stage") => Apply::Stage,
-                Some("unstage") => Apply::Unstage,
-                Some("discard") => Apply::Discard,
-                _ => return Err(expects(described)),
-            };
+            let how = apply_how(how).ok_or_else(|| expects(described))?;
+            done(move |repo| repo.apply_lines(&diff, lines, how))
+        }
+        // Some lines of the diff, not one after the other: a list of them.
+        ("apply", [diff, lines, how]) => {
+            let described = "a diff, a list of its lines, and 'stage, 'unstage or 'discard";
+            let diff = text(diff, described)?;
+            let lines = lines
+                .to_vec()
+                .map_err(|_| expects(described))?
+                .iter()
+                .map(|line| index(line, described))
+                .collect::<Result<Vec<usize>, _>>()?;
+            let how = apply_how(how).ok_or_else(|| expects(described))?;
             done(move |repo| repo.apply_lines(&diff, lines, how))
         }
         ("take", [path, side]) => {

@@ -4873,6 +4873,19 @@ impl Editor {
         })
     }
 
+    /// A group's decorations: their chars, and whether each has a color
+    /// and one behind it.
+    #[cfg(test)]
+    pub fn decoration_spans(&self, group: &str) -> Vec<(std::ops::Range<usize>, bool, bool)> {
+        let group = self.decorations.iter().find(|(known, _)| known == group);
+        group.map_or_else(Vec::new, |(_, decorations)| {
+            decorations
+                .iter()
+                .map(|d| (d.start..d.end, d.color.is_some(), d.bg.is_some()))
+                .collect()
+        })
+    }
+
     // ---- edits from the language server --------------------------------
 
     /// Make the edits a language server asked for in this file. How many

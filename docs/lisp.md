@@ -146,7 +146,9 @@ with a `-light` one (`'red-light`). Med's own are `cursor-inactive` (the outline
 cursor of a pane the keyboard is not in), `color-column`
 `indent-guide` `indent-guide-active` `whitespace` `fold` `search` `flash-target`
 `flash-label` `flash-label-foreground` `git-added` `git-modified`
-`git-deleted` `diagnostic-error` `diagnostic-warning` `diagnostic-info`
+`git-deleted` `diff-added` `diff-added-word` `diff-removed`
+`diff-removed-word` `diff-filler` (behind the lines of a diff, the words
+a change took, and where one side has no line) `diagnostic-error` `diagnostic-warning` `diagnostic-info`
 `diagnostic-hint` `terminal-foreground` `terminal-background`
 `terminal-cursor` `terminal-selection` `popup-overlay` (behind a popup
 panel), and the terminal's sixteen, `terminal-black`
@@ -607,6 +609,8 @@ cursor moves over it, `/` finds in it and `y` copies it as any text.
 | `(view-items from to)` | what the boxes on the lines from one place to another stand for, in the column the cursor is in |
 | `(view-place key)` | where the box with that `:key` starts, `(line column)` from 1, or nil if there is none: for `set-cursor` |
 | `(view-size)` | `(columns lines)` the tab up has room for, or nil if that is not known yet |
+| `(highlight text language)` | the colors of the text's syntax, for `:spans`: a list for each of its lines; the language is a name or a file's path to tell it by; nil if med has no grammar for it |
+| `(diff-words old new)` | what of a line was changed into another: `(olds news)`, the chars of each that are not in the other, as lists of `(start end)` |
 
 ```lisp
 (open-scratch "log")
@@ -635,7 +639,13 @@ The layout is written as a panel's, with these differences:
   its box), `:nowrap` (on one line however long, past the right edge of
   the tab if it must: for code, last on its line) or `:truncate`, which
   gives up its room before anything else does. A tab goes on to the next
-  fourth cell. The tab is as wide as it is on screen, and the layout is
+  fourth cell.
+- `:spans` on a text colors parts of it: a list of `(start end color
+  [bg])`, in chars from 0, the end not in it. Where spans are over one
+  another, the last that gives a color wins, and the color behind it
+  likewise; `nil` leaves the text's own. A diff can so be in the colors
+  of its syntax (`highlight`) with the words a change took
+  (`diff-words`) brighter behind them. The tab is as wide as it is on screen, and the layout is
   laid out again when that changes.
 - `:item` on a box says what it stands for, for `view-item` and
   `view-items`; on a `grid-row`, the whole row stands for it, the gaps

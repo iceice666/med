@@ -309,8 +309,10 @@ pub(crate) fn hex(color: Hsla) -> String {
 /// theme where the theme file does not say.
 macro_rules! med_colors {
     ($($variant:ident $name:literal $of:expr;)*) => {
-        /// One of [`MED_COLORS`].
+        /// One of [`MED_COLORS`]. Some are only for programs to name, as
+        /// the colors of a diff are.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[allow(dead_code)]
         pub(crate) enum MedColor {
             $($variant,)*
         }
@@ -339,6 +341,13 @@ med_colors! {
     GitAdded "git-added" |t| t.green;
     GitModified "git-modified" |t| t.blue;
     GitDeleted "git-deleted" |t| t.red;
+    // Behind the lines of a diff, and the words a change took.
+    DiffAdded "diff-added" |t| t.green.opacity(0.12);
+    DiffAddedWord "diff-added-word" |t| t.green.opacity(0.32);
+    DiffRemoved "diff-removed" |t| t.red.opacity(0.12);
+    DiffRemovedWord "diff-removed-word" |t| t.red.opacity(0.32);
+    // Where one side of a diff has no line for the other's.
+    DiffFiller "diff-filler" |t| t.foreground.opacity(0.04);
     DiagnosticError "diagnostic-error" |t| t.danger;
     DiagnosticWarning "diagnostic-warning" |t| t.warning;
     DiagnosticInfo "diagnostic-info" |t| t.info;
