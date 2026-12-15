@@ -7420,8 +7420,8 @@ fn stashes_and_amends_from_the_git_tab(cx: &mut TestAppContext) {
             .find(|line| line.starts_with(stash))
             .map(str::to_string)
     };
-    let line = stash_line(&ws, cx).unwrap();
-    git_goto(&ws, None, &line, cx);
+    // Found again each time: when it was made, at its right, changes.
+    git_goto(&ws, None, &stash_line(&ws, cx).unwrap(), cx);
     cx.simulate_keystrokes("enter");
     assert!(wait_for(cx, |cx| has_line(&ws, "+two", cx)));
     cx.simulate_keystrokes("q");
@@ -7434,7 +7434,7 @@ fn stashes_and_amends_from_the_git_tab(cx: &mut TestAppContext) {
     assert!(wait_for(cx, |cx| has_line(&ws, "Not staged (1)", cx)));
     assert!(wait_for(cx, settled));
     assert_eq!(project.read("a.txt"), "one\ntwo\n");
-    git_goto(&ws, None, &line, cx);
+    git_goto(&ws, None, &stash_line(&ws, cx).unwrap(), cx);
     cx.simulate_keystrokes("x y");
     assert!(wait_for(cx, |cx| !has_line(&ws, "Stashes (1)", cx)));
     assert!(wait_for(cx, settled));
