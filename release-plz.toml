@@ -28,12 +28,5 @@ changelog_update = true
 changelog_path = "CHANGELOG.md"
 changelog_include = ["med-core", "med-vim", "med-lsp", "med-git", "med-lisp", "med-term", "med-layout"]
 
-# med-layout is newer than v0.2.13, so with the shared `v*` tag release-plz
-# looks for it in v0.2.13's tree and fails. A tag name no tag has makes it a
-# first release instead. Drop this once a `v*` tag that has med-layout exists.
-[[package]]
-name = "med-layout"
-git_tag_name = "med-layout-v{{ version }}"
-
 [changelog]
 tag_pattern = "v[0-9].*"
