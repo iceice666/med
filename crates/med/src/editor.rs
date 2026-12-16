@@ -255,6 +255,15 @@ fn shift_range(start: &mut usize, end: &mut usize, edit: &med_core::Edit) {
     }
 }
 
+/// A place of one of the window's lists (`locations.next`) in a text,
+/// as the offset of a char: the place `item` of the list `list`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaceAnchor {
+    pub list: u64,
+    pub item: usize,
+    pub offset: usize,
+}
+
 pub enum EditorEvent {
     /// An ex command for the workspace (`w`, `q`, `e foo`…).
     Ex(String),
@@ -735,6 +744,9 @@ pub struct Editor {
     tokens_task: Option<Task<()>>,
     /// What programs marked on the text, by the group they gave.
     decorations: Vec<(SharedString, Vec<Decoration>)>,
+    /// The places of the window's lists that are in this text
+    /// (`locations.next`), which go where their text goes.
+    place_anchors: Vec<PlaceAnchor>,
     /// A program's layout, when the text is one (`render-view`).
     pub(crate) view: Option<crate::text_view::TextView>,
     /// The columns and lines the text has room for, once drawn, or as
@@ -1492,6 +1504,7 @@ impl Editor {
             tokens_part: None,
             tokens_task: None,
             decorations: Vec::new(),
+            place_anchors: Vec::new(),
             view: None,
             view_cells: None,
             view_drawn: false,
@@ -2216,11 +2229,30 @@ impl Editor {
         self.conflict_said = None;
         self.folds.clear();
         self.hidden = Hidden::default();
+        let before = self.buf.edits().len();
+        let places: Vec<med_core::Point> = (self.place_anchors.iter())
+            .map(|anchor| self.buf.offset_to_point(anchor.offset))
+            .collect();
         self.buf.set_text(&text);
+        // The text that is not as it was is one stretch, from the first
+        // char that differs to the last, however little in it changed.
+        // The places in it stay on their lines, which is nearer the
+        // truth than its start; those after it go with their text.
+        let changed = (self.buf.edits().get(before))
+            .map(|edit| edit.start_char..edit.old_end_char)
+            .unwrap_or_default();
+        let inside: Vec<(usize, med_core::Point)> = (self.place_anchors.iter().zip(places))
+            .enumerate()
+            .filter(|(_, (anchor, _))| changed.start < anchor.offset && anchor.offset < changed.end)
+            .map(|(index, (_, point))| (index, point))
+            .collect();
         self.buf.mark_saved();
         self.note_base(cx);
         self.vim.set_cursor(self.vim.cursor, &self.buf);
         self.after_change(cx);
+        for (index, point) in inside {
+            self.place_anchors[index].offset = self.buf.point_to_offset(point);
+        }
         Ok(())
     }
 
@@ -2430,6 +2462,49 @@ impl Editor {
         }
         // Closed with unsaved changes, it was to let them go.
         self.drop_unsaved(cx);
+    }
+
+    // ---- places of lists -----------------------------------------------
+
+    /// Keep places of the list `list` that are in this text: for each,
+    /// which of the list it is, and its line and column from 0, the
+    /// column in UTF-16 units if `utf16` and in chars if not. From now on
+    /// they go where their text goes.
+    pub fn anchor_places(
+        &mut self,
+        list: u64,
+        places: impl IntoIterator<Item = (usize, usize, usize, bool)>,
+    ) {
+        for (item, line, col, utf16) in places {
+            let point = med_core::Point::new(line, col);
+            let offset = match utf16 {
+                true => self.buf.utf16_to_offset(point),
+                false => self.buf.point_to_offset(point),
+            };
+            self.place_anchors.push(PlaceAnchor { list, item, offset });
+        }
+    }
+
+    /// Where the places kept are now, each with its line and its column
+    /// in chars, from 0.
+    pub fn place_anchors(&self) -> impl Iterator<Item = (PlaceAnchor, usize, usize)> + '_ {
+        self.place_anchors.iter().map(|anchor| {
+            let point = self.buf.offset_to_point(anchor.offset);
+            (*anchor, point.row, point.col)
+        })
+    }
+
+    /// Where the place `item` of the list `list` is now, if it is kept.
+    pub fn place_anchor(&self, list: u64, item: usize) -> Option<usize> {
+        let found = (self.place_anchors.iter())
+            .find(|anchor| anchor.list == list && anchor.item == item)?;
+        Some(found.offset.min(self.buf.max_offset()))
+    }
+
+    /// Let go of the places of `lists`, which are no more.
+    pub fn drop_place_anchors(&mut self, lists: &[u64]) {
+        self.place_anchors
+            .retain(|anchor| !lists.contains(&anchor.list));
     }
 
     // ---- positions -----------------------------------------------------
@@ -4160,6 +4235,11 @@ impl Editor {
                     for d in group {
                         shift_range(&mut d.start, &mut d.end, edit);
                     }
+                }
+                // A place whose text is taken out stays, where the text
+                // was.
+                for anchor in &mut self.place_anchors {
+                    anchor.offset = edit.map_char(anchor.offset);
                 }
                 // A fold taken out whole comes to nothing.
                 for fold in &mut self.folds {

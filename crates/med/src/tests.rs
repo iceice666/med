@@ -14888,3 +14888,150 @@ fn each_window_has_its_own_lists_of_places(cx: &mut TestAppContext) {
     cx_a.simulate_keystrokes("] q");
     assert_eq!(message(&ws_a, &mut cx_a), "2 of 2 references: two");
 }
+
+#[gpui::test]
+fn the_places_of_a_list_go_where_their_text_goes(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.rs", "one\ntwo\nthree\nfour\n")]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let a = project.path("a.rs");
+    let places = [(a.clone(), 1, 0), (a.clone(), 2, 2), (a.clone(), 3, 0)];
+    say_places(&ws, "references", true, &places, cx);
+    assert_eq!(cursor(&ws, cx), (2, 1));
+
+    // Lines put in above: the places are of the text that was there.
+    cx.simulate_keystrokes("g g shift-o x escape shift-o y escape");
+    assert_eq!(text(&ws, cx), "y\nx\none\ntwo\nthree\nfour\n");
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (5, 3));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (6, 1));
+    // Said as it was when the list was made.
+    assert_eq!(message(&ws, cx), "3 of 3 references: four");
+    cx.simulate_keystrokes("2 [ q");
+    assert_eq!(cursor(&ws, cx), (4, 1));
+
+    // A line opened at the place itself is before it.
+    cx.simulate_keystrokes("shift-o z escape ] q [ q");
+    assert_eq!(cursor(&ws, cx), (5, 1));
+
+    // Taken back, they are where they were.
+    cx.simulate_keystrokes("u u u");
+    assert_eq!(text(&ws, cx), "one\ntwo\nthree\nfour\n");
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (3, 3));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (4, 1));
+
+    // The line of a place taken out: the place stays, where the line
+    // was.
+    cx.simulate_keystrokes("g g j d d");
+    assert_eq!(text(&ws, cx), "one\nthree\nfour\n");
+    ex_line("cfirst", cx);
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    assert_eq!(message(&ws, cx), "1 of 3 references: two");
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (2, 3));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (3, 1));
+
+    // The places of an older list go with the text as well.
+    say_places(&ws, "callers", true, &[(a.clone(), 0, 0)], cx);
+    cx.simulate_keystrokes("shift-o t o p escape");
+    ex_line("colder", cx);
+    ex_line("cc", cx);
+    assert_eq!(cursor(&ws, cx), (4, 1));
+    ex_line("cnewer", cx);
+    ex_line("cc", cx);
+    assert_eq!(cursor(&ws, cx), (2, 1));
+}
+
+#[gpui::test]
+fn a_file_closed_keeps_its_places_where_they_went(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.rs", "a\n"),
+        ("b.rs", "one\ntwo\nthree\n"),
+        // A language server counts the first char of this as two.
+        ("c.rs", "😀 foo(bar)\n"),
+    ]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let (a, b, c) = (
+        project.path("a.rs"),
+        project.path("b.rs"),
+        project.path("c.rs"),
+    );
+    let places = [(b.clone(), 1, 0), (b.clone(), 2, 1), (c.clone(), 0, 7)];
+    say_places(&ws, "references", true, &places, cx);
+    assert_eq!(active_file(&ws, cx), Some(b.clone()));
+    assert_eq!(cursor(&ws, cx), (2, 1));
+
+    // Changed, written and closed.
+    cx.simulate_keystrokes("g g shift-o n e w escape");
+    ex_line("w", cx);
+    ex_line("q", cx);
+    assert_eq!(active_file(&ws, cx), Some(a.clone()));
+    assert_eq!(project.read("b.rs"), "new\none\ntwo\nthree\n");
+
+    // Opened again for its places, which are where the text went.
+    cx.simulate_keystrokes("] q");
+    assert_eq!(active_file(&ws, cx), Some(b.clone()));
+    assert_eq!(cursor(&ws, cx), (4, 2));
+    cx.simulate_keystrokes("[ q");
+    assert_eq!(cursor(&ws, cx), (3, 1));
+
+    // The column a server gave is in its own units: on the right char.
+    ex_line("clast", cx);
+    assert_eq!(active_file(&ws, cx), Some(c.clone()));
+    assert_eq!(cursor(&ws, cx), (1, 7));
+    // Once the file was open the place is kept in chars, as the text
+    // has it.
+    cx.simulate_keystrokes("shift-i x escape");
+    ex_line("w", cx);
+    ex_line("q", cx);
+    assert_eq!(project.read("c.rs"), "x😀 foo(bar)\n");
+    let kept = ws.read_with(cx, |ws, _| {
+        let place = &ws.places.current().unwrap().items[2];
+        (place.line, place.col, place.utf16)
+    });
+    assert_eq!(kept, (0, 7, false));
+    ex_line("cc", cx);
+    assert_eq!(active_file(&ws, cx), Some(c));
+    assert_eq!(cursor(&ws, cx), (1, 8));
+}
+
+#[gpui::test]
+fn the_places_of_a_file_read_again_stay_with_it(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.rs", "one\ntwo\nthree\nfour\nfive\n")]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let a = project.path("a.rs");
+    let places = [(a.clone(), 1, 0), (a.clone(), 3, 2), (a.clone(), 4, 0)];
+    say_places(&ws, "references", true, &places, cx);
+
+    // Lines put in above by another program: the places go with their
+    // text.
+    fs::write(&a, "zero\nnil\none\ntwo\nthree\nfour\nfive\n").unwrap();
+    ex_line("e!", cx);
+    assert_eq!(text(&ws, cx), "zero\nnil\none\ntwo\nthree\nfour\nfive\n");
+    ex_line("cfirst", cx);
+    assert_eq!(cursor(&ws, cx), (4, 1));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (6, 3));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (7, 1));
+
+    // Changed at both its ends, all between is new for all that is
+    // known: the places there stay on their lines.
+    fs::write(&a, "ZERO\nnil\none\ntwo\nthree\nfour\nFIVE\n").unwrap();
+    ex_line("e!", cx);
+    ex_line("cfirst", cx);
+    assert_eq!(cursor(&ws, cx), (4, 1));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (6, 3));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (7, 1));
+
+    // Shorter than a place is far down: its last line.
+    fs::write(&a, "A\nb\n").unwrap();
+    ex_line("e!", cx);
+    ex_line("clast", cx);
+    assert_eq!(cursor(&ws, cx), (2, 1));
+}

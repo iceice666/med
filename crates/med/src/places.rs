@@ -6,7 +6,7 @@
 //! Nothing here knows of windows or files: the workspace has a
 //! [`Places`], and goes where it says.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How many lists are kept. One more, and the oldest goes.
 pub const MAX_LISTS: usize = 10;
@@ -67,6 +67,22 @@ impl Places {
     /// The list in use.
     pub fn current(&self) -> Option<&PlaceList> {
         self.lists.get(self.current)
+    }
+
+    /// Every list kept, the oldest first.
+    pub fn lists(&self) -> impl Iterator<Item = &PlaceList> {
+        self.lists.iter()
+    }
+
+    /// The place `item` of the list `list`, which is in the file at
+    /// `path`, is at `line` and `col` now, from 0, the column in chars:
+    /// its text went there.
+    pub fn moved(&mut self, list: u64, item: usize, path: &Path, line: usize, col: usize) {
+        let list = self.lists.iter_mut().find(|kept| kept.id == list);
+        let place = list.and_then(|list| list.items.get_mut(item));
+        if let Some(place) = place.filter(|place| place.path == path) {
+            (place.line, place.col, place.utf16) = (line, col, false);
+        }
     }
 
     /// Which list is in use, from 1, and how many there are.
@@ -321,6 +337,32 @@ mod tests {
         // Another title is another list.
         assert!(places.replace("references", items(&["r"])).is_empty());
         assert_eq!((title(&places), places.position()), ("references", (2, 2)));
+    }
+
+    #[test]
+    fn a_place_is_where_its_text_went() {
+        let mut places = Places::default();
+        places.push("one", items(&["a", "b"]));
+        let mut served = items(&["c"]);
+        served[0].utf16 = true;
+        places.push("two", served);
+        let ids: Vec<u64> = places.lists().map(|list| list.id).collect();
+        assert_eq!(ids, [1, 2]);
+
+        places.moved(1, 1, Path::new("a.rs"), 7, 3);
+        places.moved(2, 0, Path::new("a.rs"), 4, 2);
+        // Not of that file, not of that list, not a list there is.
+        places.moved(1, 0, Path::new("b.rs"), 9, 9);
+        places.moved(1, 5, Path::new("a.rs"), 9, 9);
+        places.moved(3, 0, Path::new("a.rs"), 9, 9);
+        let at = |list: usize, item: usize| {
+            let place = &places.lists().nth(list).unwrap().items[item];
+            (place.line, place.col, place.utf16)
+        };
+        assert_eq!(at(0, 0), (0, 0, false));
+        assert_eq!(at(0, 1), (7, 3, false));
+        // A column in chars from now on.
+        assert_eq!(at(1, 0), (4, 2, false));
     }
 
     #[test]

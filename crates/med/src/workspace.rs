@@ -8,7 +8,7 @@ use crate::editor::{Editor, EditorEvent, Scratch};
 use crate::env::{self, EnvCell, ProjectEnv};
 use crate::lsp::{LspEvent, LspStore, uri_to_path};
 use crate::pane::{Axis, Direction, Layout, PaneId};
-use crate::places::{PlaceItem, Places, Step};
+use crate::places::{PlaceItem, PlaceList, Places, Step};
 use crate::session::{self, Saved, SavedPane, SavedTab, Session};
 use crate::terminal::{TermView, TermViewEvent};
 use crate::user_panel::{At, PanelView, UserPanel, UserPanels};
@@ -62,7 +62,7 @@ pub struct Workspace {
     jumps: Vec<(PathBuf, usize)>,
     jump_index: usize,
     /// The lists of places `locations.next` and the like go through.
-    places: Places,
+    pub(crate) places: Places,
     /// The editor programs were last told about, and how it was then.
     seen: Option<Seen>,
     /// How many panes a program is in (`with-pane`) one inside another:
@@ -1422,6 +1422,13 @@ impl Workspace {
         };
         let lsp = self.lsp.clone();
         let editor = cx.new(|cx| Editor::new(Some(path), &text, Some(lsp), cx));
+        // The places of the lists that are in it are where the file has
+        // them, and from now on where the text does.
+        editor.update(cx, |editor, _| {
+            for list in self.places.lists() {
+                anchor_places(editor, list);
+            }
+        });
         // What a med that stopped left unsaved of it.
         if let Some(message) = editor.update(cx, |editor, cx| editor.take_up_unsaved(cx)) {
             self.set_message(message, cx);
@@ -2792,6 +2799,9 @@ impl Workspace {
     /// A tab is going, out of its pane: a panel's tells the programs that
     /// asked, so that they can let go of what they kept for it.
     fn close_item(&mut self, item: &Item, window: &Window, cx: &mut Context<Self>) {
+        if let Item::Editor(editor) = item {
+            self.note_places(editor, cx);
+        }
         item.close(cx);
         if let Some(tab) = item.panel().and_then(|view| PanelTabInfo::of(view, cx)) {
             let args = vec![
@@ -2996,6 +3006,40 @@ impl Workspace {
 
     // ---- lists of places -----------------------------------------------
 
+    /// Keep `items` as a new list of places, called `title`, to go
+    /// through. The files that are open keep their places where the text
+    /// goes; the others are given theirs when they are opened.
+    fn keep_places(&mut self, title: &str, mut items: Vec<PlaceItem>, cx: &mut Context<Self>) {
+        // As the path of an open file is.
+        for item in &mut items {
+            if let Ok(path) = item.path.canonicalize() {
+                item.path = path;
+            }
+        }
+        let gone = self.places.push(title, items);
+        let list = self.places.current();
+        for editor in self.all_editors() {
+            editor.update(cx, |editor, _| {
+                editor.drop_place_anchors(&gone);
+                if let Some(list) = list {
+                    anchor_places(editor, list);
+                }
+            });
+        }
+    }
+
+    /// The tab of `editor` is going: its places stay in their lists
+    /// where the text had them.
+    fn note_places(&mut self, editor: &Entity<Editor>, cx: &App) {
+        let editor = editor.read(cx);
+        let Some(path) = &editor.path else {
+            return;
+        };
+        for (anchor, line, col) in editor.place_anchors() {
+            self.places.moved(anchor.list, anchor.item, path, line, col);
+        }
+    }
+
     /// Go to the place at `index` of the list in use, as a jump, and say
     /// which of how many it is.
     fn go_to_place(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -3034,6 +3078,7 @@ impl Workspace {
         let (Some(index), Some(place)) = (list.index, list.item().cloned()) else {
             return;
         };
+        let id = list.id;
         let said = format!("{} of {} {}", index + 1, list.items.len(), list.title);
         // A path with nothing at it would open as a new file.
         let open = |editor: &Editor| editor.path.as_deref() == Some(place.path.as_path());
@@ -3052,12 +3097,16 @@ impl Workspace {
         if let Some((path, offset)) = here {
             self.push_jump(path, offset);
         }
-        editor.update(cx, |editor, cx| match place.utf16 {
-            true => {
-                let at = lsp::Position::new(place.line as u32, place.col as u32);
-                editor.goto_position(at, cx)
+        // Where its text went, in a file that was open since.
+        editor.update(cx, |editor, cx| {
+            match (editor.place_anchor(id, index), place.utf16) {
+                (Some(offset), _) => editor.goto_offset(offset, cx),
+                (None, true) => {
+                    let at = lsp::Position::new(place.line as u32, place.col as u32);
+                    editor.goto_position(at, cx)
+                }
+                (None, false) => editor.goto_line_col(place.line, place.col, cx),
             }
-            false => editor.goto_line_col(place.line, place.col, cx),
         });
         let text = place.text.lines().next().unwrap_or_default().trim();
         match text.is_empty() {
@@ -3169,7 +3218,7 @@ impl Workspace {
                 // They stay, to be gone through one by one.
                 let keep = *keep && first.is_some();
                 if keep {
-                    self.places.push(*what, places.clone());
+                    self.keep_places(what, places.clone(), cx);
                 }
                 // A program lists them to choose from. With none to, the
                 // first is as good as any.
@@ -4968,6 +5017,17 @@ fn close_window(window: &mut Window, cx: &mut App) {
     } else {
         cx.quit();
     }
+}
+
+/// Have `editor` keep the places of `list` that are in its file.
+fn anchor_places(editor: &mut Editor, list: &PlaceList) {
+    let Some(path) = editor.path.clone() else {
+        return;
+    };
+    let places = list.items.iter().enumerate();
+    let places = places.filter(|(_, place)| place.path == path);
+    let places = places.map(|(item, place)| (item, place.line, place.col, place.utf16));
+    editor.anchor_places(list.id, places);
 }
 
 /// The count a resize or a step through a list was given: how many
