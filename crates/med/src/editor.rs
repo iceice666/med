@@ -1590,8 +1590,9 @@ impl Editor {
     }
 
     /// Open the `:` line, as `:` does in normal mode.
-    pub(crate) fn open_ex_line(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_ex_line(&mut self, text: &str, cx: &mut Context<Self>) {
         self.vim.open_prompt(':');
+        self.vim.set_cmdline_text(text);
         self.after_change(cx);
     }
 

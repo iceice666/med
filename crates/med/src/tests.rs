@@ -15308,6 +15308,211 @@ fn a_few_letters_find_rows_by_what_is_in_them(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn programs_list_every_command(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    let (_ws, cx) = open(&project, &["a.txt"], cx);
+    lisp(
+        r#"(defcommand "user.hello" "Say hello" (fn () (message "hello")))
+           (bind 'normal "<Space>z" "user.hello")
+           (bind 'app "cmd-shift-y" "user.hello")
+           (defn command (name)
+             (first (filter (fn (command) (= (get command :name) name)) (commands))))
+           (defn keys (name)
+             (map (fn (key) (list (get key :table) (get key :keys)))
+                  (get (command name) :keys)))"#,
+        cx,
+    );
+    let described = |name: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let commands = cx.global::<crate::commands::Commands>();
+            format!("{:?}", commands.get(name).unwrap().description.to_string())
+        })
+    };
+
+    // One of the editor's: what it says of itself, its names on the
+    // command line, the shortest first, and its keys.
+    assert_eq!(
+        lisp(r#"(get (command "workspace.save") :description)"#, cx),
+        described("workspace.save", cx)
+    );
+    assert_eq!(
+        lisp(r#"(get (command "workspace.save") :ex)"#, cx),
+        r#"("w" "write")"#
+    );
+    assert_eq!(
+        lisp(
+            r#"(member? '("normal" "<Space>w") (keys "workspace.save"))"#,
+            cx
+        ),
+        "true"
+    );
+    assert_eq!(
+        lisp(r#"(get (command "workspace.save") :engine)"#, cx),
+        "false"
+    );
+    // Whether the command line completes an argument of it, and what.
+    assert_eq!(
+        lisp(
+            r#"(map (fn (name) (get (command name) :argument))
+                    '("workspace.save" "workspace.help" "workspace.split_right"))"#,
+            cx
+        ),
+        "(file command nil)"
+    );
+
+    // One a program defined, with the keys it bound: the app's last.
+    assert_eq!(
+        lisp(r#"(command "user.hello")"#, cx),
+        r#"(:name "user.hello" :description "Say hello" :ex nil :keys ((:table "normal" :keys "<Space>z") (:table "app" :keys "cmd-shift-y")) :argument nil :engine false)"#
+    );
+
+    // The vim engine's own say nothing of themselves, and have no name
+    // on the command line.
+    assert_eq!(
+        lisp(
+            r#"(let ((left (command "motion.left")))
+                 (list (get left :engine) (get left :description) (get left :ex)))"#,
+            cx
+        ),
+        "(true nil nil)"
+    );
+    assert_eq!(
+        lisp(r#"(member? '("normal" "h") (keys "motion.left"))"#, cx),
+        "true"
+    );
+    // Those that can be run by name come first, in the order of their
+    // names; each command is there once.
+    assert_eq!(
+        lisp(
+            r#"(let ((engine (map (fn (command) (get command :engine)) (commands))))
+                 (= engine (append (filter not engine) (filter (fn (is) is) engine))))"#,
+            cx
+        ),
+        "true"
+    );
+    assert_eq!(
+        lisp(
+            r#"(length (filter (fn (command) (= (get command :name) "user.hello")) (commands)))"#,
+            cx
+        ),
+        "1"
+    );
+}
+
+#[gpui::test]
+fn the_picker_runs_a_command(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let (ws, cx) = open_with(&[PICKER], &project, &["a.txt"], cx);
+    lisp(
+        r#"(defcommand "user.hello" "Play the xylophone" (fn () (message "hello")))
+           (defn row-of (name)
+             (first (filter (fn (row) (= (get row :label) name)) (picker-items))))"#,
+        cx,
+    );
+    let panes = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.pane_infos(cx).len());
+    let selected = |cx: &mut VisualTestContext| lisp("(get (picker-item) :label)", cx);
+
+    // Every command is there, but the vim engine's own.
+    cx.simulate_keystrokes("space :");
+    cx.run_until_parked();
+    assert!(shown("picker", cx));
+    assert_eq!(lisp("(picker-source-name)", cx), "commands");
+    assert_eq!(
+        lisp(
+            r#"(list (not (not (row-of "workspace.save"))) (row-of "motion.left")
+                     (filter (fn (row) (get (get row :command) :engine)) (picker-items)))"#,
+            cx
+        ),
+        "(true nil nil)"
+    );
+    // After its name: what it does, its name on the command line and
+    // its keys.
+    let said = lisp(r#"(get (row-of "workspace.save") :detail)"#, cx);
+    let description = cx.update(|_, cx| {
+        let commands = cx.global::<crate::commands::Commands>();
+        commands.get("workspace.save").unwrap().description.clone()
+    });
+    assert!(
+        said.starts_with(&format!("\"{description}  :w  ")),
+        "{said}"
+    );
+    assert!(said.contains("  <Space>w"), "{said}");
+    assert_eq!(
+        lisp(r#"(get (row-of "user.hello") :detail)"#, cx),
+        r#""Play the xylophone""#
+    );
+
+    // Found by its name, a few letters of it, and run.
+    cx.simulate_input("wsplitright");
+    cx.run_until_parked();
+    assert_eq!(selected(cx), "\"workspace.split_right\"");
+    assert_eq!(panes(cx), 1);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!shown("picker", cx));
+    assert_eq!(panes(cx), 2);
+
+    // Found by what it does; not by its keys.
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.run_until_parked();
+    assert_eq!(lisp("(picker-query)", cx), "\"\"");
+    cx.simulate_input("<Space>w");
+    cx.run_until_parked();
+    assert_eq!(lisp("(picker-items)", cx), "nil");
+    for _ in 0.."<Space>w".len() {
+        cx.simulate_keystrokes("backspace");
+    }
+    cx.simulate_input("xylo");
+    cx.run_until_parked();
+    assert_eq!(selected(cx), "\"user.hello\"");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(message(&ws, cx), "hello");
+
+    // One that takes a file is put on the command line, for the file to
+    // be typed.
+    let line = |cx: &mut VisualTestContext| {
+        let vars = ws.read_with(cx, |ws, cx| ws.bar_vars(cx));
+        let (_, value) = vars.iter().find(|(name, _)| *name == "cmdline").unwrap();
+        value.to_string()
+    };
+    assert_eq!(line(cx), "nil");
+    cx.simulate_keystrokes("space :");
+    cx.run_until_parked();
+    cx.simulate_input("workspace.edit");
+    cx.run_until_parked();
+    assert_eq!(selected(cx), "\"workspace.edit\"");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!shown("picker", cx));
+    assert_eq!(line(cx), "\":e \"");
+    cx.simulate_input("b.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(line(cx), "nil");
+    assert_eq!(active_file(&ws, cx), Some(project.path("b.txt")));
+
+    // One that opens the picker on something else does.
+    cx.simulate_keystrokes("space :");
+    cx.run_until_parked();
+    cx.simulate_input("picker.files");
+    cx.run_until_parked();
+    assert_eq!(selected(cx), "\"picker.files\"");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown("picker", cx));
+    assert_eq!(
+        lisp("(list (picker-source-name) (picker-query))", cx),
+        r#"(files "")"#
+    );
+    cx.simulate_input("a.t");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+}
+
+#[gpui::test]
 fn the_picker_goes_back_to_what_it_was_on(cx: &mut TestAppContext) {
     let project = Project::new(&[
         ("a.txt", "foo one\nfoo two\nfoo three\nfoo four\n"),

@@ -907,7 +907,7 @@ impl PanelView {
                     let subscription = cx.subscribe_in(
                         &state,
                         window,
-                        move |view, state, event: &InputEvent, window, cx| {
+                        move |view, _, event: &InputEvent, window, cx| {
                             let Some(slot) = view.inputs.get(&name) else {
                                 return;
                             };
@@ -916,10 +916,23 @@ impl PanelView {
                                 InputEvent::PressEnter { .. } => slot.spec.on_submit.clone(),
                                 _ => None,
                             };
-                            if let Some(function) = function {
-                                let text = state.read(cx).value().to_string();
-                                view.call(function, vec![Value::from(text)], window, cx);
-                            }
+                            let Some(function) = function else {
+                                return;
+                            };
+                            // The function is called once the panel is
+                            // done with what it is doing, and is told
+                            // what the input says then: a program may
+                            // have put other text in it meanwhile.
+                            let (panel, name) = (cx.weak_entity(), name.clone());
+                            let text = move |cx: &App| {
+                                let text = panel.upgrade()?.read(cx).input_text(&name, cx);
+                                Some(vec![Value::from(text)])
+                            };
+                            view.workspace
+                                .update(cx, |_, cx| {
+                                    script::call_from_with(function, text, window, cx)
+                                })
+                                .ok();
                         },
                     );
                     let slot = InputSlot {

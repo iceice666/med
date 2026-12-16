@@ -868,6 +868,22 @@ pub fn call_from(function: Value, args: Vec<Value>, window: &Window, cx: &mut Co
     });
 }
 
+/// [`call_from`], with arguments made when the function is called: what
+/// they tell of may have changed by then. With none, it is not called.
+pub fn call_from_with(
+    function: Value,
+    args: impl FnOnce(&App) -> Option<Vec<Value>> + 'static,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) {
+    start(window, cx, move |interp, cx| {
+        if let Some(args) = args(cx) {
+            interp.call(&function, &args, cx)?;
+        }
+        Ok(None)
+    });
+}
+
 /// Tell the programs that asked that `hook` happened. False if none did.
 pub fn run_hook(
     hook: &str,
@@ -1965,6 +1981,18 @@ fn define_functions(interp: &mut Interp) {
             };
         }
         Ok(Value::Bool(removed))
+    });
+
+    // (commands): every command there is, each `(:name :description :ex
+    // :keys :argument :engine)`: what it says of itself, the names the
+    // command line knows it by besides its own, the shortest first, and
+    // the keys bound to it, each `(:table :keys)`, as `:help` lists them.
+    // `:argument` is `file` or `command` for one the command line
+    // completes an argument of. The vim engine's own (`motion.left`) come
+    // last, with `:engine` true: keys run them, `run` and the command
+    // line cannot, and they say nothing of themselves.
+    interp.define_native("commands", 0, |call, _| {
+        Ok(crate::help::commands(app(call)?))
     });
 
     // (bindings table [keys]): the keys that can come after `keys` in a

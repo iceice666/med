@@ -840,12 +840,13 @@ impl Workspace {
     /// Open the `:` line for the pane being edited, wherever the keyboard
     /// is. In the editor being edited, its own line, which knows its
     /// lines; elsewhere (a panel's tab, a panel with the keyboard) the
-    /// workspace's, which takes the keyboard until it is done.
-    fn open_command_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// workspace's, which takes the keyboard until it is done. `text` is
+    /// on the line to start with, as if it had been typed.
+    fn open_command_line(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.active_editor().cloned()
             && editor.focus_handle(cx).is_focused(window)
         {
-            editor.update(cx, |editor, cx| editor.open_ex_line(cx));
+            editor.update(cx, |editor, cx| editor.open_ex_line(text, cx));
             return;
         }
         let line = match &self.line {
@@ -869,7 +870,7 @@ impl Workspace {
         if !handle.is_focused(window) {
             self.line_return = window.focused(cx);
         }
-        line.update(cx, |line, cx| line.open_ex_line(cx));
+        line.update(cx, |line, cx| line.open_ex_line(text, cx));
         handle.focus(window, cx);
         cx.notify();
     }
@@ -4596,8 +4597,8 @@ pub(crate) fn register(commands: &mut Commands) {
     );
     commands.register(
         "workspace.command_line",
-        "Open the : command line for the pane being edited, wherever the keyboard is (a panel's tab, a panel)",
-        W(|ws, _, window, cx| ws.open_command_line(window, cx)),
+        "Open the : command line for the pane being edited, wherever the keyboard is (a panel's tab, a panel); with an argument, that is on the line to start with",
+        W(|ws, args, window, cx| ws.open_command_line(&args.arg, window, cx)),
     );
     commands.register(
         "workspace.edit",

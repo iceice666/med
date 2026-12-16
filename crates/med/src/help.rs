@@ -4,12 +4,16 @@
 //! from what the editor knows at that moment: the description a command
 //! was registered with (or `defcommand` gave it), the ex names it goes
 //! by, and the keys the tables bind to it, the init file's included.
+//! Programs get the same as `(commands)`.
 
 use crate::commands::Commands;
+use crate::defaults::{EX_ARGS, ExArg};
+use crate::host::record;
 use crate::keymap::PanelKeymaps;
 use crate::script::{APP_TABLE, MODES, Source, Thing};
 use crate::{VimGlobal, script};
 use gpui::App;
+use med_lisp::Value;
 use med_vim::{KeysFor, MapMode};
 use std::fmt::Write;
 
@@ -66,6 +70,51 @@ fn keys_for(command: &str, cx: &App) -> Vec<(String, String)> {
         .into_iter()
         .map(|keys| (APP_TABLE.to_string(), keys));
     editor.chain(panels).chain(app).collect()
+}
+
+/// Every command there is, for `(commands)`: those that can be run by
+/// name, sorted by name, then the vim engine's own, which only keys run.
+/// Each is `(:name :description :ex :keys :argument :engine)`.
+pub(crate) fn commands(cx: &App) -> Value {
+    let keys = |name: &str| {
+        Value::list(keys_for(name, cx).into_iter().map(|(table, keys)| {
+            record([("table", Value::from(table)), ("keys", Value::from(keys))])
+        }))
+    };
+    let commands = cx.global::<Commands>();
+    let named = commands.all().into_iter().map(|command| {
+        let name: &str = &command.name;
+        let argument = EX_ARGS.iter().find(|(of, _)| *of == name);
+        let argument = match argument {
+            Some((_, ExArg::File)) => Value::symbol("file"),
+            Some((_, ExArg::Command)) => Value::symbol("command"),
+            None => Value::Nil,
+        };
+        record([
+            ("name", Value::from(name)),
+            ("description", Value::from(&*command.description)),
+            (
+                "ex",
+                Value::list(commands.ex_names(name).into_iter().map(Value::from)),
+            ),
+            ("keys", keys(name)),
+            ("argument", argument),
+            ("engine", Value::Bool(false)),
+        ])
+    });
+    let mut engine: Vec<&str> = med_vim::command_names().collect();
+    engine.sort();
+    let engine = engine.into_iter().map(|name| {
+        record([
+            ("name", Value::from(name)),
+            ("description", Value::Nil),
+            ("ex", Value::Nil),
+            ("keys", keys(name)),
+            ("argument", Value::Nil),
+            ("engine", Value::Bool(true)),
+        ])
+    });
+    Value::list(named.chain(engine).collect::<Vec<_>>())
 }
 
 fn command_page(name: &str, cx: &App) -> String {
