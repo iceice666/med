@@ -668,7 +668,7 @@ fn main() {
                     seen.borrow_mut()
                         .push((path.clone(), position.line, position.character));
                 }
-                EditorEvent::Locations { what, places } => {
+                EditorEvent::Locations { what, places, .. } => {
                     listed.borrow_mut().push((what, places.clone()))
                 }
                 // A file gone to, wherever the cursor was in it.

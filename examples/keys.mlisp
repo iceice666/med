@@ -26,6 +26,13 @@
 (bind '(normal visual) "]d" "editor.next_diagnostic")
 (bind '(normal visual) "[d" "editor.prev_diagnostic")
 
+; The places of a list, such as the references to a name: the next and
+; the one before, the last and the first. :colder is the list before.
+(bind '(normal visual) "]q" "locations.next")
+(bind '(normal visual) "[q" "locations.prev")
+(bind '(normal visual) "]Q" "locations.last")
+(bind '(normal visual) "[Q" "locations.first")
+
 ; The lines changed from HEAD, as the gutter marks them.
 (bind '(normal visual) "]h" "editor.next_hunk")
 (bind '(normal visual) "[h" "editor.prev_hunk")

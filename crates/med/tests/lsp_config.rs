@@ -1141,7 +1141,9 @@ fn main() {
                     }
                 }
                 // The places to go to are the window's to list.
-                EditorEvent::Locations { what, places: to } => {
+                EditorEvent::Locations {
+                    what, places: to, ..
+                } => {
                     let lines = to.iter().map(|place| {
                         let line = place.location.range.start.line;
                         format!(

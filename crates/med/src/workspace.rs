@@ -8,6 +8,7 @@ use crate::editor::{Editor, EditorEvent, Scratch};
 use crate::env::{self, EnvCell, ProjectEnv};
 use crate::lsp::{LspEvent, LspStore, uri_to_path};
 use crate::pane::{Axis, Direction, Layout, PaneId};
+use crate::places::{PlaceItem, Places, Step};
 use crate::session::{self, Saved, SavedPane, SavedTab, Session};
 use crate::terminal::{TermView, TermViewEvent};
 use crate::user_panel::{At, PanelView, UserPanel, UserPanels};
@@ -25,6 +26,9 @@ use std::sync::Arc;
 
 /// How many of the `:` line's matches show at a time.
 const CMDLINE_MENU_ROWS: usize = 10;
+
+/// Said when a place of a list is asked for, and there was never a list.
+const NO_PLACES: &str = "There is no list of places";
 
 pub struct Workspace {
     root: PathBuf,
@@ -57,6 +61,8 @@ pub struct Workspace {
     /// Places `ctrl-o` / `ctrl-i` walk through.
     jumps: Vec<(PathBuf, usize)>,
     jump_index: usize,
+    /// The lists of places `locations.next` and the like go through.
+    places: Places,
     /// The editor programs were last told about, and how it was then.
     seen: Option<Seen>,
     /// How many panes a program is in (`with-pane`) one inside another:
@@ -503,6 +509,7 @@ impl Workspace {
             welcome_closed: false,
             jumps: Vec::new(),
             jump_index: 0,
+            places: Places::default(),
             seen: None,
             entered: 0,
             keeps_session: session,
@@ -2987,6 +2994,104 @@ impl Workspace {
         }
     }
 
+    // ---- lists of places -----------------------------------------------
+
+    /// Go to the place at `index` of the list in use, as a jump, and say
+    /// which of how many it is.
+    fn go_to_place(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.places.current().is_none() {
+            self.set_message(NO_PLACES, cx);
+        } else if self.places.go(index) {
+            self.show_place(window, cx);
+        } else {
+            let list = self.places.current().expect("there is a list");
+            let (count, title) = (list.items.len(), &list.title);
+            self.set_message(format!("There are {count} {title}"), cx);
+        }
+    }
+
+    /// Go `by` places on in the list in use, or back.
+    fn step_place(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let step = self.places.step(by);
+        let Some(list) = self.places.current() else {
+            self.set_message(NO_PLACES, cx);
+            return;
+        };
+        let (count, title) = (list.items.len(), &list.title);
+        match step {
+            None => self.set_message(format!("There are no {title}"), cx),
+            Some(Step::Moved) => self.show_place(window, cx),
+            Some(Step::First) => self.set_message(format!("The first of {count} {title}"), cx),
+            Some(Step::Last) => self.set_message(format!("The last of {count} {title}"), cx),
+        }
+    }
+
+    /// Bring up the place of the list in use that was gone to last.
+    fn show_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = self.places.current() else {
+            return;
+        };
+        let (Some(index), Some(place)) = (list.index, list.item().cloned()) else {
+            return;
+        };
+        let said = format!("{} of {} {}", index + 1, list.items.len(), list.title);
+        // A path with nothing at it would open as a new file.
+        let open = |editor: &Editor| editor.path.as_deref() == Some(place.path.as_path());
+        if !place.path.exists() && self.find_tab(cx, open).is_none() {
+            let file = self.relative(&place.path);
+            self.set_message(format!("{said}: {file} is no longer there"), cx);
+            return;
+        }
+        let here = self.active_editor().and_then(|editor| {
+            let editor = editor.read(cx);
+            Some((editor.path.clone()?, editor.vim.cursor))
+        });
+        let Some(editor) = self.open_path(&place.path, window, cx) else {
+            return;
+        };
+        if let Some((path, offset)) = here {
+            self.push_jump(path, offset);
+        }
+        editor.update(cx, |editor, cx| match place.utf16 {
+            true => {
+                let at = lsp::Position::new(place.line as u32, place.col as u32);
+                editor.goto_position(at, cx)
+            }
+            false => editor.goto_line_col(place.line, place.col, cx),
+        });
+        let text = place.text.lines().next().unwrap_or_default().trim();
+        match text.is_empty() {
+            true => self.set_message(said, cx),
+            false => self.set_message(format!("{said}: {text}"), cx),
+        }
+    }
+
+    /// Use the list of places before the one in use (`older`), or the
+    /// one after it, and say which it is. The cursor stays.
+    fn other_places(&mut self, older: bool, cx: &mut Context<Self>) {
+        if self.places.current().is_none() {
+            self.set_message(NO_PLACES, cx);
+            return;
+        }
+        let there = match older {
+            true => self.places.older(),
+            false => self.places.newer(),
+        };
+        if !there {
+            let which = if older { "older" } else { "newer" };
+            self.set_message(format!("There is no {which} list of places"), cx);
+            return;
+        }
+        let list = self.places.current().expect("there is a list");
+        let (count, title) = (list.items.len(), &list.title);
+        let (at, lists) = self.places.position();
+        let said = match list.index {
+            Some(index) => format!("{title}, {} of {count} (list {at} of {lists})", index + 1),
+            None => format!("{title}, {count} (list {at} of {lists})"),
+        };
+        self.set_message(said, cx);
+    }
+
     // ---- editor events -------------------------------------------------
 
     fn on_editor_event(
@@ -3037,30 +3142,47 @@ impl Workspace {
             EditorEvent::OpenLocation { path, position } => {
                 self.open_location(path, *position, window, cx)
             }
-            EditorEvent::Locations { what, places } => {
-                let places: Vec<(PathBuf, lsp::Position, Option<String>)> = places
+            EditorEvent::Locations { what, keep, places } => {
+                // Each is called by its label, or else by its line when
+                // the file is at hand.
+                let places: Vec<PlaceItem> = places
                     .iter()
                     .filter_map(|place| {
                         let path = uri_to_path(&place.location.uri)?;
-                        Some((path, place.location.range.start, place.label.clone()))
+                        let start = place.location.range.start;
+                        let line = start.line as usize;
+                        let label = place.label.clone();
+                        Some(PlaceItem {
+                            text: label.unwrap_or_else(|| crate::host::line_text(&path, line)),
+                            path,
+                            line,
+                            col: start.character as usize,
+                            utf16: true,
+                        })
                     })
                     .collect();
-                // Each is called by its label, or else by its line when
-                // the file is at hand.
-                let list = med_lisp::Value::list(places.iter().map(|(path, start, label)| {
-                    let (line, column) = (start.line as usize, start.character as usize);
-                    crate::host::location(&self.root, path.clone(), line, column, label.clone())
+                let list = med_lisp::Value::list(places.iter().map(|place| {
+                    let (path, text) = (place.path.clone(), place.text.clone());
+                    crate::host::location(&self.root, path, place.line, place.col, Some(text))
                 }));
+                let first = places.first().cloned();
+                // They stay, to be gone through one by one.
+                let keep = *keep && first.is_some();
+                if keep {
+                    self.places.push(*what, places.clone());
+                }
                 // A program lists them to choose from. With none to, the
                 // first is as good as any.
-                if !script::run_hook("locations", vec![list], window, cx)
-                    && let Some((path, start, _)) = places.first()
-                {
+                if script::run_hook("locations", vec![list], window, cx) {
+                } else if keep {
+                    self.go_to_place(0, window, cx);
+                } else if let Some(first) = first {
                     if let Some(from) = editor.read(cx).path.clone() {
                         let offset = editor.read(cx).vim.cursor;
                         self.push_jump(from, offset);
                     }
-                    self.open_location(path, *start, window, cx);
+                    let at = lsp::Position::new(first.line as u32, first.col as u32);
+                    self.open_location(&first.path, at, window, cx);
                     let count = places.len();
                     self.set_message(format!("The first of {count} {what}"), cx);
                 }
@@ -4649,6 +4771,58 @@ pub(crate) fn register(commands: &mut Commands) {
         }),
     );
     commands.register(
+        "locations.next",
+        "Go to the next place of the list: the next reference to a name, or the one a count further",
+        W(|ws, args, window, cx| ws.step_place(steps(args), window, cx)),
+    );
+    commands.register(
+        "locations.prev",
+        "Go to the place of the list before this one, or the one a count before",
+        W(|ws, args, window, cx| ws.step_place(-steps(args), window, cx)),
+    );
+    commands.register(
+        "locations.first",
+        "Go to the first place of the list",
+        W(|ws, _, window, cx| ws.go_to_place(0, window, cx)),
+    );
+    commands.register(
+        "locations.last",
+        "Go to the last place of the list",
+        W(|ws, _, window, cx| {
+            let count = ws.places.current().map_or(0, |list| list.items.len());
+            ws.go_to_place(count.saturating_sub(1), window, cx)
+        }),
+    );
+    commands.register(
+        "locations.go",
+        "Go to the place of the list that was gone to last; to the one a number says, from 1, as a count or after the name",
+        W(|ws, args, window, cx| {
+            let last = ws.places.current().and_then(|list| list.index);
+            let index = match (args.arg.trim(), args.count) {
+                ("", None) => last.unwrap_or(0),
+                ("", Some(count)) => count.saturating_sub(1),
+                (number, _) => match number.parse::<usize>() {
+                    Ok(number) => number.saturating_sub(1),
+                    Err(_) => {
+                        ws.set_message(format!("Not the number of a place: {number}"), cx);
+                        return;
+                    }
+                },
+            };
+            ws.go_to_place(index, window, cx)
+        }),
+    );
+    commands.register(
+        "locations.older",
+        "Go through the list of places there was before this one",
+        W(|ws, _, _, cx| ws.other_places(true, cx)),
+    );
+    commands.register(
+        "locations.newer",
+        "Go through the list of places there was after this one",
+        W(|ws, _, _, cx| ws.other_places(false, cx)),
+    );
+    commands.register(
         "workspace.jump_back",
         "Go back in the jump list",
         W(|ws, _, window, cx| ws.jump(true, window, cx)),
@@ -4796,7 +4970,8 @@ fn close_window(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The count a resize was given: how many steps.
+/// The count a resize or a step through a list was given: how many
+/// steps.
 fn steps(args: &Args) -> isize {
     args.count.unwrap_or(1) as isize
 }

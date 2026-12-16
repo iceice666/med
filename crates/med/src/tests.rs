@@ -14651,3 +14651,240 @@ fn the_files_with_changes_are_saved_on_leaving_the_window(cx: &mut TestAppContex
     assert!(saved.is_empty(), "{saved:?}");
     assert_eq!(project.read("d.txt"), "d\nd2\n");
 }
+
+/// Have the editor up say there are places to choose among, as it does
+/// of what a language server answers: each a file, with a line and a
+/// column from 0.
+fn say_places(
+    ws: &Entity<Workspace>,
+    what: &'static str,
+    keep: bool,
+    places: &[(PathBuf, u32, u32)],
+    cx: &mut VisualTestContext,
+) {
+    let places = places
+        .iter()
+        .map(|(path, line, column)| {
+            let at = lsp_types::Position::new(*line, *column);
+            let uri = crate::lsp::path_to_uri(path).unwrap();
+            crate::lsp::Place {
+                location: lsp_types::Location::new(uri, lsp_types::Range::new(at, at)),
+                label: None,
+            }
+        })
+        .collect();
+    let said = crate::editor::EditorEvent::Locations { what, keep, places };
+    ws.update(cx, |ws, cx| {
+        let editor = ws.active_editor().unwrap().clone();
+        editor.update(cx, |_, cx| cx.emit(said));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_list_of_places_is_gone_through_one_by_one(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.rs", "one\ntwo\nthree\n"), ("b.rs", "four\n  five\n")]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let (a, b) = (project.path("a.rs"), project.path("b.rs"));
+    let at = |cx: &mut VisualTestContext| (active_file(&ws, cx).unwrap(), cursor(&ws, cx));
+
+    // Before there was ever a list.
+    cx.simulate_keystrokes("] q");
+    assert_eq!(message(&ws, cx), "There is no list of places");
+    ex_line("colder", cx);
+    assert_eq!(message(&ws, cx), "There is no list of places");
+
+    // With no program to list them, the first is gone to, and the others
+    // are there to go on to.
+    let references = [(a.clone(), 0, 0), (a.clone(), 2, 2), (b.clone(), 1, 2)];
+    say_places(&ws, "references", true, &references, cx);
+    assert_eq!(at(cx), (a.clone(), (1, 1)));
+    assert_eq!(message(&ws, cx), "1 of 3 references: one");
+    cx.simulate_keystrokes("] q");
+    assert_eq!(at(cx), (a.clone(), (3, 3)));
+    assert_eq!(message(&ws, cx), "2 of 3 references: three");
+    cx.simulate_keystrokes("] q");
+    assert_eq!(at(cx), (b.clone(), (2, 3)));
+    assert_eq!(message(&ws, cx), "3 of 3 references: five");
+
+    // The list does not go round.
+    cx.simulate_keystrokes("] q");
+    assert_eq!(at(cx), (b.clone(), (2, 3)));
+    assert_eq!(message(&ws, cx), "The last of 3 references");
+
+    // Each place gone to is a jump, and going back leaves the list where
+    // it was.
+    cx.simulate_keystrokes("ctrl-o");
+    assert_eq!(at(cx), (a.clone(), (3, 3)));
+    cx.simulate_keystrokes("j [ q");
+    assert_eq!(at(cx), (a.clone(), (3, 3)));
+    assert_eq!(message(&ws, cx), "2 of 3 references: three");
+
+    // A count is that many places, as far as there are.
+    cx.simulate_keystrokes("2 [ q");
+    assert_eq!(at(cx), (a.clone(), (1, 1)));
+    cx.simulate_keystrokes("[ q");
+    assert_eq!(message(&ws, cx), "The first of 3 references");
+    cx.simulate_keystrokes("5 ] q");
+    assert_eq!(at(cx), (b.clone(), (2, 3)));
+    cx.simulate_keystrokes("[ shift-q");
+    assert_eq!(at(cx), (a.clone(), (1, 1)));
+    cx.simulate_keystrokes("] shift-q");
+    assert_eq!(at(cx), (b.clone(), (2, 3)));
+
+    // By vim's names, and by number.
+    ex_line("cfirst", cx);
+    assert_eq!(at(cx), (a.clone(), (1, 1)));
+    ex_line("cn", cx);
+    assert_eq!(at(cx), (a.clone(), (3, 3)));
+    ex_line("cn", cx);
+    ex_line("cp", cx);
+    assert_eq!(message(&ws, cx), "2 of 3 references: three");
+    ex_line("clast", cx);
+    assert_eq!(at(cx), (b.clone(), (2, 3)));
+    ex_line("cc 2", cx);
+    assert_eq!(at(cx), (a.clone(), (3, 3)));
+    cx.simulate_keystrokes("g g");
+    ex_line("cc", cx);
+    assert_eq!(at(cx), (a.clone(), (3, 3)));
+    assert_eq!(message(&ws, cx), "2 of 3 references: three");
+    ex_line("cc 9", cx);
+    assert_eq!(message(&ws, cx), "There are 3 references");
+    ex_line("cc x", cx);
+    assert_eq!(message(&ws, cx), "Not the number of a place: x");
+    assert_eq!(at(cx), (a.clone(), (3, 3)));
+
+    // The symbols of a file are to choose one of, and are no list.
+    say_places(
+        &ws,
+        "symbols",
+        false,
+        &[(a.clone(), 1, 0), (a.clone(), 2, 0)],
+        cx,
+    );
+    assert_eq!(at(cx), (a.clone(), (2, 1)));
+    assert_eq!(message(&ws, cx), "The first of 2 symbols");
+    ex_line("colder", cx);
+    assert_eq!(message(&ws, cx), "There is no older list of places");
+    cx.simulate_keystrokes("] q");
+    assert_eq!(message(&ws, cx), "3 of 3 references: five");
+
+    // Another list, and back to the one before it, which is where it was
+    // left. The cursor stays until a place is asked for.
+    say_places(&ws, "callers", true, &[(a.clone(), 1, 0)], cx);
+    assert_eq!(at(cx), (a.clone(), (2, 1)));
+    assert_eq!(message(&ws, cx), "1 of 1 callers: two");
+    cx.simulate_keystrokes("] q");
+    assert_eq!(message(&ws, cx), "The last of 1 callers");
+    ex_line("colder", cx);
+    assert_eq!(message(&ws, cx), "references, 3 of 3 (list 1 of 2)");
+    assert_eq!(at(cx), (a.clone(), (2, 1)));
+    ex_line("cc", cx);
+    assert_eq!(at(cx), (b.clone(), (2, 3)));
+    ex_line("cnewer", cx);
+    assert_eq!(message(&ws, cx), "callers, 1 of 1 (list 2 of 2)");
+    ex_line("cnewer", cx);
+    assert_eq!(message(&ws, cx), "There is no newer list of places");
+
+    // A list made after going back takes the place of the newer ones.
+    ex_line("colder", cx);
+    say_places(
+        &ws,
+        "types",
+        true,
+        &[(b.clone(), 0, 0), (a.clone(), 0, 0)],
+        cx,
+    );
+    assert_eq!(message(&ws, cx), "1 of 2 types: four");
+    ex_line("colder", cx);
+    assert_eq!(message(&ws, cx), "references, 3 of 3 (list 1 of 2)");
+}
+
+#[gpui::test]
+fn a_program_lists_places_that_stay_to_go_through(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.rs", "one\ntwo\nthree\n")]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let a = project.path("a.rs");
+    lisp("(def listed nil)", cx);
+    lisp(
+        "(add-hook 'locations (fn (places) (set! listed (length places))))",
+        cx,
+    );
+
+    // The program has them to show, and the cursor stays; the list is
+    // there all the same, with no place of it gone to yet.
+    say_places(
+        &ws,
+        "references",
+        true,
+        &[(a.clone(), 1, 0), (a.clone(), 2, 0)],
+        cx,
+    );
+    assert_eq!(lisp("listed", cx), "2");
+    assert_eq!(cursor(&ws, cx), (1, 1));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    assert_eq!(message(&ws, cx), "1 of 2 references: two");
+    cx.simulate_keystrokes("] q");
+    assert_eq!(cursor(&ws, cx), (3, 1));
+}
+
+#[gpui::test]
+fn a_place_whose_file_is_gone_is_passed_over(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.rs", "one\ntwo\n"),
+        ("gone.rs", "was\n"),
+        ("c.rs", "see\n"),
+    ]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let (a, gone, c) = (
+        project.path("a.rs"),
+        project.path("gone.rs"),
+        project.path("c.rs"),
+    );
+    let places = [(a.clone(), 1, 0), (gone.clone(), 0, 0), (c.clone(), 0, 0)];
+    say_places(&ws, "references", true, &places, cx);
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    fs::remove_file(&gone).unwrap();
+
+    // It is said, and no tab is opened on a file that is not there.
+    cx.simulate_keystrokes("] q");
+    assert_eq!(
+        message(&ws, cx),
+        "2 of 3 references: gone.rs is no longer there"
+    );
+    assert_eq!(active_file(&ws, cx), Some(a.clone()));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(active_file(&ws, cx), Some(c));
+    assert_eq!(message(&ws, cx), "3 of 3 references: see");
+    cx.simulate_keystrokes("[ q");
+    assert_eq!(
+        message(&ws, cx),
+        "2 of 3 references: gone.rs is no longer there"
+    );
+    cx.simulate_keystrokes("[ q");
+    assert_eq!(active_file(&ws, cx), Some(a));
+}
+
+#[gpui::test]
+fn each_window_has_its_own_lists_of_places(cx: &mut TestAppContext) {
+    let a = Project::new(&[("a.txt", "one\ntwo\n")]);
+    let b = Project::new(&[("b.txt", "three\n")]);
+    let list = a.path(".state/projects");
+    let mut windows = open_projects(&[&a, &b], list, cx);
+    let (ws_b, mut cx_b) = windows.pop().unwrap();
+    let (ws_a, mut cx_a) = windows.pop().unwrap();
+    ex_line("e a.txt", &mut cx_a);
+    ex_line("e b.txt", &mut cx_b);
+
+    let file = a.path("a.txt");
+    let places = [(file.clone(), 0, 0), (file, 1, 0)];
+    say_places(&ws_a, "references", true, &places, &mut cx_a);
+    assert_eq!(message(&ws_a, &mut cx_a), "1 of 2 references: one");
+
+    cx_b.simulate_keystrokes("] q");
+    assert_eq!(message(&ws_b, &mut cx_b), "There is no list of places");
+    assert_eq!(active_file(&ws_b, &mut cx_b), Some(b.path("b.txt")));
+    cx_a.simulate_keystrokes("] q");
+    assert_eq!(message(&ws_a, &mut cx_a), "2 of 2 references: two");
+}

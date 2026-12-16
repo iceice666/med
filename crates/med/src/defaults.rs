@@ -58,6 +58,13 @@ pub const EX: &[(&[&str], &str)] = &[
     (&["b#"], "workspace.alternate_tab"),
     (&["tabnew", "tabe", "tabedit", "enew"], "workspace.new_tab"),
     (&["tabo", "tabonly"], "workspace.close_other_tabs"),
+    (&["cn", "cnext"], "locations.next"),
+    (&["cp", "cprevious", "cN", "cNext"], "locations.prev"),
+    (&["cfir", "cfirst", "crew", "crewind"], "locations.first"),
+    (&["cla", "clast"], "locations.last"),
+    (&["cc"], "locations.go"),
+    (&["col", "colder"], "locations.older"),
+    (&["cnew", "cnewer"], "locations.newer"),
 ];
 
 /// What the argument of a command is, for `Tab` to complete it.

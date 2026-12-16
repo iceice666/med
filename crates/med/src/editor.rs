@@ -277,9 +277,12 @@ pub enum EditorEvent {
     },
     /// Places to choose among: the references to a name, its
     /// implementations, the symbols of the file. `what` they are, in the
-    /// plural, for a message.
+    /// plural, for a message. `keep` them as a list to go through one by
+    /// one, which the symbols of a file are not: of those one is chosen,
+    /// and that is all.
     Locations {
         what: &'static str,
+        keep: bool,
         places: Vec<Place>,
     },
     /// Edits a language server asked for, in this file or in others.
@@ -2929,6 +2932,7 @@ impl Editor {
                 }
                 cx.emit(EditorEvent::Locations {
                     what: "places the hint names",
+                    keep: false,
                     places,
                 });
             }
@@ -4383,6 +4387,7 @@ impl Editor {
             },
             _ => cx.emit(EditorEvent::Locations {
                 what,
+                keep: true,
                 places: found
                     .into_iter()
                     .map(|location| Place {
@@ -4656,6 +4661,7 @@ impl Editor {
                 } else {
                     cx.emit(EditorEvent::Locations {
                         what: "references",
+                        keep: true,
                         places: locations
                             .into_iter()
                             .map(|location| Place {
@@ -4688,7 +4694,11 @@ impl Editor {
                 Ok(places) if places.is_empty() => {
                     cx.emit(EditorEvent::Message(format!("No {what} found")))
                 }
-                Ok(places) => cx.emit(EditorEvent::Locations { what, places }),
+                Ok(places) => cx.emit(EditorEvent::Locations {
+                    what,
+                    keep: true,
+                    places,
+                }),
                 Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
             })
             .ok();
@@ -4714,7 +4724,11 @@ impl Editor {
                 Ok(places) if places.is_empty() => {
                     cx.emit(EditorEvent::Message(format!("No {what} found")))
                 }
-                Ok(places) => cx.emit(EditorEvent::Locations { what, places }),
+                Ok(places) => cx.emit(EditorEvent::Locations {
+                    what,
+                    keep: true,
+                    places,
+                }),
                 Err(error) => cx.emit(EditorEvent::Message(format!("{error:#}"))),
             })
             .ok();
@@ -4745,6 +4759,7 @@ impl Editor {
                 } else {
                     cx.emit(EditorEvent::Locations {
                         what: "symbols",
+                        keep: false,
                         places,
                     });
                 }
@@ -4830,6 +4845,7 @@ impl Editor {
             )),
             false => cx.emit(EditorEvent::Locations {
                 what: "related places",
+                keep: true,
                 places,
             }),
         }
