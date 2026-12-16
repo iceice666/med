@@ -15513,6 +15513,235 @@ fn the_picker_runs_a_command(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn programs_list_the_tabs_of_the_window(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n"), ("sub/b.txt", "b\n"), ("c.txt", "c\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_here(&ws, source, cx);
+    let a = project.path("a.txt").display().to_string();
+
+    // All a program is told of a tab.
+    assert_eq!(
+        eval("(tabs)", cx),
+        format!(
+            "((:pane 0 :tab 0 :shown true :focused true :path {a:?} :file \"a.txt\" \
+             :scratch nil :terminal nil :panel nil :title \"a.txt\" :modified false :used 0))"
+        )
+    );
+
+    // In the order of the tabs, each with how long ago it had the keys:
+    // none since for the one being edited.
+    let used = "(map (fn (tab) (list (get tab :file) (get tab :used))) (tabs))";
+    ex_line("e sub/b.txt", cx);
+    ex_line("e c.txt", cx);
+    assert_eq!(
+        eval(used, cx),
+        r#"(("a.txt" 2) ("sub/b.txt" 1) ("c.txt" 0))"#
+    );
+    cx.simulate_keystrokes("g t");
+    assert_eq!(
+        eval(used, cx),
+        r#"(("a.txt" 0) ("sub/b.txt" 2) ("c.txt" 1))"#
+    );
+
+    // Another pane: which pane and which tab of it, whether its pane
+    // shows it, and whether it is the one being edited.
+    let where_ = "(map (fn (tab)
+                         (list (get tab :pane) (get tab :tab) (get tab :title)
+                               (get tab :shown) (get tab :focused) (get tab :used)))
+                       (tabs))";
+    eval(r#"(run "workspace.split_right")"#, cx);
+    assert_eq!(
+        eval(where_, cx),
+        r#"((0 0 "a.txt" true false 1) (0 1 "b.txt" false false 3) (0 2 "c.txt" false false 2) (1 0 "[No Name]" true true 0))"#
+    );
+    // A program at work in another pane does not use its tabs.
+    eval(r#"(with-pane 0 (fn () (run "workspace.next_tab")))"#, cx);
+    assert_eq!(
+        eval(where_, cx),
+        r#"((0 0 "a.txt" false false 1) (0 1 "b.txt" true false 3) (0 2 "c.txt" false false 2) (1 0 "[No Name]" true true 0))"#
+    );
+
+    // Text of a program's, a terminal, and changes not written.
+    cx.simulate_keystrokes("i x escape");
+    eval(r#"(open-scratch "notes" "hi")"#, cx);
+    eval(r#"(open-terminal "cat" nil :split nil)"#, cx);
+    assert_eq!(
+        eval(
+            "(map (fn (tab)
+                    (list (get tab :title) (get tab :path) (get tab :scratch)
+                          (not (not (get tab :terminal))) (get tab :modified) (get tab :used)))
+                  (filter (fn (tab) (= (get tab :pane) 1)) (tabs)))",
+            cx
+        ),
+        r#"(("[No Name]" nil nil false true 2) ("notes" nil "notes" false false 1) ("cat" nil nil true false 0))"#
+    );
+    assert_eq!(
+        eval(
+            "(= (get (first (filter (fn (tab) (get tab :terminal)) (tabs))) :terminal)
+                (get (first (terminals)) :id))",
+            cx
+        ),
+        "true"
+    );
+
+    // A tab shown by its pane and its place in it gets the keys.
+    assert_eq!(eval("(show-tab 0 2)", cx), "true");
+    assert_eq!(active_file(&ws, cx), Some(project.path("c.txt")));
+    cx.simulate_keystrokes("shift-g");
+    assert_eq!(cursor(&ws, cx), (1, 1));
+    assert_eq!(
+        eval(
+            "(map (fn (tab) (get tab :title))
+                  (filter (fn (tab) (< (get tab :used) 2)) (tabs)))",
+            cx
+        ),
+        r#"("c.txt" "cat")"#
+    );
+    assert_eq!(eval("(show-tab 1 1)", cx), "true");
+    assert_eq!(text(&ws, cx), "hi\n");
+    // There is no such pane, or no such tab of it.
+    assert_eq!(
+        eval("(list (show-tab 2 0) (show-tab 0 3) (show-tab -1 0))", cx),
+        "(false false false)"
+    );
+    assert_eq!(text(&ws, cx), "hi\n");
+
+    // A tab closed is no longer there, and those after it are one less.
+    eval(r#"(run "workspace.close_tab!")"#, cx);
+    assert_eq!(
+        eval(
+            "(map (fn (tab) (list (get tab :title) (get tab :used))) (filter (fn (tab) (= (get tab :pane) 1)) (tabs)))",
+            cx
+        ),
+        r#"(("[No Name]" 2) ("cat" 0))"#
+    );
+}
+
+#[gpui::test]
+fn the_picker_goes_to_a_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n"), ("sub/b.txt", "b\n"), ("c.txt", "c\n")]);
+    let (ws, cx) = open_with(&[PICKER], &project, &["a.txt"], cx);
+    let rows = |cx: &mut VisualTestContext| {
+        lisp(
+            "(map (fn (row) (list (get row :label) (get row :detail))) (picker-items))",
+            cx,
+        )
+    };
+    ex_line("e sub/b.txt", cx);
+    ex_line("e c.txt", cx);
+
+    // The tab used last is first, the one being edited last: each as
+    // it is called, then where its file is.
+    cx.simulate_keystrokes("space ,");
+    cx.run_until_parked();
+    assert_eq!(lisp("(picker-source-name)", cx), "tabs");
+    assert_eq!(rows(cx), r#"(("b.txt" "sub") ("a.txt" "") ("c.txt" ""))"#);
+    // Enter at once is the tab before this one, and again the way back.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!shown("picker", cx));
+    assert_eq!(active_file(&ws, cx), Some(project.path("sub/b.txt")));
+    cx.simulate_keystrokes("space , enter");
+    cx.run_until_parked();
+    assert_eq!(active_file(&ws, cx), Some(project.path("c.txt")));
+    // The keys are the editor's.
+    cx.simulate_keystrokes("i x escape");
+    assert_eq!(text(&ws, cx), "xc\n");
+
+    // A tab of another pane, with changes not written: found by a few
+    // letters, and its pane gets the keys.
+    let panes = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let infos = ws.pane_infos(cx).into_iter();
+            infos.map(|info| info.focused).collect::<Vec<_>>()
+        })
+    };
+    eval_here(&ws, r#"(run "workspace.split_right")"#, cx);
+    assert_eq!(panes(cx), [false, true]);
+    cx.simulate_keystrokes("space ,");
+    cx.run_until_parked();
+    assert_eq!(
+        rows(cx),
+        r#"(("● c.txt" "") ("b.txt" "sub") ("a.txt" "") ("[No Name]" ""))"#
+    );
+    cx.simulate_input("sb");
+    cx.run_until_parked();
+    assert_eq!(rows(cx), r#"(("b.txt" "sub"))"#);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(panes(cx), [true, false]);
+    assert_eq!(active_file(&ws, cx), Some(project.path("sub/b.txt")));
+}
+
+#[gpui::test]
+fn the_files_found_start_with_those_used_last(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        ("b.txt", "b\n"),
+        ("sub/c.txt", "c\n"),
+        ("sub/d.txt", "d\n"),
+        ("e.txt", "e\n"),
+    ]);
+    let (ws, cx) = open_with(&[PICKER], &project, &["sub/d.txt"], cx);
+    let rows = |cx: &mut VisualTestContext| {
+        lisp(
+            "(map (fn (row) (str (get row :detail) \"/\" (get row :label))) (picker-items))",
+            cx,
+        )
+    };
+
+    // One tab, the one being edited: the files as they are.
+    cx.simulate_keystrokes("space f");
+    cx.run_until_parked();
+    assert_eq!(
+        rows(cx),
+        r#"("/a.txt" "/b.txt" "/e.txt" "sub/c.txt" "sub/d.txt")"#
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // The files of the other tabs come first, the one used last before
+    // the others; the file being edited is where it was.
+    ex_line("e b.txt", cx);
+    ex_line("e sub/c.txt", cx);
+    ex_line("e a.txt", cx);
+    eval_here(&ws, r#"(open-scratch "notes" "hi")"#, cx);
+    cx.simulate_keystrokes("g T");
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.txt")));
+    cx.simulate_keystrokes("space f");
+    cx.run_until_parked();
+    assert_eq!(
+        rows(cx),
+        r#"("sub/c.txt" "/b.txt" "sub/d.txt" "/a.txt" "/e.txt")"#
+    );
+    // Enter at once opens the one used last, at its tab.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(active_file(&ws, cx), Some(project.path("sub/c.txt")));
+    assert_eq!(tab_titles(&ws, cx).len(), 5);
+
+    // Once something is typed, the files are those it fits best.
+    cx.simulate_keystrokes("space f");
+    cx.run_until_parked();
+    assert_eq!(
+        rows(cx),
+        r#"("/a.txt" "/b.txt" "sub/d.txt" "/e.txt" "sub/c.txt")"#
+    );
+    cx.simulate_input("txt");
+    cx.run_until_parked();
+    assert_eq!(
+        rows(cx),
+        r#"("/a.txt" "/b.txt" "/e.txt" "sub/c.txt" "sub/d.txt")"#
+    );
+    cx.simulate_keystrokes("backspace backspace backspace");
+    cx.run_until_parked();
+    assert_eq!(
+        rows(cx),
+        r#"("/a.txt" "/b.txt" "sub/d.txt" "/e.txt" "sub/c.txt")"#
+    );
+}
+
+#[gpui::test]
 fn the_picker_goes_back_to_what_it_was_on(cx: &mut TestAppContext) {
     let project = Project::new(&[
         ("a.txt", "foo one\nfoo two\nfoo three\nfoo four\n"),

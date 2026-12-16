@@ -43,6 +43,10 @@ pub struct Workspace {
     /// The pane the keys go to, as an index into `panes`.
     focused: usize,
     next_pane: PaneId,
+    /// How many times a tab was given the keys, and for each tab what
+    /// that count was when it last was: the greater, the later.
+    uses: u64,
+    used: HashMap<EntityId, u64>,
     /// The views of the panels, made as each is first drawn or asked for.
     user_panels: HashMap<SharedString, Entity<PanelView>>,
     /// The branch the project is on, for the status bar.
@@ -247,6 +251,16 @@ impl Item {
         }
     }
 
+    /// What tells the tab from every other, whatever mode its terminal
+    /// is in.
+    fn id(&self) -> EntityId {
+        match self {
+            Item::Editor(editor) => editor.entity_id(),
+            Item::Terminal { view, .. } => view.entity_id(),
+            Item::Panel(view) => view.entity_id(),
+        }
+    }
+
     /// Give it the keys. A panel's go on to its input, if it has one,
     /// unless it has them already: a click in another of its inputs keeps
     /// them there.
@@ -288,6 +302,28 @@ pub(crate) struct PaneInfo {
     pub terminal: Option<u64>,
     /// The tab of a panel it shows, by its number.
     pub panel: Option<u64>,
+}
+
+/// What a program is told of a tab: see `(tabs)`.
+pub(crate) struct TabInfo {
+    /// Which pane it is in, from the top left, and which tab of it, both
+    /// from 0.
+    pub pane: usize,
+    pub tab: usize,
+    /// It is the tab its pane shows.
+    pub shown: bool,
+    /// It is the tab being edited.
+    pub focused: bool,
+    pub path: Option<PathBuf>,
+    /// The path from the project's root.
+    pub file: Option<String>,
+    pub scratch: Option<SharedString>,
+    pub terminal: Option<u64>,
+    pub panel: Option<u64>,
+    pub title: String,
+    pub modified: bool,
+    /// How many tabs had the keys after it last had them.
+    pub used: usize,
 }
 
 /// What a program is told of a panel's tab: see `(panel-tabs)`.
@@ -511,6 +547,8 @@ impl Workspace {
             jump_index: 0,
             places: Places::default(),
             seen: None,
+            uses: 0,
+            used: HashMap::new(),
             entered: 0,
             keeps_session: session,
             session_shape: None,
@@ -1221,6 +1259,12 @@ impl Workspace {
         pane.active = index.min(pane.tabs.len() - 1);
         let item = pane.tabs[pane.active].clone();
         pane.show(&item);
+        // A program at work in another pane does not use its tabs: the
+        // keys go back to where they were.
+        if self.entered == 0 {
+            self.uses += 1;
+            self.used.insert(item.id(), self.uses);
+        }
         item.focus(window, cx);
         window.set_window_title(&self.title(cx));
         self.editor_changed(window, cx);
@@ -2651,6 +2695,69 @@ impl Workspace {
             .collect()
     }
 
+    /// Every tab of every pane, from the top left: `(tabs)`.
+    pub(crate) fn tab_infos(&self, cx: &App) -> Vec<TabInfo> {
+        let order = self.layout.panes();
+        let panes = order.iter().filter_map(|id| self.pane_index(*id));
+        let mut infos = Vec::new();
+        let mut stamps = Vec::new();
+        for (nth, index) in panes.enumerate() {
+            let pane = &self.panes[index];
+            for (tab, item) in pane.tabs.iter().enumerate() {
+                // A file or a program's text: not a terminal's copy.
+                let editor = match item {
+                    Item::Editor(editor) => Some(editor.read(cx)),
+                    _ => None,
+                };
+                let path = editor.and_then(|e| e.path.clone());
+                let shown = tab == pane.active;
+                stamps.push(self.used.get(&item.id()).copied().unwrap_or(0));
+                infos.push(TabInfo {
+                    pane: nth,
+                    tab,
+                    shown,
+                    focused: shown && index == self.focused,
+                    file: path.as_deref().map(|path| self.relative(path)),
+                    path,
+                    scratch: editor.and_then(|e| e.scratch.as_ref().map(|s| s.name.clone())),
+                    terminal: item.terminal().map(terminal_id),
+                    panel: item.panel().map(panel_tab_id),
+                    title: item.title(cx),
+                    modified: editor.is_some_and(Editor::is_dirty),
+                    used: 0,
+                });
+            }
+        }
+        // The last used first; those never used after, as they are.
+        let mut by_use: Vec<usize> = (0..infos.len()).collect();
+        by_use.sort_by_key(|at| std::cmp::Reverse(stamps[*at]));
+        for (used, at) in by_use.into_iter().enumerate() {
+            infos[at].used = used;
+        }
+        infos
+    }
+
+    /// Show the tab `tab` of the `nth` pane from the top left, both from
+    /// 0, and give it the keys: `(show-tab)`. False if there is none.
+    pub(crate) fn show_tab(
+        &mut self,
+        nth: usize,
+        tab: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pane = self.layout.panes().get(nth).copied();
+        let Some(pane) = pane.and_then(|id| self.pane_index(id)) else {
+            return false;
+        };
+        if tab >= self.panes[pane].tabs.len() {
+            return false;
+        }
+        self.focused = pane;
+        self.activate(tab, window, cx);
+        true
+    }
+
     /// The tab being edited, if it is a panel's: `(panel-tab)`.
     pub(crate) fn active_panel_tab(&self, cx: &App) -> Option<PanelTabInfo> {
         PanelTabInfo::of(self.active_item()?.panel()?, cx)
@@ -2818,6 +2925,7 @@ impl Workspace {
             self.note_places(editor, cx);
         }
         item.close(cx);
+        self.used.remove(&item.id());
         if let Some(tab) = item.panel().and_then(|view| PanelTabInfo::of(view, cx)) {
             let args = vec![
                 med_lisp::Value::from(tab.id as i64),

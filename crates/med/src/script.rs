@@ -2888,6 +2888,61 @@ fn define_functions(interp: &mut Interp) {
         )))
     });
 
+    // (tabs): every tab of the window, in every pane from the top left,
+    // shown or not: (:pane :tab :shown :focused :path :file :scratch
+    // :terminal :panel :title :modified :used). `:pane` is which pane it
+    // is in, as `with-pane` counts them, and `:tab` which tab of that
+    // pane, both from 0. `:shown` is whether its pane shows it, and
+    // `:focused` whether it is the tab being edited. `:path`, `:scratch`,
+    // `:terminal` and `:panel` are as `panes` has them, `:file` the path
+    // from the project's root, `:title` what the tab is called. `:used`
+    // is how many tabs had the keys since it last had them: 0 for the
+    // tab being edited, 1 for the one before it.
+    interp.define_native("tabs", 0, |call, _| {
+        let cx = app(call)?;
+        let infos = origin(cx).and_then(|origin| {
+            let read = |workspace: &Workspace, cx: &App| workspace.tab_infos(cx);
+            origin.workspace.read_with(cx, read).ok()
+        });
+        let text = |text: Option<String>| text.map_or(Value::Nil, Value::from);
+        let number = |number: Option<u64>| number.map_or(Value::Nil, |id| Value::from(id as i64));
+        Ok(Value::list(infos.unwrap_or_default().into_iter().map(
+            |info| {
+                crate::host::record([
+                    ("pane", Value::from(info.pane as i64)),
+                    ("tab", Value::from(info.tab as i64)),
+                    ("shown", Value::Bool(info.shown)),
+                    ("focused", Value::Bool(info.focused)),
+                    (
+                        "path",
+                        text(info.path.map(|path| path.display().to_string())),
+                    ),
+                    ("file", text(info.file)),
+                    ("scratch", text(info.scratch.map(|name| name.to_string()))),
+                    ("terminal", number(info.terminal)),
+                    ("panel", number(info.panel)),
+                    ("title", Value::from(info.title)),
+                    ("modified", Value::Bool(info.modified)),
+                    ("used", Value::from(info.used as i64)),
+                ])
+            },
+        )))
+    });
+
+    // (show-tab pane tab): show that tab of that pane, as `tabs` numbers
+    // them, and give it the keys. False if there is no such tab.
+    interp.define_native("show-tab", 2, |call, args| {
+        let (pane, tab) = (args[0].as_int()?, args[1].as_int()?);
+        let (Ok(pane), Ok(tab)) = (usize::try_from(pane), usize::try_from(tab)) else {
+            return Ok(Value::Bool(false));
+        };
+        let cx = app(call)?;
+        let shown = in_workspace(cx, |workspace, window, cx| {
+            workspace.show_tab(pane, tab, window, cx)
+        });
+        Ok(Value::Bool(shown.unwrap_or(false)))
+    });
+
     // (scratch-tabs): every tab of text `open-scratch` made, in every
     // pane from the top left, shown or not: (:name :modified :text).
     interp.define_native("scratch-tabs", 0, |call, _| {
