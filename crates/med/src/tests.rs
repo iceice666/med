@@ -15073,7 +15073,17 @@ fn a_program_adds_what_the_picker_picks_from(cx: &mut TestAppContext) {
     assert_eq!(lisp("(picker-source-name)", cx), "fruit");
     assert_eq!(labels(cx), r#"("Apple" "pear" "grape")"#);
 
-    // What is typed narrows the rows, by their labels and their details.
+    // What is typed narrows the rows to those with its letters, in that
+    // order, in the label or the detail: next to each other or not.
+    cx.simulate_input("gp");
+    cx.run_until_parked();
+    assert_eq!(labels(cx), r#"("grape")"#);
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert_eq!(labels(cx), r#"("pear" "grape")"#);
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert_eq!(labels(cx), r#"("Apple" "pear" "grape")"#);
     cx.simulate_input("red");
     cx.run_until_parked();
     assert_eq!(labels(cx), r#"("Apple" "grape")"#);
@@ -15238,6 +15248,336 @@ fn the_picker_drops_rows_that_come_too_late(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-g");
     cx.run_until_parked();
     assert_eq!(labels(cx), r#"("a.txt")"#);
+}
+
+#[gpui::test]
+fn a_few_letters_find_rows_by_what_is_in_them(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    let (_ws, cx) = open(&project, &["a.txt"], cx);
+    lisp(
+        r#"(def rows (list (list :label "workspace.split" :detail "Split the pane" :n 1)
+                           (list :label "workspace.save" :detail "Write the file" :n 2)
+                           (list :label "window.close" :n 3)))
+           (defn found (query limit fields)
+             (map (fn (row) (get row :n)) (fuzzy query rows limit fields)))"#,
+        cx,
+    );
+    // A row is found by what is after one name in it, and given whole.
+    assert_eq!(
+        lisp(r#"(fuzzy "wsave" rows 10 :label)"#, cx),
+        r#"((:label "workspace.save" :detail "Write the file" :n 2))"#
+    );
+    // By what is after either of two names: both words are to be found.
+    assert_eq!(lisp(r#"(found "file" 10 :label)"#, cx), "nil");
+    assert_eq!(lisp(r#"(found "file" 10 '(:label :detail))"#, cx), "(2)");
+    assert_eq!(
+        lisp(r#"(found "save file" 10 '(:label :detail))"#, cx),
+        "(2)"
+    );
+    assert_eq!(
+        lisp(r#"(found "split file" 10 '(:label :detail))"#, cx),
+        "nil"
+    );
+    // A row without that name is only not found.
+    assert_eq!(lisp(r#"(found "pane" 10 :detail)"#, cx), "(1)");
+    // Those that fit as well stay in their order, and nothing typed is
+    // the first few as they are.
+    assert_eq!(lisp(r#"(found "workspace" 10 :label)"#, cx), "(1 2)");
+    assert_eq!(lisp(r#"(found "" 2 :label)"#, cx), "(1 2)");
+    assert_eq!(lisp(r#"(found "w" 1 :label)"#, cx).len(), 3);
+    // Texts are found as before, as paths.
+    assert_eq!(
+        lisp(
+            r#"(fuzzy "snl" '("src/main.rs" "src/nested/lib.rs") 10)"#,
+            cx
+        ),
+        r#"("src/nested/lib.rs")"#
+    );
+    for (wrong, said) in [
+        (
+            r#"(fuzzy "a" '("text") 10 :label)"#,
+            "rows that go name, value",
+        ),
+        (r#"(fuzzy "a" rows 10 nil)"#, "the names of what to look in"),
+        (r#"(fuzzy "a" rows 10)"#, "a string"),
+    ] {
+        let error = cx.update(|_, cx| crate::script::eval(wrong, cx));
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains(said), "{wrong}: {error}");
+    }
+}
+
+#[gpui::test]
+fn the_picker_goes_back_to_what_it_was_on(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "foo one\nfoo two\nfoo three\nfoo four\n"),
+        ("b.txt", "b\n"),
+        ("sub/b.txt", "b\n"),
+    ]);
+    let (ws, cx) = open_with(&[PICKER], &project, &["a.txt"], cx);
+    lisp(
+        r#"(def asked nil)
+           (picker-source 'pairs
+             :search (fn (query give)
+                       (set! asked (cons query asked))
+                       (give (list (list :label (str query " 1"))
+                                   (list :label (str query " 2"))))))
+           (picker-source 'never
+             :search (fn (query give) (set! asked (cons query asked))))"#,
+        cx,
+    );
+    // What it picks from, what is typed, the row selected, how many rows
+    // there are and whether it still looks for more.
+    let on = |cx: &mut VisualTestContext| {
+        lisp(
+            "(list (picker-source-name) (picker-query) picker-selected
+                   (length (picker-items)) picker-busy)",
+            cx,
+        )
+    };
+    let details = |cx: &mut VisualTestContext| {
+        lisp("(map (fn (item) (get item :detail)) (picker-items))", cx)
+    };
+
+    // There is nothing to go back to yet.
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert!(!shown("picker", cx));
+    assert_eq!(message(&ws, cx), "No picker to go back to");
+
+    // A search, put away with the third line it found selected.
+    cx.simulate_keystrokes("space /");
+    cx.run_until_parked();
+    cx.simulate_input("foo");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-n ctrl-n");
+    cx.run_until_parked();
+    assert_eq!(on(cx), r#"(search "foo" 2 4 false)"#);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!shown("picker", cx));
+
+    // Gone back to, it is as it was, at once: a search waits a moment
+    // before it looks, and this did not.
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert!(shown("picker", cx));
+    assert_eq!(on(cx), r#"(search "foo" 2 4 false)"#);
+    assert_eq!(lisp("(get (picker-item) :detail)", cx), "\"a.txt:3\"");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(cursor(&ws, cx), (3, 1));
+
+    // A row chosen is as good as the picker put away. What is typed now
+    // goes after what was typed, and is looked for.
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert_eq!(on(cx), r#"(search "foo" 2 4 false)"#);
+    cx.simulate_input(" t");
+    cx.run_until_parked();
+    assert_eq!(on(cx), r#"(search "foo t" 2 4 true)"#);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(on(cx), r#"(search "foo t" 0 2 false)"#);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // A source that looks is not asked again for what it found.
+    ex_line("picker.pairs", cx);
+    cx.simulate_input("ab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-n escape");
+    cx.run_until_parked();
+    assert_eq!(lisp("asked", cx), r#"("ab" "a" "")"#);
+    ex_line("picker.resume", cx);
+    assert_eq!(on(cx), r#"(pairs "ab" 1 2 false)"#);
+    assert_eq!(lisp("(get (picker-item) :label)", cx), "\"ab 2\"");
+    assert_eq!(lisp("asked", cx), r#"("ab" "a" "")"#);
+    cx.simulate_input("c");
+    cx.run_until_parked();
+    assert_eq!(lisp("(first asked)", cx), "\"abc\"");
+    assert_eq!(on(cx), r#"(pairs "abc" 0 2 false)"#);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    // Unless it was put away before it had found anything.
+    ex_line("picker.never", cx);
+    cx.simulate_input("q");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    lisp("(set! asked nil)", cx);
+    ex_line("picker.resume", cx);
+    assert_eq!(on(cx), r#"(never "q" 0 0 true)"#);
+    assert_eq!(lisp("asked", cx), r#"("q")"#);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // A source that gives every row gives them again: a file made since
+    // is there, and the row selected is the one that was, wherever it is
+    // now.
+    cx.simulate_keystrokes("space f");
+    cx.run_until_parked();
+    cx.simulate_input("b");
+    cx.run_until_parked();
+    assert_eq!(details(cx), r#"("" "sub")"#);
+    cx.simulate_keystrokes("ctrl-n escape");
+    cx.run_until_parked();
+    fs::write(project.path("b"), "b\n").unwrap();
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert_eq!(
+        lisp("(map (fn (item) (get item :label)) (picker-items))", cx),
+        r#"("b" "b.txt" "b.txt")"#
+    );
+    assert_eq!(on(cx), r#"(files "b" 2 3 false)"#);
+    assert_eq!(lisp("(get (picker-item) :detail)", cx), "\"sub\"");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // The list of projects is not gone back to: the files are.
+    cx.simulate_keystrokes("space p");
+    cx.run_until_parked();
+    assert_eq!(lisp("(picker-source-name)", cx), "projects");
+    cx.simulate_input("zz");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert_eq!(on(cx), r#"(files "b" 2 3 false)"#);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // A row that is no longer there: the first one is selected.
+    fs::remove_file(project.path("sub/b.txt")).unwrap();
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert_eq!(on(cx), r#"(files "b" 0 2 false)"#);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // Opened by its command, a source starts with nothing typed.
+    cx.simulate_keystrokes("space f");
+    cx.run_until_parked();
+    assert_eq!(on(cx), r#"(files "" 0 3 false)"#);
+}
+
+/// Places that are no list to go through, as the symbols of a file are,
+/// are there to go back to; so are those of the list.
+#[gpui::test]
+fn the_picker_goes_back_to_places(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.rs", "one\ntwo\nthree\n"), ("b.rs", "four\n")]);
+    let (ws, cx) = open_with(&[PICKER], &project, &["a.rs"], cx);
+    let labels =
+        |cx: &mut VisualTestContext| lisp("(map (fn (item) (get item :label)) (picker-items))", cx);
+    let places = format!(
+        "(list (list :path {a:?} :file \"a.rs\" :line 1 :col 1 :text \"one\")
+               (list :path {a:?} :file \"a.rs\" :line 3 :col 1 :text \"three\"))",
+        a = project.path("a.rs").display().to_string(),
+    );
+    let places = cx.update(|_, cx| crate::script::eval(&places, cx).unwrap());
+    cx.update(|window, cx| {
+        ws.update(cx, |_, cx| {
+            assert!(crate::script::run_hook(
+                "locations",
+                vec![places],
+                window,
+                cx
+            ));
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(labels(cx), r#"("one" "three")"#);
+    cx.simulate_keystrokes("ctrl-n");
+    cx.run_until_parked();
+    assert_eq!(lisp("picker-selected", cx), "1");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert_eq!(labels(cx), r#"("one" "three")"#);
+    assert_eq!(lisp("picker-selected", cx), "1");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // A list to go through takes their place. Gone back to, the row
+    // selected is the one that was, not the place gone to since: that
+    // one is selected when the places of the list are asked for.
+    say_places(
+        &ws,
+        "references",
+        true,
+        &[
+            (project.path("a.rs"), 0, 0),
+            (project.path("a.rs"), 1, 0),
+            (project.path("b.rs"), 0, 0),
+        ],
+        cx,
+    );
+    cx.run_until_parked();
+    assert_eq!(labels(cx), r#"("one" "two" "four")"#);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("] q ] q");
+    cx.run_until_parked();
+    assert_eq!(message(&ws, cx), "2 of 3 references: two");
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert_eq!(labels(cx), r#"("one" "two" "four")"#);
+    assert_eq!(lisp("picker-selected", cx), "0");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space x");
+    cx.run_until_parked();
+    assert_eq!(labels(cx), r#"("one" "two" "four")"#);
+    assert_eq!(lisp("picker-selected", cx), "1");
+}
+
+#[gpui::test]
+fn each_project_has_its_own_picker_to_go_back_to(cx: &mut TestAppContext) {
+    let a = Project::new(&[("a.txt", "a\n"), ("ab.txt", "a\n")]);
+    let b = Project::new(&[("b.txt", "b\n")]);
+    let state = Project::new(&[]);
+    let mut windows = open_projects(&[&a, &b], state.path("projects"), cx);
+    let (ws_b, mut cx_b) = windows.pop().unwrap();
+    let (ws_a, mut cx_a) = windows.pop().unwrap();
+    assert_eq!(ws_a.read_with(&cx_a, |ws, _| ws.root().to_path_buf()), a.0);
+    lisp(&program(PICKER), &mut cx_a);
+    let on = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        lisp(
+            "(list (picker-source-name) (picker-query)
+                   (map (fn (item) (get item :label)) (picker-items)))",
+            cx,
+        )
+    };
+
+    ex_line("picker.files", &mut cx_a);
+    cx_a.simulate_input("ab");
+    assert_eq!(on(&mut cx_a), r#"(files "ab" ("ab.txt"))"#);
+    cx_a.simulate_keystrokes("escape");
+    cx_a.run_until_parked();
+
+    // The other project's window has had no picker.
+    ex_line("picker.resume", &mut cx_b);
+    assert!(!shown("picker", &mut cx_b));
+    assert_eq!(message(&ws_b, &mut cx_b), "No picker to go back to");
+    ex_line("picker.files", &mut cx_b);
+    cx_b.simulate_input("b");
+    assert_eq!(on(&mut cx_b), r#"(files "b" ("b.txt"))"#);
+    cx_b.simulate_keystrokes("escape");
+    cx_b.run_until_parked();
+
+    // Each goes back to its own.
+    ex_line("picker.resume", &mut cx_a);
+    assert!(shown("picker", &mut cx_a));
+    assert_eq!(on(&mut cx_a), r#"(files "ab" ("ab.txt"))"#);
+    cx_a.simulate_keystrokes("escape");
+    cx_a.run_until_parked();
+    ex_line("picker.resume", &mut cx_b);
+    assert!(shown("picker", &mut cx_b));
+    assert_eq!(on(&mut cx_b), r#"(files "b" ("b.txt"))"#);
 }
 
 #[gpui::test]

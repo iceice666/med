@@ -7,7 +7,7 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -104,6 +104,34 @@ pub fn fuzzy_files(files: &[String], query: &str, limit: usize) -> Vec<String> {
         .collect()
 }
 
+/// Which of `texts` the letters of `query` are found in, in order, best
+/// first: each as its place in the list. The first `limit` of them when
+/// there is no query. Those that fit as well as each other stay in the
+/// order they were given.
+pub fn fuzzy_texts(texts: &[String], query: &str, limit: usize) -> Vec<usize> {
+    if query.trim().is_empty() {
+        return (0..texts.len().min(limit)).collect();
+    }
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut chars = Vec::new();
+    let mut found: Vec<(usize, u32)> = texts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, text)| {
+            let score = pattern.score(Utf32Str::new(text, &mut chars), &mut matcher)?;
+            Some((index, score))
+        })
+        .collect();
+    // This sort keeps equals in their order.
+    found.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+    found
+        .into_iter()
+        .take(limit)
+        .map(|(index, _)| index)
+        .collect()
+}
+
 /// Search file contents under `root`. A query that is not a valid regex is
 /// searched for literally.
 pub fn grep(root: &Path, query: &str, limit: usize, cancel: &AtomicBool) -> Vec<Hit> {
@@ -164,7 +192,7 @@ pub fn grep(root: &Path, query: &str, limit: usize, cancel: &AtomicBool) -> Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::{fuzzy_files, grep, list_dir, walk_files};
+    use super::{fuzzy_files, fuzzy_texts, grep, list_dir, walk_files};
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::AtomicBool;
@@ -239,5 +267,44 @@ mod tests {
         assert_eq!(grep(&dir, "main(", 100, &cancel).len(), 1);
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn texts(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|text| text.to_string()).collect()
+    }
+
+    #[test]
+    fn a_few_letters_find_a_text() {
+        let names = texts(&[
+            "workspace.split_right Split the pane to the right",
+            "window.close Close the window",
+            "workspace.save Write the file",
+            "editor.undo Undo the last change",
+        ]);
+        // The letters need not be next to each other.
+        assert_eq!(fuzzy_texts(&names, "wsave", 10), [2]);
+        // What comes after the name is looked in as well.
+        assert_eq!(fuzzy_texts(&names, "file", 10), [2]);
+        assert_eq!(fuzzy_texts(&names, "undo last", 10), [3]);
+        // Each word typed is to be found: these are in no one text.
+        assert_eq!(fuzzy_texts(&names, "undo write", 10), [0usize; 0]);
+        assert_eq!(fuzzy_texts(&names, "zzz", 10), [0usize; 0]);
+        // A capital typed is to be a capital.
+        assert_eq!(fuzzy_texts(&names, "Close", 10), [1]);
+        assert_eq!(fuzzy_texts(&names, "CLOSE", 10), [0usize; 0]);
+    }
+
+    #[test]
+    fn texts_that_fit_as_well_keep_their_order() {
+        let names = texts(&["b.one", "a.one", "d.two", "c.one"]);
+        // Nothing typed: the first few, as they were given.
+        assert_eq!(fuzzy_texts(&names, "", 10), [0, 1, 2, 3]);
+        assert_eq!(fuzzy_texts(&names, "  ", 2), [0, 1]);
+        // Neither the shorter nor the first by the alphabet goes first.
+        assert_eq!(fuzzy_texts(&names, "one", 10), [0, 1, 3]);
+        assert_eq!(fuzzy_texts(&names, "one", 2), [0, 1]);
+        // The one that fits better does.
+        let names = texts(&["zonxe", "money", "one"]);
+        assert_eq!(fuzzy_texts(&names, "one", 10)[0], 2);
     }
 }

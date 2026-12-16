@@ -30,6 +30,7 @@
 //!
 //! (walk-files (fn (files) ...))   ; every file, as a path from the root
 //! (fuzzy "mnrs" files 100)        ; the ones a few letters mean, best first
+//! (fuzzy "wsave" rows 100 '(:label :detail))  ; rows, by what those are
 //! (grep "needle" 500 (fn (places) ...))   ; ((:path :file :line :col :text)...)
 //! (workspace-symbols "name" 500 (fn (places) ...))  ; the same, :text the symbol
 //! (structural-search "$x$.unwrap()" 'rust 500 (fn (places) ...))
@@ -218,6 +219,32 @@ fn count(name: &str, value: &Value) -> Result<usize, Error> {
         Value::Int(count) if *count >= 0 => Ok(*count as usize),
         other => Err(wrong(name, "a count", other)),
     }
+}
+
+/// What `fuzzy` looks in of a row: the values after the names `fields`,
+/// with a space between them.
+fn row_text(row: &Value, fields: &[Value]) -> Result<String, Error> {
+    if !matches!(row, Value::Nil | Value::Pair(_)) {
+        return Err(wrong("fuzzy", "rows that go name, value", row));
+    }
+    let mut text = String::new();
+    for field in fields {
+        let mut items = row.iter();
+        while let Some(name) = items.next() {
+            let value = items.next();
+            if name != field {
+                continue;
+            }
+            if let Some(value) = value.filter(|value| !value.is_nil()) {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&value.display());
+            }
+            break;
+        }
+    }
+    Ok(text)
 }
 
 /// The project of the window the program was started from.
@@ -553,16 +580,38 @@ pub(crate) fn define_functions(interp: &mut Interp) {
     });
 
     // (fuzzy query list limit): the texts of the list the query's letters
-    // are found in, in order, best first.
-    interp.define_native("fuzzy", 3, |_, args| {
+    // are found in, in order, best first. The texts are taken as paths:
+    // letters in the name of the file count for more.
+    //
+    // (fuzzy query rows limit fields): the rows the query's letters are
+    // found in, each row a list that goes name, value. `fields` is the
+    // name, or the names, of what is looked in. Rows that fit as well as
+    // each other stay in their order.
+    interp.define_native("fuzzy", Arity::between(3, 4), |_, args| {
         let query = args[0].as_str()?;
-        let texts = args[1]
-            .to_vec()?
+        let items = args[1].to_vec()?;
+        let limit = count("fuzzy", &args[2])?;
+        let Some(fields) = args.get(3) else {
+            let texts = items
+                .iter()
+                .map(|text| text.as_str().map(str::to_string))
+                .collect::<Result<Vec<_>, _>>()?;
+            let found = search::fuzzy_files(&texts, query, limit);
+            return Ok(Value::list(found.into_iter().map(Value::from)));
+        };
+        let fields = match fields {
+            Value::Nil => return Err(wrong("fuzzy", "the names of what to look in", fields)),
+            Value::Pair(_) => fields.to_vec()?,
+            one => vec![one.clone()],
+        };
+        let texts = items
             .iter()
-            .map(|text| text.as_str().map(str::to_string))
+            .map(|row| row_text(row, &fields))
             .collect::<Result<Vec<_>, _>>()?;
-        let found = search::fuzzy_files(&texts, query, count("fuzzy", &args[2])?);
-        Ok(Value::list(found.into_iter().map(Value::from)))
+        let found = search::fuzzy_texts(&texts, query, limit);
+        Ok(Value::list(
+            found.into_iter().map(|index| items[index].clone()),
+        ))
     });
 
     // (grep query limit function): the lines of the project's files that

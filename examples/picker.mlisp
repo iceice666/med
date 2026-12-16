@@ -19,6 +19,10 @@
 ; servers say of every file, the errors first. ctrl-q in the picker
 ; makes the list the rows on show, when they are places, as the lines a
 ; search found are, and goes to the one selected.
+;
+; space ' goes back to the picker as it was when it was put away: what it
+; picked from, what was typed and the row selected. Each project has its
+; own.
 
 (module picker
   :description "A picker for files, lines, symbols and projects, and what other programs list"
@@ -39,9 +43,11 @@
 ;
 ;   :load     (fn (give) ...), called when the picker opens: it gives
 ;             every row there is, now or later, and the picker narrows
-;             them to what is typed. (give rows true) is for rows to
-;             show while the rest are still looked for. A row with
-;             :selected is the one selected until something is typed.
+;             them to what is typed: the rows with those letters in the
+;             label or the detail, in that order, the best first.
+;             (give rows true) is for rows to show while the rest are
+;             still looked for. A row with :selected is the one selected
+;             until something is typed.
 ;   :search   (fn (query give) ...), called when what is typed changes:
 ;             it gives the rows for that.
 ;
@@ -50,10 +56,15 @@
 ; one with :project opens that project and one with :path that file, at
 ; its :line and :col; :placeholder, shown in the empty input;
 ; :min-query, how much is typed before :search is called; :order,
-; 'place-first for the detail before the label; and :match, (fn (query
+; 'place-first for the detail before the label; :match, (fn (query
 ; given limit) ...), for a source that narrows what :load gave to rows
-; itself. Rows given after the picker was put away, or shows something
-; else, are dropped.
+; itself; and :keep false, for a source that space ' is not to go back
+; to. Rows given after the picker was put away, or shows something else,
+; are dropped.
+;
+; Gone back to, a source with :load gives its rows again, and the row
+; selected is the one of the same label and detail; what a :search found
+; is shown as it was, and looked for again once something is typed.
 
 (def picker-sources nil)   ; every source, each (:name :load :search ...)
 (def picker-current nil)   ; the one picked from
@@ -64,6 +75,9 @@
 (def picker-busy false)    ; still looking
 (def picker-run 0)         ; how many times the picker was opened
 (def picker-ask 0)         ; and how many times it looked for rows
+(def picker-wanted nil)    ; the row to select once it is given: gone back to
+(def picker-kept nil)      ; what each project's picker was on last:
+                           ; ((root (:source :typed :row ...))...)
 
 (def picker-limit 500)     ; no more rows than this
 (def picker-row 26)        ; how tall a row is
@@ -76,17 +90,46 @@
   (set! picker-selected 0)
   (set! picker-busy false))
 
-(defn picker-matches? (item needle)
-  (or (contains? (lowercase (get item :label)) needle)
-      (contains? (lowercase (or (get item :detail) "")) needle)))
-
-; The rows of what a source's :load gave that the query asks for.
+; The rows of what a source's :load gave that the query asks for: every
+; one, in the order given, when nothing is typed.
 (defn picker-match (source query given)
   (let ((match (get source :match)))
-    (if match
-        (match query given picker-limit)
-        (let ((needle (lowercase query)))
-          (filter (fn (item) (picker-matches? item needle)) given)))))
+    (cond
+      (match (match query given picker-limit))
+      ((= (trim query) "") given)
+      (true (fuzzy query given picker-limit '(:label :detail))))))
+
+(defn picker-item () (nth picker-selected picker-shown))
+
+(defn picker-same? (row other)
+  (and (= (get row :label) (get other :label))
+       (= (get row :detail) (get other :detail))))
+
+; The row to start on: the one wanted, when the picker is gone back to;
+; or, with nothing typed, the one the source says is selected.
+(defn picker-start-row ()
+  (or (and picker-wanted
+           (find-index (fn (row) (picker-same? row picker-wanted)) picker-shown))
+      (and (= picker-typed "")
+           (find-index (fn (row) (get row :selected)) picker-shown))
+      0))
+
+; Keep what the picker is on, to go back to: each project has its own.
+(defn picker-remember ()
+  (unless (= (get picker-current :keep) false)
+    (let ((root (project-root)))
+      (set! picker-kept
+            (cons (list root
+                        (list :source (get picker-current :name)
+                              :typed picker-typed
+                              :row (picker-item)
+                              :selected picker-selected
+                              :busy picker-busy
+                              ; What a search found, not to look again.
+                              :shown (when (get picker-current :search)
+                                       picker-shown)))
+                  (filter (fn (kept) (not (= (first kept) root)))
+                          picker-kept))))))
 
 ; What a source gives its rows to. They are dropped if the picker was
 ; opened again since, was put away, or (of a :search) looked again.
@@ -100,13 +143,11 @@
           (if search
               (picker-show items)
               (do (set! picker-loaded items)
-                  (picker-show (picker-match picker-current picker-typed items))
-                  (when (= picker-typed "")
-                    (set! picker-selected
-                          (or (find-index (fn (row) (get row :selected)) picker-shown)
-                              0)))))
+                  (picker-show (picker-match picker-current picker-typed items))))
+          (set! picker-selected (picker-start-row))
           (when (first more)
-            (set! picker-busy true)))))))
+            (set! picker-busy true))
+          (picker-remember))))))
 
 ; Make the rows what the query asks for.
 (defn picker-update ()
@@ -124,30 +165,52 @@
 (defn picker-find (name)
   (first (filter (fn (source) (= (get source :name) name)) picker-sources)))
 
+; Pick from `source`, with `typed` in the input. `kept` is what the
+; picker was on when it was put away, when it is gone back to.
+(defn picker-start (source typed kept)
+  (set! picker-run (+ picker-run 1))
+  (set! picker-current source)
+  (set! picker-typed typed)
+  (set! picker-loaded nil)
+  (set! picker-shown nil)
+  (set! picker-wanted (get kept :row))
+  (set-input 'picker 'query typed)
+  (focus-panel 'picker)
+  (if (and kept (get source :search) (not (get kept :busy)))
+      ; What the search found, as it was.
+      (do (set! picker-ask (+ picker-ask 1))
+          (picker-show (get kept :shown))
+          (set! picker-selected (get kept :selected)))
+      (picker-update))
+  (let ((loader (get source :load)))
+    (when loader
+      (set! picker-busy true)
+      (loader (picker-giver false))))
+  (picker-remember))
+
 ; Open the picker on the source called `name`, as picker.<name> does.
 (defn picker-open (name)
   (let ((source (picker-find name)))
     (unless source
       (error (str "picker-open: there is no source called " name)))
-    (set! picker-run (+ picker-run 1))
-    (set! picker-current source)
-    (set! picker-typed "")
-    (set! picker-loaded nil)
-    (set! picker-shown nil)
-    (set-input 'picker 'query "")
-    (focus-panel 'picker)
-    (picker-update)
-    (let ((loader (get source :load)))
-      (when loader
-        (set! picker-busy true)
-        (loader (picker-giver false))))))
+    (picker-start source "" nil)))
+
+; Open the picker as this project's was when it was put away.
+(defn picker-resume ()
+  (let ((root (project-root)))
+    (let ((kept (nth 1 (first (filter (fn (kept) (= (first kept) root))
+                                      picker-kept)))))
+      (let ((source (and kept (picker-find (get kept :source)))))
+        (if source
+            (picker-start source (get kept :typed) kept)
+            (message "No picker to go back to"))))))
 
 (defn picker-close ()
   (hide-panel 'picker))
 
-; The row selected, the rows on show, what is typed and the name of the
-; source: for a source's own commands, bound in the table `picker`.
-(defn picker-item () (nth picker-selected picker-shown))
+; The row selected (picker-item, above), the rows on show, what is typed
+; and the name of the source: for a source's own commands, bound in the
+; table `picker`.
 (defn picker-items () picker-shown)
 (defn picker-query () picker-typed)
 (defn picker-source-name () (get picker-current :name))
@@ -155,7 +218,9 @@
 (defn picker-move (delta)
   (let ((count (length picker-shown)))
     (when (> count 0)
-      (set! picker-selected (mod (+ picker-selected delta) count)))))
+      (set! picker-selected (mod (+ picker-selected delta) count))
+      (set! picker-wanted nil)
+      (picker-remember))))
 
 ; Go to what is selected.
 (defn picker-confirm ()
@@ -201,8 +266,12 @@
         (input 'query :grow true
                :placeholder (or (get picker-current :placeholder) "Filter…")
                :on-change (fn (text)
-                            (set! picker-typed text)
-                            (picker-update))
+                            ; Not what the picker put there itself.
+                            (unless (= text picker-typed)
+                              (set! picker-typed text)
+                              (set! picker-wanted nil)
+                              (picker-update)
+                              (picker-remember)))
                :on-submit (fn (text) (picker-confirm)))
         (text (if picker-busy
                   "searching…"
@@ -232,12 +301,15 @@
 (defcommand "picker.up" "Select the previous row" (fn () (picker-move -1)))
 (defcommand "picker.confirm" "Go to what is selected" picker-confirm)
 (defcommand "picker.close" "Put the picker away" picker-close)
+(defcommand "picker.resume" "Go back to the picker as it was when it was put away"
+  picker-resume)
 
 ; ---- what is picked from
 
 (def picker-files nil)      ; every file of a project, as a path from its root
 (def picker-files-root nil) ; and the root they are of
-(def picker-places nil)     ; places to choose among that are no list to go through
+(def picker-places nil)     ; places to choose among that are no list to go through,
+(def picker-places-root nil) ; and the project they are of
 
 ; A file: its name, then where it is.
 (defn picker-file-item (file)
@@ -303,6 +375,7 @@
 (picker-source 'projects
   :description "Open a project opened before, in a window of its own"
   :placeholder "Open project…"
+  :keep false
   :load (fn (give)
           (let ((root (project-root)))
             (give (map picker-project-item
@@ -321,22 +394,29 @@
                                  (list :selected
                                        (and (get place :index)
                                             (= (get place :index) (get kept :index))))))
-                       (or picker-places (get kept :places)))))))
+                       (or (and (= (project-root) picker-places-root) picker-places)
+                           (get kept :places)))))))
+
+; Choose among `places`, or with none among those of the list being gone
+; through. The places stay, for the picker to go back to them.
+(defn picker-choose (places)
+  (set! picker-places places)
+  (set! picker-places-root (project-root))
+  (picker-open 'locations))
 
 (defcommand "picker.locations" "Choose among the places of the list being gone through"
   (fn ()
     (if (locations)
-        (picker-open 'locations)
+        (picker-choose nil)
         (message "There is no list of places"))))
 
 ; The references to a name, its implementations, the symbols of the file:
 ; places to choose among. Those with an :index are a list to go through,
-; and the picker shows that list; the others are for this once.
+; and the picker shows that list; the others are no list, and are chosen
+; among until other places are.
 (add-hook 'locations
   (fn (places)
-    (set! picker-places (unless (get (first places) :index) places))
-    (picker-open 'locations)
-    (set! picker-places nil)))
+    (picker-choose (unless (get (first places) :index) places))))
 
 (defn picker-severity? (severity)
   (fn (place) (= (get place :severity) severity)))
@@ -354,7 +434,7 @@
                                   (not (member? (get place :severity) '(error warning))))
                                 found))
                 :title "diagnostics" :replace true)
-              (picker-open 'locations))))))
+              (picker-choose nil))))))
 
 (defn picker-place? (row)
   (and (get row :path) (get row :line)))
@@ -395,6 +475,7 @@
 (bind 'normal "<Space>p" "picker.projects")
 (bind 'normal "<Space>x" "picker.locations")
 (bind 'normal "<Space>X" "picker.diagnostics")
+(bind 'normal "<Space>'" "picker.resume")
 (bind 'app "cmd-p" "picker.files")
 (bind 'app "cmd-shift-f" "picker.search")
 (bind 'app "cmd-t" "picker.symbols")
