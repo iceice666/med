@@ -74,7 +74,7 @@
 | `:order` | `'name-first`（名稱在前，後面是灰色的說明，預設）或 `'place-first`（位置在前，後面是那一行的文字） |
 | `:keep` | `false` 的話不算是「上一次的 picker」（D4），預設 `true` |
 
-一列是 `(:label :detail ...)`，其他欄位是來源自己的，原樣交給 `:confirm`。
+一列是 `(:label :detail ...)`，其他欄位是來源自己的，原樣交給 `:confirm`。`:load` 交的列裡有 `:selected` 是真的那一列，在還沒打字前是選著的（`location-list.md` 的 M3 加的）。
 
 `give` 交回來時，如果 picker 已經關了、換了來源、換了視窗，或（`:search` 的）打的字已經不是當時的，就丟掉。這個檢查現在每個來源各寫一次，以後 picker 做一次。
 

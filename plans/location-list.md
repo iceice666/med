@@ -244,7 +244,7 @@ place_anchors: Vec<PlaceAnchor>,   // { list: u64, item: usize, offset: usize }
 
 - [x] **M1 清單和指令**：`places.rs`；`Workspace.places`；`EditorEvent::Locations` 的 `keep`；七個指令和 `EX` 表；`keys.mlisp` 的 `]q` `[q` `]Q` `[Q`。位置還不跟著文字移動。測試 1–6、8、14、15、16。做完這一步，沒有 picker 也能走完所有參照。和 D1 寫的不同的地方：`step` 回傳 `Option<Step>`（`Moved`、`First`、`Last`），由 `Workspace` 讀 `current()` 拿到位置；`push` 和 `replace` 回傳被丟掉的清單的 id；`PlaceItem.extra` 留到 M3；`replace` 要到 M3 才有人呼叫。沒有位置的結果不會存成清單。
 - [x] **M2 跟著文字移動**：`place_anchors`、`after_change`、開檔關檔的交接、`reload_if_changed`、`utf16`。測試 9、10、11、17。和 D2 寫的不同的地方：從硬碟重讀時，`set_text` 只改頭尾之間不一樣的那一段，所以只有落在那一段裡面的位置留在原本的行和欄，在它後面的位置照樣跟著文字走。開著的檔案只在關分頁時把位置寫回 `PlaceItem`，走到某一個時直接讀 anchor；M3 的 `(locations)` 要先對每個開著的檔案呼叫 `note_places`。測試 17 還沒有 `(locations)`，改成直接看 `PlaceItem`。沒存檔就關掉的檔案，寫回去的是沒存檔時的位置。
-- [ ] **M3 給程式的 API 和 picker**：`set-locations`、`locations`、`location-go`、`locations-changed`、hook 的 `:index`；picker 的 `picker.locations`、`picker.diagnostics`、`<C-q>`。測試 7、12、13、18、20。
+- [x] **M3 給程式的 API 和 picker**：`set-locations`、`locations`、`location-go`、`locations-changed`、hook 的 `:index`；picker 的 `picker.locations`、`picker.diagnostics`、`<C-q>`。測試 7、12、13、18、20。做的時候定下來的細節：`<C-q>` 的指令叫 `picker.keep`，任何來源只要畫面上每一列都有 `:path` 和 `:line` 就能用，不只是搜尋；清單的名稱是「grep 打的字」，其他來源是「來源名稱 打的字」。`picker.locations` 只顯示留下來的清單，hook 給的、沒留下來的位置（檔案的符號）只顯示那一次。來源交的列有 `:selected` 時，還沒打字前選在那一列，`picker.locations` 用它選在現在的位置。語言伺服器給的位置，檔案沒開著時在放進清單當下就照硬碟上那一行把欄換成字元的，所以 `(locations)` 給的欄都是字元的。在 picker 裡選了清單的一個位置之後，`]q` 從那一個接著走。`set-locations` 會略過位置裡的 `:file` 和 `:index`，讀回來時重新算。**還沒做**：D7 說要在真的 GUI 裡確認 `ctrl-q` 到得了 picker，這次只有測試裡模擬的按鍵，留到 M5 的實測。
 - [ ] **M4 `make.mlisp`**：D8。測試 19。
 - [ ] **M5 文件與實測**：`docs/` 和 README 的兩個語言版本；§5 最後一段的 GUI 實測。
 
