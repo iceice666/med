@@ -80,11 +80,11 @@
 
 git 和 dired 的分頁不是每幀重跑的 layout：它們是在資料變了時由程式呼叫 `render-view`（git）或 `open-scratch`（dired）畫一次。
 
-| 項目 | 全部 | 其中 Lisp 的部分 |
+| 項目 | 全部 | 其中 Lisp 的部分（只量了這一個函式） |
 |---|---|---|
-| `git-render`，列 100 個 commit | 3.9 ms | `git-layout` 1.1 ms（29%） |
-| `git-render`，列 310 個 commit | 10.2 ms | `git-layout` 2.2 ms（22%） |
-| `dired-render`，`crates/med/src`（44 項） | 1.8 ms | `dired-text` 0.5 ms（28%） |
+| `git-render`，列 100 個 commit | 3.9 ms | 只算 `git-layout`：1.1 ms（29%） |
+| `git-render`，列 310 個 commit | 10.2 ms | 只算 `git-layout`：2.2 ms（22%） |
+| `dired-render`，`crates/med/src`（44 項） | 1.8 ms | 只算 `dired-text`：0.5 ms（28%）。`dired-decorate` 也是 Lisp（每一項跑一圈 `while`），M0 沒有分開量，所以 dired 的 Lisp 比例是低估的 |
 | 六個範例整個再跑一次（讀加執行，像啟動時） | 4.4 ms | 幾乎全是 |
 
 結論：
@@ -97,10 +97,10 @@ git 和 dired 的分頁不是每幀重跑的 layout：它們是在資料變了�
 
 | 項目 | M0 | M5 |
 |---|---|---|
-| `git-layout`，100 個 commit | 1.07 ms | 0.89 ms（−17%） |
-| `git-layout`，全部的 commit | 2.25 ms（310 個） | 1.66 ms（323 個，−26%） |
+| 只算 `git-layout`，100 個 commit | 1.07 ms | 0.89 ms（−17%） |
+| 只算 `git-layout`，全部的 commit | 2.25 ms（310 個） | 1.66 ms（323 個，−26%） |
 | `git-render` 全部，100 個 / 全部的 commit | 3.9 / 10.2 ms | 3.6 / 10.0 ms |
-| `dired-text` | 0.51 ms | 0.48 ms |
+| 只算 `dired-text` | 0.51 ms | 0.48 ms |
 | `dired-render` 全部 | 1.8 ms | 1.2 ms |
 | tree 的列（21 列，551 步） | 0.040 ms | 0.027 ms |
 | which-key（628 步） | 0.055 ms | 0.036 ms |
@@ -108,7 +108,7 @@ git 和 dired 的分頁不是每幀重跑的 layout：它們是在資料變了�
 
 - bench 上求值器快了一倍左右（`fib 25` 55.6 → 28.1 ms，`while` 127 → 56 ms），真實的程式只快兩到三成五：它們的時間大多花在 host 的函式（`get`、`str`、`regex-match`、`highlight`）和做出新的 list，這些 M1–M3 沒有碰。
 - 啟動（六個範例再跑一次）沒有變：時間在 reader 和定義命令、綁按鍵這些 host 的函式。這份規劃沒有去量它是哪一個。
-- `dired-render` 少了 0.6 ms，但 Lisp 的部分只少了 0.03 ms，差別在 host 那邊；原因沒有查。
+- `dired-render` 少了 0.6 ms，`dired-text` 只少了 0.03 ms。另一段 Lisp `dired-decorate` M0 沒有分開量，M5 單獨跑它是 1.18 ms，比整個 `dired-render` 還多（單獨跑時它和 host 的 `decorate` 做的事可能和在 `dired-render` 裡不一樣），所以拆不出這 0.6 ms 是 Lisp 還是 host 省下的。不管是哪邊，dired 是按了才畫，1.2 ms 夠快，D7、Q3 的決定不變。
 - Lisp 在 git 分頁的重畫裡從兩到三成降到一成七到兩成五。剩下的成本在 `render-view`，要再快就是另一份規劃（§1）。D7 和 Q3 維持不做。
 
 ## 3. 設計決定

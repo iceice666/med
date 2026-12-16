@@ -3273,6 +3273,11 @@ fn measure_example_panels(cx: &mut TestAppContext) {
         &format!("(dired-text {dir})"),
         cx,
     );
+    timed(
+        "  dired-decorate alone (Lisp and decorate)",
+        &format!("(dired-decorate {dir})"),
+        cx,
+    );
     eval_here(&ws, "(run \"workspace.close_tab\")", cx);
 
     cx.simulate_keystrokes("g");
