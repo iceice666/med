@@ -1,0 +1,244 @@
+# Tree-sitter injection 規劃
+
+> 狀態：草案（2026-12-16）。各 milestone 在 §6 的清單中，完成一個勾一個。
+> 設計問題 Q1–Q4 已經確認，見 §7；其他決定見 §3。
+
+## 1. 目標與不做的事
+
+**目標**
+
+- 一個檔案裡的另一種語言照它自己的語法上色：Markdown 的程式碼區塊（` ```rust `）、HTML 的 `<script>` 和 `<style>`、Svelte 和 Astro 的各個區塊、Markdown 開頭的 YAML/TOML。
+- Markdown 段落裡的強調、行內程式碼、連結有顏色。現在只有標題和清單符號有。
+- 可以一層包一層：Markdown 裡的 HTML 區塊裡的 `<script>`。
+- 語法樹的其他用途在內嵌的程式碼裡也能用：`af` / `if`、`]f`、`]x` 擴大選取、flash 的 `S`、fold、sticky scroll。
+- `gc` 用游標所在那段程式碼的註解符號：Markdown 裡的 Rust 區塊用 `//`。
+- 沒有內嵌語言的檔案，速度和行為都不變。
+
+**不做（至少第一版不做）**
+
+- 在背景解析。照舊在 UI 的執行緒上同步解析，用上限擋住太大的情況（D5）。
+- 內嵌的程式碼有自己的 tab 寬度、自動補括號、語言伺服器。`buffer-language` 還是檔案的語言。
+- structural search 找內嵌的程式碼。它自己另外解析檔案，只認檔案的語言。
+- 每個語言各一份的節點名稱表。`FUNCTIONS`、`TYPES` 照舊是全部語言共用的。
+- 補上沒有 highlights 的語言（見 §2 最後一點）。那是另一件事。
+- `locals` query（照變數的範圍上色）。
+
+## 2. 現況
+
+- 一個 buffer 一棵樹、一種語言。`Syntax`（`syntax.rs:360`）有 `grammar`、`parser`、`tree`、`version`、`reparsed`；`Grammar`（`syntax.rs:284`）只有 `language` 和一個 highlights 的 `query`。`Editor` 有一個 `syntax` 和一個 `lang`（`editor.rs:643`、`634`）。
+- 文法的來源有兩個（`load_grammar`，`syntax.rs:289`）：`own_grammar`（`syntax.rs:184`）是 med 自己相依的 17 個；其他的從 gpui-component 的 `LanguageRegistry` 用名稱拿，只取 `config.language` 和 `config.highlights`（`syntax.rs:293`）。
+- gpui-component 0.9.1 的 `LanguageConfig` 其實還有 `injections`、`injection_languages`、`locals` 三個欄位，med 沒有拿。它自己附了 markdown、html、rust、javascript（typescript 也用）、zig、php 的 `injections.scm`，elixir、lua、astro、svelte 用文法套件的。
+  - markdown 的：`fenced_code_block` 用 info string 當語言；`html_block` 是 html；`minus_metadata` 是 yaml、`plus_metadata` 是 toml；`(inline)` 是 `markdown_inline`，而且是 `injection.combined`。
+  - html 的：`script_element` 的 `raw_text` 是 javascript，`style_element` 的是 css。
+- med 自己那 17 個裡，套件有匯出 injections query 的是 nix、haskell、elm、dockerfile（`tree-sitter-containerfile`）。
+- gpui-component 也有一個做了 injection 的 `SyntaxHighlighter`（有層數、大小、每次 20ms 的上限），Markdown 預覽裡的程式碼區塊就是它上色的。med 的編輯器沒有用它（Q1）。
+- 上色（`Syntax::captures`，`syntax.rs:554`）：對畫面上的行跑 highlights query，給回 `Capture { range, index }`，`range` 是 byte，`index` 是這個文法的 query 裡第幾個 capture 名稱。排序是開頭在前、外層在前，後畫的蓋掉先畫的。沒有快取，每次畫都重跑。
+- `Editor::layout_frame`（`editor.rs:6695` 一帶）每一幀用 `capture_names()` 做出一個照 `index` 查的樣式表，語言伺服器的 semantic token 接在這個表後面。所以 `index` 現在是「一個文法裡的編號」。
+- 重新解析（`Syntax::update`，`syntax.rs:524`）：對每個 `Edit` 做 `tree.edit`，再用舊的樹增量解析。同步、在 UI 的執行緒上、沒有時間或大小的上限。`after_change`（`editor.rs:4125`）每次編輯都呼叫。
+- Markdown 現在的樣子：只解析 block 的文法。程式碼區塊整塊是 `text.literal`，裡面的 `code_fence_content` 被標成 `@none`，所以程式碼沒有任何語法顏色。inline 的文法（`markdown_inline`）從來沒有被解析，所以段落裡的強調、行內程式碼、連結都沒有顏色。HTML 區塊也沒有。
+- 用到樹的其他地方都是拿那一棵樹：
+  - 文字物件和移動：`impl med_vim::SyntaxTree for Syntax`（`syntax.rs:831`），三個函式 `object`、`enclosing`、`neighbor`（trait 在 `med-vim/src/vim.rs:172`）。
+  - fold：`Syntax::folds`（`syntax.rs:628`），走整棵樹。
+  - sticky scroll：`Syntax::scopes`（`syntax.rs:589`）。
+  - Lisp 的 `(highlight text language)`（`script.rs:3008`）：建一個暫時的 `Syntax` 再 `captures`。
+- 不用樹的：`gc` 用 `Lang.line_comment`（`vim.rs:3532`），一個 buffer 一個值；縮排看上一行最後一個字元。
+- structural search（`structural.rs`）自己另外解析，不碰 `Syntax`。
+- tree-sitter 是 0.26.13，而且要跟 gpui-component 的文法用的版本一樣（`crates/med/Cargo.toml` 的註解）。
+- 測試的寫法（`syntax.rs:914` 的 `names_at`、`1030` 的 `painted`）：給一段文字和裡面的一小段，問它被標成什麼。`every_language_has_a_working_grammar`（`syntax.rs:942`）走過 `LANGS` 的每一個。
+- 順便發現的：gpui-component 給 swift、csharp、graphql、proto、cmake 的 highlights 是空字串，med 編出一個什麼都不符合的 query，所以這五種語言現在應該完全沒有顏色。這是讀程式碼得到的結論，還沒有實際開檔案確認，也不在這份規劃裡修。
+
+## 3. 設計決定
+
+### D1. `Syntax` 多一串 layer
+
+不換掉 med 自己的 `Syntax`（Q1），在它上面加：
+
+```rust
+struct Grammar {
+    language: tree_sitter::Language,
+    query: Query,
+    /// 這個語言裡哪些地方是別的語言。
+    injections: Option<Query>,
+}
+
+/// 內嵌在別的語言裡的一段（或幾段）程式碼，有它自己的樹。
+struct Layer {
+    grammar: Arc<Grammar>,
+    /// 語言的名稱，給 `language_at` 用；不是 med 認得的檔案語言時是 None。
+    lang: Option<&'static LangInfo>,
+    parser: Parser,
+    tree: Tree,
+    /// 它在檔案裡佔的範圍，照順序。combined 的有好幾段。
+    ranges: Vec<tree_sitter::Range>,
+    /// 在哪一層裡面：0 是直接在檔案的語言裡。
+    depth: u8,
+    /// 它是從上一層的哪個 layer 找出來的（None 是從主要的樹）。
+    parent: Option<usize>,
+}
+
+pub struct Syntax {
+    // 現有的欄位…
+    layers: Vec<Layer>,
+    /// 每個用到的文法的 capture 名稱接在一起（D3）。
+    names: Vec<&'static str>,
+}
+```
+
+`layers` 照 `ranges` 的開頭排，同一個地方外層在前。
+
+### D2. 找出內嵌的地方
+
+每次主要的樹解析完，對它跑 `injections` query。照 tree-sitter 的慣例讀：
+
+- `@injection.content`：內容的節點。
+- 語言：`@injection.language` 節點的文字，或 pattern 上的 `(#set! injection.language "x")`。
+- `(#set! injection.combined)`：這個 pattern 找到的所有內容接成一個 layer，用 `set_included_ranges` 一次解析。Markdown 的 inline 是這樣：整個檔案的段落是一個 `markdown_inline` 的 layer。
+- `(#set! injection.include-children)`：內容包括節點的子節點。沒有的話，子節點佔的地方要從範圍裡挖掉。
+- 內容是空的就跳過。
+
+語言的名稱怎麼找到文法，依序：
+
+1. 轉成小寫，去掉頭尾的空白；Markdown 的 info string 只取第一個詞（` ```rust,ignore ` 是 `rust`）。
+2. `lang_named`（包括 `deflanguage` 定義的）。
+3. 當成副檔名：`lang_for_path("x.<名稱>")`。所以 `rs`、`py`、`js`、`ts`、`sh`、`yml`、`md` 不用另外列表。
+4. 一小張別名表給剩下的：`shell`、`zsh`、`console` 是 bash，`c++` 是 cpp，`jsonc` 是 json，`golang` 是 go，`viml` 沒有。
+5. 直接用名稱問 `LanguageRegistry`：`markdown_inline` 這種不是檔案語言的文法走這裡。
+6. 都找不到：沒有 layer，那一段照舊。
+
+每個新的 layer 解析完之後，如果它的文法也有 `injections`，就對它的樹再跑一次，最多三層（`depth` 0、1、2）。
+
+### D3. 上色
+
+- `captures(buf, range)` 除了主要的樹，也對範圍碰到的每個 layer 跑它自己的 highlights query。
+- `Capture.index` 改成編在 `Syntax.names` 裡的編號：每個用到的文法各佔一段，文法第一次被用到時把它的 capture 名稱接到 `names` 後面。`capture_names()` 給回 `names`。`Editor::layout_frame` 每一幀都是從 `capture_names()` 重做樣式表、semantic token 接在後面，所以它那邊不用改。
+- 排序多一個最前面的鍵：`depth`。外層的先畫，內嵌的後畫蓋上去。所以 Markdown 的 `text.literal` 在底下，Rust 的顏色在上面；內嵌的程式碼沒有標到的地方（空白、沒有 capture 的符號）露出外層的樣式。
+- `@none` 照舊沒有樣式。
+- layer 的 capture 只取落在它的 `ranges` 裡面的。
+
+### D4. 編輯之後
+
+`Syntax::update` 裡，主要的樹增量解析完之後：
+
+1. 每個 layer 的樹也做同樣的 `tree.edit`，它的 `ranges` 用 `Edit` 移到新的位置。
+2. 對主要的樹重跑 injections query，得到新的一組（語言、範圍）。
+3. 跟舊的 layer 配對：語言一樣、而且移過之後的範圍有重疊的，就是同一個。配到的用舊的樹增量解析（範圍換成新的）；沒配到的舊 layer 丟掉；沒配到的新範圍從頭解析。
+4. 內嵌的 layer 再照 D2 往下一層做同樣的事。
+
+沒有 `injections` 的文法在第 2 步就結束，跟現在一樣快。
+
+`ensure_current`（整個重新解析）也把 layer 全部重做。
+
+第 2 步是對整棵樹跑 query。之後可以只看 `changed_ranges`，但第一版先量再說（M2）。
+
+### D5. 上限
+
+同步解析，所以要有上限，超過的部分就不當成內嵌（照舊沒有顏色），而且不報錯：
+
+| 上限 | 值 |
+| --- | --- |
+| 一個 buffer 的 layer 數 | 512 |
+| 一個 layer 的大小 | 512 KiB |
+| 層數 | 3 |
+| 語言名稱的長度 | 64 byte |
+
+值是照 gpui-component 的 `SyntaxHighlighter` 訂的。超過 layer 數時，留下檔案前面的。
+
+M2 要量：med 自己的 `README.md`、`CHANGELOG.md`、`docs/lisp.md`，以及一個做出來的一萬行、五百個程式碼區塊的 Markdown，每打一個字 `update` 花多久。目標是跟現在同一個檔案比，多出來的時間在 1ms 以內；做不到就先做第 2 步的 `changed_ranges`。
+
+### D6. 語法樹的其他用途
+
+一個共用的函式：
+
+```rust
+/// 包含這個 byte 的樹，最裡面的在前，最後是主要的樹。
+fn trees_at(&self, byte: usize) -> impl Iterator<Item = (&Tree, Option<&Layer>)>;
+/// 這個 byte 所在的語言：最裡面那個 med 認得的 layer 的，沒有就是檔案的。
+pub fn language_at(&self, byte: usize) -> Option<&'static LangInfo>;
+```
+
+- **文字物件**（`object`）：先在最裡面的樹找；找不到（程式碼區塊裡游標不在任何函式裡）就往外一層找。
+- **擴大選取**（`enclosing`，`]x` 和 flash 的 `S`）：最裡面的樹裡包住選取的節點，由小到大；到了那棵樹的根之後，接著是外層的樹裡包住這個 layer 的節點。所以在 Markdown 的 Rust 區塊裡一路擴大是：運算式、敘述、函式、整段程式碼、程式碼區塊、章節。
+- **下一個、上一個**（`neighbor`，`]f` `[f` `]t` `]a` `]c`）：主要的樹和每個 layer 裡的都算，照位置排在一起。
+- **fold**：主要的樹的，加上每個 layer 裡的（除了 combined 的 layer，它的節點跨好幾段，折起來沒有意義）。同一行開頭的只留最外面的，跟現在的規則一樣。
+- **sticky scroll**（`scopes`）：最裡面的樹裡的範圍，再接外層的。Svelte 的 `<script>` 裡的函式會停在上面。
+- **`gc`**：`med_vim::SyntaxTree` 多一個函式 `fn line_comment_at(&mut self, buf: &Buffer, pos: usize) -> Option<String>`，由 `language_at` 的 `line_comment` 回答。`toggle_comment` 先問它（用範圍第一行第一個不是空白的位置），沒有 layer 時用 `Lang.line_comment`。範圍跨了兩種語言時用第一行的。
+- **Lisp**：新的 `(language-at [line column])`，給那個位置的語言名稱，沒給位置就是游標；沒有內嵌時跟 `(buffer-language)` 一樣。`(highlight text language)` 用的是 `Syntax::new`，所以自動就有內嵌的顏色，git 分頁裡 Markdown 的 diff 也會有。
+
+### D7. 開哪些語言
+
+`injections` 的來源：
+
+- 從 gpui-component 拿的文法：`config.injections`（不是空字串時）。
+- `own_grammar` 的：套件有匯出的就用（nix、haskell、elm、dockerfile）。
+
+不是每一個都值得開。M1 先只開 **markdown** 和 **html**，M3 開 **svelte**、**astro**、**php**。其他的（rust、javascript、typescript、zig、lua、elixir、nix、haskell、elm、dockerfile）在 M5 一個一個看它的 query 實際上內嵌了什麼再決定（Q2）：例如 rust 的可能是把巨集的引數再當成 Rust 解析，一個檔案有幾百個巨集呼叫時會撞到 layer 數的上限。
+
+開或不開寫在 `Grammar` 載入的地方：一張「這些語言用它的 injections」的清單。
+
+新的選項 `injections`（預設 `true`，分頁可以有自己的）：`false` 時完全不找內嵌，跟現在一樣。
+
+## 4. 影響的檔案
+
+| 檔案 | 改什麼 |
+| --- | --- |
+| `crates/med/src/syntax.rs` | `Grammar.injections`；`Layer`；找內嵌和語言名稱（D2）；`captures` 和 `names`（D3）；`update`、`ensure_current`（D4）；上限（D5）；`trees_at`、`language_at`；`object`、`enclosing`、`neighbor`、`folds`、`scopes`、`line_comment_at`（D6）；開哪些語言的清單（D7）；測試 |
+| `crates/med-vim/src/vim.rs` | `SyntaxTree::line_comment_at`；`toggle_comment` 先問它 |
+| `crates/med/src/editor.rs` | `injections` 選項關掉時建不找內嵌的 `Syntax`；選項改了之後重建 |
+| `crates/med/src/script.rs` | `injections` 選項（`set-option`、`set-buffer-option`）；`(language-at)` |
+| `crates/med/src/lib.rs` | `Settings.injections` |
+| `crates/med/src/tests.rs` | 見 §5 |
+| `docs/keys.md`、`docs/lisp.md`（含 zh-TW）、兩份 README | 選項、`language-at`、內嵌的程式碼裡文字物件和 `gc` 怎麼算 |
+
+`med-core` 不動。不加新的相依套件。
+
+## 5. 測試
+
+`syntax.rs`，照 `names_at` 和 `painted` 的寫法：
+
+1. Markdown 的 ` ```rust ` 區塊裡 `fn` 是 `keyword`；` ```rs `、` ```rust,ignore `、` ```Rust ` 也是；` ```nope ` 和沒有 info string 的照舊沒有顏色、不出錯。
+2. HTML 的 `<script>` 裡 `const` 是 `keyword`，`<style>` 裡的屬性名稱有它的 capture。
+3. Markdown 段落裡的 `*強調*`、`` `code` ``、`[連結](url)` 各有 inline 文法的 capture；跨好幾個段落也對（combined）。
+4. Markdown 開頭的 `---` YAML 區塊裡的鍵有顏色。
+5. 一層包一層：Markdown 的 HTML 區塊裡的 `<script>` 裡的 `const`。第四層不解析。
+6. 外層的樣式在底下：程式碼區塊裡沒有 capture 的地方是 `text.literal`；圍欄的符號還是 `punctuation.delimiter`。
+7. 編輯之後：在程式碼區塊裡打字，顏色跟著；把 ` ```rust ` 改成 ` ```python `，區塊換一種語言；刪掉結尾的圍欄，後面的文字變成程式碼；在區塊上面加十行，區塊裡的顏色位置還是對的。每一步都跟「同樣的文字從頭建一個 `Syntax`」的結果比，要一模一樣。
+8. 多 byte 的文字：程式碼區塊前面和裡面都有中文字時，範圍還是對的。
+9. 上限：513 個程式碼區塊時前 512 個有 layer；一個超過 512 KiB 的區塊沒有 layer；都不 panic。
+10. `language_at`：區塊裡是 `rust`，外面是 `markdown`，圍欄那一行是 `markdown`。
+11. `object`：Markdown 的 Rust 區塊裡 `af` 是那個函式；游標在區塊裡但不在函式裡時找不到（不會選到整份文件）。
+12. `enclosing`：從區塊裡的識別字一路擴大，會經過函式、`code_fence_content`、`fenced_code_block`、`section`。
+13. `neighbor`：`]f` 從文件開頭依序走到每個區塊裡的函式。
+14. `folds`：HTML 的 `<script>` 裡的函式可以折；Markdown 的 inline layer 沒有多出 fold。
+15. `scopes`：Svelte 的 `<script>` 裡，函式的第一行在範圍裡。
+16. `every_language_has_a_working_grammar` 照常通過；另外一個新的測試走過 D7 清單裡的每個語言，確認它的 injections query 編得過。
+17. 沒有 injections 的語言（rust 在 M1 時）：`layers` 是空的，`captures` 的結果跟改之前一樣。
+
+`med-vim/src/tests.rs`：
+
+18. `toggle_comment` 在 `line_comment_at` 給 `//` 時用 `//`，給 `None` 時用 `Lang.line_comment`。
+
+`crates/med/src/tests.rs`：
+
+19. Markdown 檔案裡，游標在 Rust 區塊，`gcc` 加上 `// `；在區塊外面，Markdown 沒有行註解，`gcc` 照舊什麼都不做。
+20. `(language-at)` 在區塊裡是 `"rust"`，`(buffer-language)` 還是 `"markdown"`。
+21. `(set-buffer-option 'injections false)` 之後區塊裡沒有 Rust 的顏色，設回來又有。
+22. `(highlight "```rust\nfn a() {}\n```" "markdown")` 的結果裡 `fn` 有顏色。
+
+另外在真的 GUI 裡看一次：med 自己的 `README.md` 和 `docs/lisp.md`（很多程式碼區塊）捲動和打字順不順；一個有 `<script>` 和 `<style>` 的 HTML；一個 Svelte 檔案；深色和淺色的佈景主題下，程式碼區塊的底色和文字顏色疊起來好不好讀。
+
+## 6. Milestones
+
+- [ ] **M1 找出內嵌並上色**：`Grammar.injections`、`Layer`、D2（不含 combined 和多層）、D3。只開 markdown 和 html。編輯之後先整個重做 layer（不增量）。測試 1、2、6、8、10、17。做完這一步，Markdown 的程式碼區塊和 HTML 的 script、style 就有顏色了。
+- [ ] **M2 增量和上限**：D4、D5，以及 D5 說的量測，把數字記在這份文件裡。測試 7、9。
+- [ ] **M3 combined 和多層**：Markdown 的 inline、開頭的 YAML/TOML、HTML 區塊再往下。開 svelte、astro、php。測試 3、4、5。
+- [ ] **M4 其他用途**：D6 全部。測試 11–15、18、19、20、22。
+- [ ] **M5 其他語言、選項、文件**：D7 剩下的語言一個一個決定（Q2）；`injections` 選項；`docs/` 和 README 的兩個語言版本；§5 最後一段的 GUI 實測。測試 16、21。
+
+## 7. 已確認
+
+四題都照建議決定了（2026-12-16）。
+
+- **Q1** 自己在 `Syntax` 上加 layer，不換成 gpui-component 的 `SyntaxHighlighter`。文字物件、fold、sticky scroll 都要直接拿樹，而且 med 的 buffer 是自己的 rope。
+- **Q2** rust、javascript 這些語言自己的 injections 預設不開，M5 看過每個 query 的內容再一個一個決定。
+- **Q3** 文字物件在最裡面的樹找不到時，往外一層找（D6），跟擴大選取一致。
+- **Q4** `gc` 的範圍跨了兩種語言時，用第一行的語言。
