@@ -237,8 +237,23 @@ async fn scenario(
         }
         Err("rust-analyzer did not answer the rule".to_string())
     };
-    ssr("one() ==>> uno()", false, cx);
-    let everywhere = answered(cx).await?;
+    // While rust-analyzer reads the project again (6), it gives up what it
+    // is asked and says that the content was modified: it is asked again.
+    let ruled = async |rule: &str, selected: bool, cx: &mut AsyncApp| {
+        for _ in 0..50 {
+            ssr(rule, selected, cx);
+            let answer = answered(cx).await?;
+            if !answer.contains("content modified") {
+                return Ok(answer);
+            }
+            println!("    asked again, {rule}: {answer}");
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+        }
+        Err(format!("rust-analyzer gave up the rule {rule} each time"))
+    };
+    let everywhere = ruled("one() ==>> uno()", false, cx).await?;
     let in_main = "main.rs [\"9:19-30 part::uno()\", \"9:19-30 part::uno()\"]";
     let in_part = "part.rs [\"12:19-31 crate::part::uno()\"]";
     if everywhere != format!("edit: {in_main}, {in_part}") {
@@ -253,16 +268,14 @@ async fn scenario(
         editor.press(Key::Char('V'), cx);
         editor.press(Key::Esc, cx);
     });
-    ssr("super::one() ==>> super::uno()", true, cx);
-    let selected = answered(cx).await?;
+    let selected = ruled("super::one() ==>> super::uno()", true, cx).await?;
     if selected != format!("edit: {in_part}") {
         return Err(format!("the rule in the selection came to: {selected}"));
     }
     println!("ok  ssr in the selection: {selected}");
 
     // 9. What is no rule is said to be none, as rust-analyzer words it.
-    ssr("one()", false, cx);
-    let refused = answered(cx).await?;
+    let refused = ruled("one()", false, cx).await?;
     if !refused.starts_with("said: ") || refused.contains("Nothing matches") {
         return Err(format!("what is no rule came to: {refused}"));
     }
