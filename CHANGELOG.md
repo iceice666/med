@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.14](https://github.com/iceice666/med/compare/v0.2.13...v0.2.14) - 2026-12-16
+
+### Added
+
+- *(med/git)* merge a file with conflicts in three panes
+- *(med/git)* let programs read a file's conflicts
+- *(med/hooks)* tell programs when a file is written
+- *(med/git)* show the commits as a log with a graph
+- *(med/git)* let programs read the log graph and a commit's files
+- *(med/git)* commit from a tree of changes with boxes
+- *(med/git)* let programs read a file's changes as one diff
+- *(med/git)* show, stage and put back a change in a file
+- *(med/git)* let programs show and put back changes in a file
+- *(med-git/hunks)* tell the lines a change replaced
+- *(med/git)* show diffs side by side
+- *(med/view)* color parts of a text by syntax and change
+- *(med/git)* show what the cursor is on in a pane beside the tab
+- *(med/git)* lay the git tab and blame out as a view
+- *(med/view)* show a program's layout as a tab's text
+- *(med/editor)* mark spaces, tabs and other blanks
+- *(med/images)* move a zoomed picture by keys and mouse
+- *(med/panel)* move boxes, and tell of scrolls and drags
+- *(med-core/edit)* map places through an edit
+- *(med-git/conflicts)* find conflict blocks and their sides
+- *(med-git/log)* read the log with parents and a graph
+- *(med-git/changes)* read a file's changes as one diff
+- *(med-git/diff)* tell the words a line changed
+- *(med-layout/engine)* lay boxes out on character cells
+
+### Fixed
+
+- *(med/panes)* keep with-pane's changes from the hooks
+- *(med/editor)* show a completion's doc over the line, not beside the list
+- *(med/terminal)* read what a program wrote before it exited ([#17](https://github.com/iceice666/med/pull/17))
+
+### Other
+
+- *(med/lsp)* retry ssr on content modified
+- *(med/editor)* use the buffer's edit map
+- *(repo/plans)* drop the plans that are done
+- *(med/git)* find the stash's line again each time
+- *(med-vim/marks)* use the buffer's edit map
+
 ## [0.2.13](https://github.com/iceice666/med/compare/v0.2.12...v0.2.13) - 2026-12-15
 
 ### Added
