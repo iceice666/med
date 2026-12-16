@@ -15148,9 +15148,11 @@ fn a_program_adds_what_the_picker_picks_from(cx: &mut TestAppContext) {
     cx.simulate_input("gp");
     cx.run_until_parked();
     assert_eq!(labels(cx), r#"("grape")"#);
+    // One with what is typed in its label comes before one with it only
+    // in the detail.
     cx.simulate_keystrokes("backspace");
     cx.run_until_parked();
-    assert_eq!(labels(cx), r#"("pear" "grape")"#);
+    assert_eq!(labels(cx), r#"("grape" "pear")"#);
     cx.simulate_keystrokes("backspace");
     cx.run_until_parked();
     assert_eq!(labels(cx), r#"("Apple" "pear" "grape")"#);
@@ -15538,6 +15540,23 @@ fn the_picker_runs_a_command(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(message(&ws, cx), "hello");
+
+    // A command with what is typed in its name comes before one that
+    // only says it, which is there too.
+    cx.simulate_keystrokes("space :");
+    cx.run_until_parked();
+    cx.simulate_input("split");
+    cx.run_until_parked();
+    assert_eq!(
+        lisp(
+            r#"(list (get (nth 0 (picker-items)) :label) (get (nth 1 (picker-items)) :label)
+                     (not (not (row-of "workspace.markdown_preview"))))"#,
+            cx
+        ),
+        r#"("workspace.split_down" "workspace.split_right" true)"#
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
 
     // One that takes a file is put on the command line, for the file to
     // be typed.

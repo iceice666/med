@@ -49,7 +49,9 @@
 ;   :load     (fn (give) ...), called when the picker opens: it gives
 ;             every row there is, now or later, and the picker narrows
 ;             them to what is typed: the rows with those letters in the
-;             label or the detail, in that order, the best first.
+;             label or the detail, in that order, the best first, and
+;             those with what is typed, as it is, in the label before
+;             the others.
 ;             (give rows true) is for rows to show while the rest are
 ;             still looked for. A row with :selected is the one selected
 ;             until something is typed.
@@ -95,6 +97,18 @@
   (set! picker-selected 0)
   (set! picker-busy false))
 
+; The rows that have the letters of the query in the values of `fields`,
+; the best first: but those with what is typed, as it is, in the label
+; come before the others, so that a name is found before what is said of
+; another.
+(defn picker-narrow (query rows limit fields)
+  (let ((typed (lowercase (trim query))))
+    (let ((named? (fn (row)
+                    (contains? (lowercase (str (or (get row :label) ""))) typed))))
+      (let ((found (fuzzy query rows limit fields)))
+        (append (filter named? found)
+                (filter (fn (row) (not (named? row))) found))))))
+
 ; The rows of what a source's :load gave that the query asks for: every
 ; one, in the order given, when nothing is typed.
 (defn picker-match (source query given)
@@ -102,7 +116,7 @@
     (cond
       (match (match query given picker-limit))
       ((= (trim query) "") given)
-      (true (fuzzy query given picker-limit '(:label :detail))))))
+      (true (picker-narrow query given picker-limit '(:label :detail))))))
 
 (defn picker-item () (nth picker-selected picker-shown))
 
@@ -449,7 +463,7 @@
   :match (fn (query rows limit)
            (if (= (trim query) "")
                rows
-               (fuzzy query rows limit '(:label :description))))
+               (picker-narrow query rows limit '(:label :description))))
   ; One the command line completes an argument of, as :e a file, is put
   ; on the command line, for the argument to be typed.
   :confirm (fn (row)
