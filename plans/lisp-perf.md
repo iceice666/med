@@ -1,7 +1,7 @@
 # Lisp core 效能規劃
 
 > 狀態：進行中（2026-12-16）。各 milestone 在 §6 的清單中，完成一個勾一個。
-> §7 的 Q1–Q3 已經決定，Q4 等 M4；其他決定見 §3。
+> §7 的 Q1–Q4 都已經決定；其他決定見 §3。
 > M0 量了真實的面板（§2 最後一段）：瓶頸不在求值器。照 M0 說的，這份規劃已經依那些數字改過（§6、§7）。
 
 ## 1. 目標與不做的事
@@ -194,6 +194,31 @@ list 是唯一的容器。`examples/` 裡 `nth` 有 109 處、`append` 有 37 �
 
 先不決定加什麼。M4 做的是調查：找出 `examples/` 裡在迴圈或 layout 函式裡用 `nth`、`append`、`length` 的地方，分成「改寫外掛就好」（例如先 `reverse` 再 `cons`、用 `map` 取代 `nth` 加計數器）和「語言缺東西」兩類。第二類有東西才提案（Q4）。
 
+**M4 的清單**（2026-12-16）。找法：讀進每個範例，列出在 `while`、`map`、`filter`、`reduce`、`find-index` 裡面的 `nth`、`append`、`length`、`last`，共 86 處；`nth` 的位置是常數的（`(nth 1 pair)`）不算。剩下的一處一處看。
+
+改寫外掛就好，而且是隨資料變大的 O(n²)，M4 已經改掉：
+
+| 地方 | 原本 | 改成 | n 是 |
+|---|---|---|---|
+| `tree.mlisp` `tree-rows` | `reduce` 每一項 `append` 到已有的列後面 | 往前 `cons`，最後 `reverse` 一次（`tree-rows-onto`） | 樹上展開的列數 |
+| `git.mlisp` `git-tree-level` | `dirs`、`files` 每一項 `append` 一個 | `cons`，跑完 `reverse` | 一層裡改了的檔案數 |
+| `git.mlisp` `git-split-rows` | 刪掉、加入的行每行 `append` 到 `removed`、`added` | `cons`，`pair` 開頭 `reverse` | 連續刪掉或加入的行數 |
+| `git.mlisp` `git-split-grid` | 每列 `(nth o old-colors)`，`o` 每列加一 | 跟著列往下走的 `old-left`、`new-left` | 並排 diff 的行數 |
+| `dired.mlisp` `dired-next-dir` | 每經過一行 `(length entries)` 加 `(nth ...)` | `map` 走一次，記下要的那一行 | 目錄的項目數 |
+| `dired.mlisp` `dired-mark-lines` | 每一行 `(length entries)` 加 `(nth ...)` | 先走到游標那一行，再一行一行往下 | 項目數乘上次數 |
+| `structural.mlisp` `structural-toggle-all`、`structural-replace-checked` | 每圈 `(length structural-items)`，後者再 `(nth index ...)` | `length` 算一次；`map` 走一次 | 找到的地方數 |
+
+看過、不用改（n 有上限，或迴圈只跑幾圈）：
+
+- `git.mlisp` `git-pad`：字串的 `length`，寬度只有幾個字。
+- `git.mlisp` hunk 預覽的 `(length new)`：上限是 `git-hunk-lines`。
+- `git.mlisp` `git-read-diffs`、`oil.mlisp` `oil-live`、`dired.mlisp` `dired-learn-from`：`append` 一個短 list 在前面，等於 `cons`。
+- `oil.mlisp` `oil-plan`、`which-key.mlisp` `which-key-next`：`reduce` 加 `append`，但 n 是開著的目錄數、按鍵表的數目，都只有幾個。
+- `dired.mlisp` `dired-typed`：去掉結尾空行，通常一兩圈。
+- 單獨一次的 `(nth 游標那一行 ...)`（`dired-current`、`tree-entry`、`picker`、`structural-go` 等）：一次 O(n)，不在迴圈裡。
+
+「語言缺東西」那一類：沒有。上面每一處都能用 `cons` 加 `reverse`，或用 `map` 走一次取代下標，改完不會更難讀。唯一稍微繞的是 `dired-mark-lines` 要先手寫一個迴圈跳過前面的項目；有 `drop`（或 `nthcdr`）會短一點，但只有這一處，不值得為它加 builtin。
+
 ## 4. 影響的檔案
 
 | 檔案 | 改什麼 |
@@ -239,7 +264,8 @@ list 是唯一的容器。`examples/` 裡 `nth` 有 109 處、`append` 有 37 �
 - [x] **M3 `Error` 放進 `Box`**：D6。有 3% 就留，沒有就退回並記下來。
   - 結果：留下。各跑五次取中位數（release，ms，M2 → M3）：`fib 25` 29.9 → 28.1（−6%）；`while` 63.0 → 56.0（−11%）。只放進 `Box` 時，6 層 `let` 反而慢了 9%（74.9 → 81.8）；把 `Error::new` 標成 `#[cold]` 之後變成 70.0，整張表一起跑時是 73.9 → 74.0，算沒變。
   - 和 D6 寫的不一樣的地方：`med` 有三處把 `error.message` 搬出來（`plugins/mod.rs` 兩處、`plugins/commands.rs` 一處），`Deref` 搬不出來，所以加了 `Error::into_data()`。
-- [ ] **M4 調查 list 的用法**：D8。產出是 §3 D8 底下的一張清單，和（有的話）Q4 的提案；順手改掉 `examples/` 裡明顯 O(n²) 的寫法。
+- [x] **M4 調查 list 的用法**：D8。產出是 §3 D8 底下的一張清單，和（有的話）Q4 的提案；順手改掉 `examples/` 裡明顯 O(n²) 的寫法。
+  - 結果：清單在 D8 底下；改了 4 個範例裡的 8 個函式。`dired.next_dir`、`prev_dir` 和有次數的 `m` 原本沒有測試，補了一個（舊的 `dired.mlisp` 也通過）。Q4：不加。
 - [ ] **M5 回頭看**：用 M0 的方法再量一次真實的面板，把前後的數字記進 §2。D7 和 Q3 已經在 M0 之後決定不做（§7）；如果 M1–M3 之後 Lisp 在 git 分頁裡的比例反而變大，再回頭看。
 
 ## 7. 待確認
@@ -251,3 +277,4 @@ list 是唯一的容器。`examples/` 裡 `nth` 有 109 處、`append` 有 37 �
 - **Q3** 面板的輸入沒變時，要不要重用上次的節點樹，不重跑 layout 的函式？這要先弄清楚 layout 讀了哪些東西（選項、buffer、git 的狀態），才知道什麼時候算「沒變」。建議：等 M0 的數字，值得的話另寫規劃。
   - **決定：不做。** 每幀的 layout 加起來不到 0.1 ms，省下來的不值得「什麼時候算沒變」的風險。真正花時間的 git 分頁本來就只在資料變了時才重畫。
 - **Q4** 語言要不要加 vector，或是加一個累加用的 builtin？建議：等 M4 的清單。只有幾處的話改外掛就好。
+  - **決定：不加。** M4 的清單裡沒有一處是語言做不到的，全都改外掛就好（D8）。
