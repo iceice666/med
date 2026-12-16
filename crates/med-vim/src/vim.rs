@@ -836,13 +836,7 @@ impl Vim {
         let listed_from = version.saturating_sub(edits.len() as u64);
         let skip = self.marks_version.saturating_sub(listed_from) as usize;
         for edit in edits.iter().skip(skip) {
-            let follow = |mark: &mut usize| {
-                if *mark >= edit.old_end_char {
-                    *mark = *mark + edit.new_end_char - edit.old_end_char;
-                } else if *mark > edit.start_char {
-                    *mark = edit.start_char;
-                }
-            };
+            let follow = |mark: &mut usize| *mark = edit.map_char(*mark);
             self.marks.values_mut().for_each(follow);
             // The last selection is the marks `<` and `>`, and `gv`'s.
             if let Some((anchor, cursor, _)) = &mut self.last_visual {
