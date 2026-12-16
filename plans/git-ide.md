@@ -137,7 +137,15 @@ JetBrains 的勾選跟 git 的暫存區（index）是兩回事：沒勾的檔案
     - 篩選：`Fa`、`Fp`、`Ft`、`Fb`、`Fc`，用 `ct` 那個 popup 問，預先填好游標那一行的東西（commit 的作者、檔案或資料夾的路徑、分支或 tag 的名稱），或目前的條件。篩到沒有時區塊還在，寫「No commit is like that: Fc lists them all」。作者、文字篩選時沒有線，只有 `●`（Q9）：git 不會改寫它們的 parents。
     - `ri` 不再用列出的 commit，改讀 HEAD 的 log（`git-log-most` 個）；游標上的 commit 不在這個分支上時說明。
     - 右側 pane：commit、分支、tag 都是訊息加檔案樹（Q11）：新的 `(git 'commit-files rev)`，跟第一個 parent 比（Q12，沒有 parent 時跟空的 tree 比），`-M -z`，所以改名和中文檔名都對。資料夾不能收合。檔案上 `enter` 開 `(git 'commit-diff rev file orig)` 的 diff 分頁（G1 的並排或 unified）。commit 的 `enter`（整個 `git show`）照舊。
-- [ ] **G5 三方合併**：三個 pane、衝突塊的記號、`co`/`ct`/`cb`、`]n`/`[n`、左右跟著捲、解決後 `git add`。
+- [x] **G5 三方合併**：三個 pane、衝突塊的記號、`co`/`ct`/`cb`、`]n`/`[n`、左右跟著捲、解決後 `git add`。
+  - 做成的樣子（2026-12-16）：
+    - `med_git::conflicts(text)` 找記號（`<<<<<<<`、`|||||||`、`=======`、`>>>>>>>`，七個字後面是空格或行尾；沒關上的區塊不算），`conflict_places(text, ours, theirs)` 再找出每塊的兩邊在 `:2:`、`:3:` 的哪幾行：中間的檔案在區塊之外是兩邊乾淨合併的結果，不等於任何一邊，所以先把每塊都換成那一邊，再用 `similar` 跟那一邊的檔案逐行比對。`Repo::stage_text(n, path)` 讀 `:1:`／`:2:`／`:3:`，沒有時是 `None`。
+    - lisp：`(conflicts text [ours theirs])`（同步，給中間的檔案每次改動後重算），`(git 'conflict-sides file)` 讀一次三個版本。新的 hook `buffer-written`（Q14）：editor 每寫一次算一次，workspace 看到次數變了就呼叫，帶路徑。
+    - 兩邊是 `render-view` 的 scratch 分頁（`ours: 檔名`、`theirs: 檔名`）：第一行是 `Ours: HEAD`／`Theirs: feature`（記號後面 git 寫的字），然後是整個檔案，有行號、`highlight` 的顏色；衝突塊襯綠（ours）、紅（theirs），游標所在那塊用 `-word` 的較亮顏色。按鍵表 `git-merge-side`：`q` 收起兩邊，vim 的編輯鍵說明這邊不能改。
+    - 中間是真的檔案，`set-buffer-keys '(git-merge)`，`decorate 'git-merge` 標出記號行和兩邊的行。`co`/`ct`/`cb` 用一次 `edit` 換掉整塊（一次 `u` 復原），diff3 的祖先那段不要；在檔尾時連前面的換行一起處理。`]n`/`[n` 不繞回。表裡的 `c`、`]` 前綴不影響 `cw`、`]h`（有測試）。
+    - 跟著捲：`cursor-moved` 時用 `with-pane` 把兩邊的游標放到對應的行：在塊裡是那一邊的第一行，塊外用 `(conflict-lines text ours theirs)`（Rust 裡同一份逐行比對），所以另一邊乾淨加減的行不會讓它偏掉；換了塊才重畫。文字改了等 `git-merge-delay`（150 ms）再重算、重畫。沒有真的捲動指令，靠 `set-cursor` 和 scroll-off。
+    - 解決（Q14）：`:w` 時沒有記號了就用 git 分頁的 y/n popup 問，`y` 收起兩邊、拿掉按鍵表和標記、`git add`，寫好的檔案也關掉，回到 git 分頁和它右側的 pane。還有記號時只說還剩幾個。其他結束的方式也會收起合併：關掉一邊（`:q`）、中間換成別的檔案（`buffer-entered`）、重讀 git 時檔案已經不是衝突（`O`、`T`、`s`、`ra`、終端機）、關掉 git 分頁。打開時，之前開著這個檔案、現在空了的 pane 關掉。
+    - 一邊沒有檔案（被刪掉）或不是文字（有 NUL）時（Q16），`enter` 照舊開檔案，訊息說 `O`／`T` 會怎麼做。
 
 每個 milestone 做完：測試、fmt、clippy、在 app 裡看，然後問要不要 commit。
 
@@ -154,4 +162,8 @@ JetBrains 的勾選跟 git 的暫存區（index）是兩回事：沒勾的檔案
 - ~~**Q10** 預設列哪些 commit？~~ 決定：所有分支、remote 的分支、tag 和 HEAD，不含 stash 和 notes（2026-12-16）。
 - ~~**Q11** 右側 pane 在分支、tag 上顯示什麼？~~ 決定：跟 commit 一樣，它所在 commit 的訊息和檔案（2026-12-16）。
 - ~~**Q12** merge commit 的檔案？~~ 決定：跟第一個 parent 比（2026-12-16）。
+- ~~**Q13** 三個 pane 開在哪？~~ 決定：蓋在 git 分頁上：ours 是 git 分頁那個 pane 的新分頁，檔案和 theirs 依序往右分出來；合併時右側 pane 關掉。做完 ours、theirs 關掉，回到 git 分頁（2026-12-16）。
+- ~~**Q14** 怎麼標成已解決？~~ 決定：沒有記號了，`:w` 時問一次要不要 `git add`（新的 `buffer-written` hook）；git 分頁的 `s` 照舊（2026-12-16）。
+- ~~**Q15** 加 `c0`（兩邊都不要）嗎？~~ 決定：不加，只有 `co`/`ct`/`cb`；這個檔案裡 vim 的 `ct{字}` 和 `cb` 被蓋掉（2026-12-16）。
+- ~~**Q16** 一邊不在（被刪掉）或二進位檔？~~ 決定：`enter` 照舊打開檔案，訊息說為什麼，`O`/`T` 取一邊（2026-12-16）。
 - ~~**Q5** 窄的時候改成 unified 的寬度門檻：先定 100 格，在 app 裡看過再調。~~ 決定：維持 100（2026-12-15）。1280px 的視窗裡右側 pane 約 70 格，所以照 git 的寫法顯示；寬的分頁才並排。

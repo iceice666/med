@@ -162,7 +162,7 @@ when the files change on disk.
 | `s`, `u` | stages, unstages: the file, the folder, or in its diff the hunk the cursor is in; on the heading, everything |
 | `S`, `U` | stages everything (but the files with conflicts), unstages everything |
 | `x` | discards the change (of a file or a folder, every change, staged or not; of a hunk or lines, what is not staged), deletes the branch or the tag, drops the stash: after asking |
-| `enter`, `o` | opens the file, at the line of the diff; checks the branch out; shows the commit's changes, or the stash's or the tag's, in a tab (`q` closes it, `enter` opens the file at the line) |
+| `enter`, `o` | merges a file with conflicts in three panes; opens the file, at the line of the diff; checks the branch out; shows the commit's changes, or the stash's or the tag's, in a tab (`q` closes it, `enter` opens the file at the line) |
 | `a`, `A` | brings it here: cherry-picks the commit, merges the branch or the tag (after asking), applies the stash; `A` applies the stash and drops it |
 | `O`, `T` | settles a file with conflicts as our side has it, or theirs; `s` says they are seen to |
 | `cc`, `ca`, `ce` | commits what is staged, with the message in the pane below (opening it first); switches between amending the last commit and a commit anew; puts what is staged into the last commit, its message kept |
@@ -258,6 +258,24 @@ the line's commit, by the name it had then: who wrote what the line
 took the place of. In the tab of the repository, `space b` is for the
 file on the line. The lines are those written to disk, not what is
 being edited.
+
+`enter` on a file with conflicts merges it in three panes: our side's
+file at the left, over the tab, the file itself in the middle and their
+side's at the right, each side at the lines beside the middle's cursor,
+the conflict the cursor is in brighter. The middle is the file, edited
+as any other, its conflicts over green (ours) and red (theirs). There
+`]n` and `[n` go to the next conflict and the one before, and `co`, `ct`
+and `cb` put the one the cursor is in as our side has it, as theirs
+has it, or both, ours first; in that file they take the place of vim's
+`ct` and `cb`, and `u` undoes them. Once no conflict is left, `:w` asks
+whether to mark the file resolved (`git add`): `y` does, and the sides
+and the file close: the tab is back, with the keys and its pane at the
+right. A side closed (`:q`), another file up in the middle, or the file
+settled some other way (`O`, `T`, `s`, `ra`, a terminal) puts the merge
+away too. `q` on a side puts the sides away. `git/git-merge-delay` is how
+long typing stops before the sides follow (150 ms). Where one side
+deleted the file, or it is not text, `enter` opens it and says what `O`
+and `T` would do.
 
 In a file, with the `git-gutter` option (on unless turned off), the marks beside the numbers
 show what is not as at HEAD, and `]h` and `[h` go from one change to the

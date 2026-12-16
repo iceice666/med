@@ -7569,6 +7569,295 @@ fn lists_commits_with_a_graph_in_the_git_tab(cx: &mut TestAppContext) {
     );
 }
 
+/// enter on a file with conflicts merges it in three panes: ours at the
+/// left, over the tab of the repository, the file in the middle and
+/// theirs at the right, following its cursor. co ct cb take a conflict
+/// as a side has it, vim's other c keys still work there, and written
+/// with none left, the file is marked resolved after a y.
+#[gpui::test]
+fn merges_a_file_in_three_panes(cx: &mut TestAppContext) {
+    let base = "a1\na2\na3\na4\na5\na6\na7\na8\na9\na10\na11\n";
+    let project = Project::new(&[("a.txt", base)]);
+    project.git_init();
+    project.git(&["config", "merge.conflictstyle", "diff3"]);
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "base"]);
+    project.git(&["checkout", "-q", "-b", "feature"]);
+    let theirs = base
+        .replace("a1\n", "A1 theirs\n")
+        .replace("a5\n", "5 theirs\n")
+        .replace("a9\n", "9 theirs\n9 more\n");
+    fs::write(project.path("a.txt"), &theirs).unwrap();
+    project.git(&["commit", "-q", "-am", "theirs"]);
+    project.git(&["checkout", "-q", "main"]);
+    let ours = base
+        .replace("a5\n", "5 ours\n")
+        .replace("a9\n", "9 ours\n")
+        .replace("a11\n", "說明 ours\n");
+    fs::write(project.path("a.txt"), &ours).unwrap();
+    project.git(&["commit", "-q", "-am", "ours"]);
+    let merged = Command::new("git")
+        .arg("-C")
+        .arg(&project.0)
+        .args(["merge", "-q", "feature"])
+        .output()
+        .unwrap();
+    assert!(!merged.status.success());
+
+    let root = project.0.display().to_string();
+    let (ws, cx) = open_with(
+        &[
+            GIT,
+            "(set! git-side-delay 0)",
+            "(set! git-merge-delay 0)",
+            "(set-option 'git-gutter true)",
+        ],
+        &project,
+        &["b.txt"],
+        cx,
+    );
+    let panes = |cx: &mut VisualTestContext| {
+        eval_here(
+            &ws,
+            "(map (fn (p) (or (get p :scratch) (path-name (or (get p :path) \"-\")))) (panes))",
+            cx,
+        )
+    };
+    let side_line = |pane: usize, cx: &mut VisualTestContext| {
+        eval_here(
+            &ws,
+            &format!("(with-pane {pane} (fn () (buffer-line (car (cursor)))))"),
+            cx,
+        )
+    };
+    let line_here = |cx: &mut VisualTestContext| eval_here(&ws, "(buffer-line (car (cursor)))", cx);
+
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Conflicts (1)", cx)));
+    git_goto(&ws, None, "UU a.txt", cx);
+    cx.run_until_parked();
+    assert!(panes(cx).contains("git side"), "{}", panes(cx));
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |cx| active_file(&ws, cx) == Some(project.path("a.txt"))));
+    // (Read before eval_here, which says what it gave.)
+    assert_eq!(
+        message(&ws, cx),
+        "2 conflicts: co takes ours, ct theirs, cb both, ]n [n go to the next"
+    );
+    assert_eq!(panes(cx), r#"("ours: a.txt" "a.txt" "theirs: a.txt")"#);
+    // On the first conflict; each side is at its lines, which a clean
+    // change of the other side before them does not throw off.
+    assert_eq!(line_here(cx), r#""<<<<<<< HEAD""#);
+    assert!(side_line(0, cx).contains("5 ours"), "{}", side_line(0, cx));
+    assert!(
+        side_line(2, cx).contains("5 theirs"),
+        "{}",
+        side_line(2, cx)
+    );
+    let ours_pane = eval_here(&ws, "(with-pane 0 (fn () (buffer-text)))", cx);
+    assert!(ours_pane.starts_with("\"Ours: HEAD"), "{ours_pane}");
+    assert!(ours_pane.contains("說明 ours"), "{ours_pane}");
+    let theirs_pane = eval_here(&ws, "(with-pane 2 (fn () (buffer-text)))", cx);
+    assert!(
+        theirs_pane.starts_with("\"Theirs: feature"),
+        "{theirs_pane}"
+    );
+    // The sides are not to be edited.
+    assert_eq!(
+        eval_here(&ws, "(with-pane 0 (fn () (buffer-keys)))", cx),
+        r#"("git-merge-side")"#
+    );
+
+    // ]n to the next: the sides follow.
+    cx.simulate_keystrokes("] n");
+    cx.run_until_parked();
+    assert_eq!(line_here(cx), r#""<<<<<<< HEAD""#);
+    assert!(side_line(0, cx).contains("9 ours"), "{}", side_line(0, cx));
+    assert!(
+        side_line(2, cx).contains("9 theirs"),
+        "{}",
+        side_line(2, cx)
+    );
+    cx.simulate_keystrokes("] n");
+    cx.run_until_parked();
+    assert_eq!(message(&ws, cx), "No conflict after this one");
+
+    // cb takes both, ours first, and without the ancestor's lines.
+    cx.simulate_keystrokes("c b");
+    cx.run_until_parked();
+    assert!(
+        text(&ws, cx).contains("a8\n9 ours\n9 theirs\n9 more\na10\n"),
+        "{}",
+        text(&ws, cx)
+    );
+    assert_eq!(
+        message(&ws, cx),
+        "1 conflict: co takes ours, ct theirs, cb both, ]n [n go to the next"
+    );
+    // u gives the conflict back.
+    cx.simulate_keystrokes("u");
+    cx.run_until_parked();
+    assert!(
+        text(&ws, cx).contains("a8\n<<<<<<< HEAD\n9 ours\n||||||| "),
+        "{}",
+        text(&ws, cx)
+    );
+    cx.simulate_keystrokes("c o");
+    cx.run_until_parked();
+    assert!(
+        text(&ws, cx).contains("a8\n9 ours\na10\n"),
+        "{}",
+        text(&ws, cx)
+    );
+    // Not in a conflict: said so.
+    cx.simulate_keystrokes("c t");
+    cx.run_until_parked();
+    assert_eq!(
+        message(&ws, cx),
+        "The cursor is in no conflict: ]n goes to the next"
+    );
+
+    // [n back to the first, ct takes theirs.
+    cx.simulate_keystrokes("[ n");
+    cx.run_until_parked();
+    assert_eq!(line_here(cx), r#""<<<<<<< HEAD""#);
+    cx.simulate_keystrokes("c t");
+    cx.run_until_parked();
+    assert_eq!(
+        message(&ws, cx),
+        "No conflict is left: :w writes the file, and asks to mark it resolved"
+    );
+    // vim's other c keys are as they were.
+    cx.simulate_keystrokes("g g c w");
+    cx.simulate_input("Z");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(
+        text(&ws, cx),
+        "Z theirs\na2\na3\na4\n5 theirs\na6\na7\na8\n9 ours\na10\n說明 ours\n"
+    );
+    // So are its other ] keys: ]h goes to the next change from HEAD
+    // (read now, not when the gutter gets to it).
+    cx.simulate_keystrokes("g g");
+    eval_here(&ws, "(buffer-hunks)", cx);
+    cx.simulate_keystrokes("] h");
+    assert_eq!(cursor(&ws, cx), (5, 1));
+    // The sides show no conflict now.
+    let theirs_pane = eval_here(&ws, "(with-pane 2 (fn () (buffer-text)))", cx);
+    assert!(theirs_pane.contains("5 theirs"), "{theirs_pane}");
+
+    // Written, it asks; y marks it resolved, the sides go and the tab of
+    // the repository is back, with the keys.
+    cx.simulate_keystrokes(":");
+    cx.simulate_input("w");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown_panel("git-confirm", cx));
+    assert_eq!(
+        lisp("(get git-asking :text)", cx),
+        "\"No conflict is left in a.txt: mark it resolved (git add), and close the merge?\""
+    );
+    cx.simulate_keystrokes("y");
+    let repo = med_git::Repo::discover(&project.0).unwrap();
+    assert!(wait_for(cx, |_| {
+        let status = repo.status().unwrap();
+        status.len() == 1 && !status[0].is_conflicted() && status[0].has_staged()
+    }));
+    assert!(wait_for(cx, |cx| !has_line(&ws, "Conflicts (1)", cx)));
+    // The file goes too, written: the tab is back with its pane.
+    assert_eq!(lisp("git-merge", cx), "nil");
+    assert_eq!(
+        eval_here(&ws, "(scratch-name)", cx),
+        format!("\"git: {root}\"")
+    );
+    assert!(
+        wait_for(cx, |cx| panes(cx)
+            == format!(r#"("git: {root}" "git side: {root}")"#)),
+        "{}",
+        panes(cx)
+    );
+    assert_eq!(
+        project.read("a.txt"),
+        "Z theirs\na2\na3\na4\n5 theirs\na6\na7\na8\n9 ours\na10\n說明 ours\n"
+    );
+}
+
+/// The merge is put away however it ends: a side closed with :q, or the
+/// file settled some other way, as from a terminal.
+#[gpui::test]
+fn a_merge_is_put_away_however_it_ends(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "base"]);
+    project.git(&["checkout", "-q", "-b", "feature"]);
+    fs::write(project.path("a.txt"), "theirs\n").unwrap();
+    project.git(&["commit", "-q", "-am", "theirs"]);
+    project.git(&["checkout", "-q", "main"]);
+    fs::write(project.path("a.txt"), "ours\n").unwrap();
+    project.git(&["commit", "-q", "-am", "ours"]);
+    let merged = Command::new("git")
+        .arg("-C")
+        .arg(&project.0)
+        .args(["merge", "-q", "feature"])
+        .output()
+        .unwrap();
+    assert!(!merged.status.success());
+
+    let root = project.0.display().to_string();
+    let (ws, cx) = open_with(
+        &[GIT, NO_SIDE, "(set! git-merge-delay 0)"],
+        &project,
+        &["b.txt"],
+        cx,
+    );
+    let panes = |cx: &mut VisualTestContext| {
+        eval_here(
+            &ws,
+            "(map (fn (p) (or (get p :scratch) (path-name (or (get p :path) \"-\")))) (panes))",
+            cx,
+        )
+    };
+    let open_merge = |cx: &mut VisualTestContext| {
+        git_goto(&ws, None, "UU a.txt", cx);
+        cx.simulate_keystrokes("enter");
+        assert!(wait_for(cx, |cx| active_file(&ws, cx) == Some(project.path("a.txt"))));
+        cx.run_until_parked();
+        assert_eq!(panes(cx), r#"("ours: a.txt" "a.txt" "theirs: a.txt")"#);
+    };
+
+    cx.simulate_keystrokes("space g");
+    assert!(wait_for(cx, |cx| has_line(&ws, "Conflicts (1)", cx)));
+    open_merge(cx);
+
+    // :q on theirs: ours goes too, and the file keeps none of the keys.
+    eval_here(&ws, "(run \"workspace.pane_right\")", cx);
+    cx.run_until_parked();
+    assert_eq!(eval_here(&ws, "(scratch-name)", cx), "\"theirs: a.txt\"");
+    cx.simulate_keystrokes(":");
+    cx.simulate_input("q");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(lisp("git-merge", cx), "nil");
+    assert_eq!(panes(cx), format!(r#"("git: {root}" "a.txt")"#));
+    assert_eq!(
+        eval_here(&ws, "(with-pane 1 (fn () (buffer-keys)))", cx),
+        "nil"
+    );
+
+    // Again; settled in a terminal, git read again puts it away.
+    eval_here(&ws, "(run \"workspace.pane_left\")", cx);
+    cx.run_until_parked();
+    open_merge(cx);
+    project.git(&["checkout", "--theirs", "--", "a.txt"]);
+    project.git(&["add", "a.txt"]);
+    eval_here(&ws, &format!("(git-refresh {root:?})"), cx);
+    assert!(wait_for(cx, |cx| lisp("git-merge", cx) == "nil"));
+    cx.run_until_parked();
+    assert!(!panes(cx).contains("ours:"), "{}", panes(cx));
+    assert!(!panes(cx).contains("theirs:"), "{}", panes(cx));
+}
+
 #[gpui::test]
 fn lists_changes_as_a_tree_with_boxes(cx: &mut TestAppContext) {
     let project = Project::new(&[

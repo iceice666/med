@@ -31,8 +31,18 @@
 ; cursor is in. To have only some lines, select them first: V, j, s
 ; stages those lines and no others, and so with u, x and -.
 ;
-; On a file with conflicts, enter opens it, s says they are seen to, and
-; O and T settle it as our side has it, or theirs.
+; On a file with conflicts, enter merges it in three panes: our side's
+; file at the left, over this tab, the file itself in the middle, and
+; theirs at the right, each side following the middle's cursor. In the
+; middle, ]n and [n go from one conflict to the next, and co, ct and cb
+; take the one the cursor is in as ours, theirs or both have it (they
+; hide vim's ct and cb there; u undoes them). Written with no conflict
+; left, the file is marked resolved if a y says so, and it and the sides
+; close; q or :q on a side puts the merge away, and so does the file
+; settled some other way. Where one side deleted the file, or it is
+; not text, enter opens it and says what O and T would do. s says the
+; conflicts are seen to, and O and T settle the file as our side has it,
+; or theirs.
 ;
 ; On anything else:
 ;
@@ -119,7 +129,7 @@
 (module git
   :description "The repository as text: changes, branches, commits and stashes"
   :export (git-log-limit git-log-most git-lane-colors git-diff-limit git-hints git-folded
-            git-side git-side-delay git-split-width))
+            git-side git-side-delay git-split-width git-merge-delay))
 
 (def git-log-limit 100)     ; how many commits are read at a time
 (def git-log-most 1000)     ; how many are listed at most: past that, the first go
@@ -129,6 +139,7 @@
 (def git-side true)         ; false for no pane at the right
 (def git-side-delay 60)     ; how long, in ms, the cursor stays before it follows
 (def git-split-width 100)   ; a diff at least this wide is shown side by side
+(def git-merge-delay 150)   ; how long, in ms, typing stops before the sides follow
 ; The headings with nothing shown under them until tab opens them: of
 ; conflicts, unstaged, staged, stashes, branches, remotes, tags, commits.
 (def git-folded '(remotes tags))
@@ -137,6 +148,8 @@
 (defkeys 'git-view)    ; a commit's changes, or a stash's, in a tab
 (defkeys 'git-blame)   ; who last changed each line of a file, in a tab
 (defkeys 'git-side)    ; the pane at the right of the repository's tab
+(defkeys 'git-merge)   ; a file being merged, in the middle
+(defkeys 'git-merge-side)   ; a side of it, at the left or the right
 
 ; ---- what is kept of each repository
 
@@ -637,7 +650,7 @@
       (git-head-rows root)
       (git-notice-rows root)
       (git-section root 'conflicts "Conflicts" conflicts
-        "enter open · s seen to · O ours · T theirs"
+        "enter merge · s seen to · O ours · T theirs"
         (fn (files)
           (map (fn (file) (git-file-rows root 'conflicts file 0 (get file :file))) files)))
       (git-section root 'changes "Changes" changes
@@ -996,7 +1009,7 @@
     (cond
       ((and file (= section 'conflicts))
        (list :key (str "conflicts:" (get file :file)) :title (get file :file)
-             :note "Both sides changed it: enter opens the file"))
+             :note "Both sides changed it: enter merges it in three panes"))
       (file
        (list :key (str "diff:" (git-key section file)) :section section :file file
              :title (get file :file)
@@ -1183,6 +1196,7 @@
 
 ; Close the tab of the repository, and the pane at its right.
 (defn git-close (root)
+  (git-merge-close)
   (git-side-close root)
   (git-message-close root)
   (let ((pane (git-pane root)))
@@ -1250,6 +1264,7 @@
                     (when problem (message problem))
                     (git-set root :head (get all :head))
                     (git-set root :files (get all :files))
+                    (git-merge-check root)
                     (git-set root :branches (get all :branches))
                     (git-set root :remotes (get all :remotes))
                     (git-set root :tags (get all :tags))
@@ -1546,7 +1561,7 @@
         ((= kind 'dir) (git-fold-dir root (get item :dir)))
         ((nil? file) (message "Nothing to show or hide here"))
         ((= section 'conflicts)
-         (message "Both sides changed it: enter opens the file"))
+         (message "Both sides changed it: enter merges it in three panes"))
         (true
          (let ((key (git-key section file))
                (line (str "file:" section ":" (get file :file))))
@@ -1809,6 +1824,361 @@
 (git-change "git.take_theirs" "Settle the file with conflicts as their side has it"
   (fn (root item) (git-take-side root item 'theirs)))
 
+; -- merging
+
+; A file with conflicts is merged in three panes: our side's file at the
+; left, over the tab of the repository, the file itself in the middle,
+; theirs at the right. The middle is the file, edited as any; co ct cb
+; take a block as one side has it, or both. The sides follow its cursor.
+(def git-merge nil)   ; (:root :file :path :ours :theirs :blocks :at ...)
+
+; What a side, 'ours or 'theirs, is kept under.
+(defn git-merge-key (side) (if (= side 'ours) :ours :theirs))
+
+(defn git-merge-tab (side)
+  (str (if (= side 'ours) "ours: " "theirs: ") (get git-merge :file)))
+
+; Which pane shows a side, or the file, as `panes` counts them, or nil.
+(defn git-merge-pane (side)
+  (when git-merge
+    (find-index (fn (pane) (= (get pane :scratch) (git-merge-tab side))) (panes))))
+
+(defn git-merge-file-pane ()
+  (when git-merge
+    (find-index (fn (pane) (= (get pane :path) (get git-merge :path))) (panes))))
+
+(defn git-merging-here ()
+  (and git-merge (= (current-file) (get git-merge :path))))
+
+(defn git-merge-side-here ()
+  (and git-merge (or (= (scratch-name) (git-merge-tab 'ours))
+                     (= (scratch-name) (git-merge-tab 'theirs)))))
+
+; Merge the file, or say why it is not merged line by line.
+(defn git-merge-open (root file)
+  (git 'conflict-sides (get file :file)
+    (fn (sides problem)
+      (let ((ours (get sides :ours))
+            (theirs (get sides :theirs))
+            (name (get file :file))
+            (open (fn () (when (file-exists? (get file :path)) (open-file (get file :path))))))
+        (cond (problem (message problem))
+              ((nil? ours)
+               (open)
+               (message "Our side deleted " name " and theirs changed it: T takes theirs"))
+              ((nil? theirs)
+               (open)
+               (message "Their side deleted " name " and ours changed it: O keeps ours"))
+              ((or (regex-match "\\x00" ours) (regex-match "\\x00" theirs))
+               (open)
+               (message name " is not text: O takes ours, T takes theirs"))
+              (true (git-merge-start root file ours theirs)))))))
+
+(defn git-merge-start (root file ours theirs)
+  (git-merge-close)
+  (git-side-close root)
+  (set! git-merge
+        (list :root root :file (get file :file) :path (get file :path)
+              :ours ours :theirs theirs
+              :ours-colors (highlight ours (get file :file))
+              :theirs-colors (highlight theirs (get file :file))
+              :blocks nil :at -1 :timer nil :starting true))
+  ; The sides first, so that the file can say who they are.
+  (open-scratch (git-merge-tab 'ours))
+  (set-buffer-keys '(git-merge-side))
+  (run "workspace.split_right")
+  (open-file (get file :path))
+  (set-buffer-keys '(git-merge))
+  (let ((blocks (git-merge-blocks)))
+    (set! git-merge (git-put git-merge :labels
+                             (if blocks
+                                 (list (get (first blocks) :ours-label)
+                                       (get (first blocks) :theirs-label))
+                                 (list "" "")))))
+  (run "workspace.split_right")
+  (open-scratch (git-merge-tab 'theirs))
+  (set-buffer-keys '(git-merge-side))
+  (run "workspace.pane_left")
+  (git-merge-drop-empty)
+  (set! git-merge (git-put git-merge :starting false))
+  (let ((blocks (get git-merge :blocks)))
+    (when blocks (set-cursor (get (first blocks) :start) 1))
+    (git-merge-show (car (cursor)) true)
+    (message (git-merge-left blocks))))
+
+; A pane the file was open in before, now with nothing up, goes.
+(defn git-merge-drop-empty ()
+  (let ((empty? (fn (pane) (not (or (get pane :scratch) (get pane :path)
+                                    (get pane :terminal) (get pane :panel)))))
+        (at (find-index empty? (panes))))
+    (while at
+      (with-pane at (fn () (run "workspace.close_pane")))
+      (set! at (find-index empty? (panes))))))
+
+; Whether git still has the file being merged as one with conflicts.
+(defn git-merge-conflicted? (root)
+  (find-index (fn (file) (and (= (get file :file) (get git-merge :file)) (get file :conflicted)))
+              (git-of root :files)))
+
+; Git was read again: a file settled some other way (O, T, s, ra, or in a
+; terminal) is merged no more.
+(defn git-merge-check (root)
+  (when (and git-merge (= root (get git-merge :root)) (not (git-merge-conflicted? root)))
+    (git-merge-close)))
+
+; A side closed (:q), or the file is no longer up in the middle: the rest
+; goes too.
+(add-hook 'buffer-entered
+  (fn (path)
+    (when (and git-merge (not (get git-merge :starting)) (not (get git-merge :closing))
+               (not (and (git-merge-pane 'ours) (git-merge-pane 'theirs) (git-merge-file-pane))))
+      (git-merge-close))))
+
+; What is said of the conflicts left.
+(defn git-merge-left (blocks)
+  (let ((count (length blocks)))
+    (cond ((= count 0) "No conflict is left: :w writes the file, and asks to mark it resolved")
+          ((= count 1) "1 conflict: co takes ours, ct theirs, cb both, ]n [n go to the next")
+          (true (str count " conflicts: co takes ours, ct theirs, cb both, ]n [n go to the next")))))
+
+; The blocks of the file being edited, the middle, and where their sides
+; are in each side's file; marked on the file.
+(defn git-merge-blocks ()
+  (let ((text (buffer-text))
+        (blocks (conflicts text (get git-merge :ours) (get git-merge :theirs))))
+    (set! git-merge (git-put git-merge :blocks blocks))
+    (set! git-merge (git-put git-merge :lines
+                             (conflict-lines text (get git-merge :ours) (get git-merge :theirs))))
+    (decorate 'git-merge
+      (apply append
+        (map (fn (block)
+               (let ((start (get block :start))
+                     (base (get block :base))
+                     (middle (get block :middle))
+                     (end (get block :end))
+                     (lines (fn (from to bg)
+                              (let ((out nil) (n from))
+                                (while (< n to)
+                                  (set! out (cons (list :line n :bg bg) out))
+                                  (set! n (+ n 1)))
+                                out))))
+                 (append (lines start (+ start 1) 'diff-filler)
+                         (lines (+ start 1) (or base middle) 'diff-added)
+                         (if base (lines base middle 'diff-filler) nil)
+                         (lines middle (+ middle 1) 'diff-filler)
+                         (lines (+ middle 1) end 'diff-removed)
+                         (lines end (+ end 1) 'diff-filler))))
+             blocks)))
+    blocks))
+
+; Which of the blocks the line is in, counted from 0, or nil.
+(defn git-merge-at (blocks line)
+  (find-index (fn (block) (and (<= (get block :start) line) (<= line (get block :end))))
+              blocks))
+
+; The line of a side's file to show beside a line of the middle, past
+; what either side changed without a conflict: in a block, the first of
+; the block's side.
+(defn git-merge-side-line (blocks line side)
+  (let ((at (git-merge-at blocks line)))
+    (if at
+        (first (get (nth at blocks) (git-merge-key side)))
+        (or (nth (- line 1) (nth (if (= side 'ours) 0 1) (get git-merge :lines))) line))))
+
+; Show beside the middle's line where it is in each side, and the block
+; it is in brighter; drawn again if `redraw`, or the block is another.
+(defn git-merge-show (line redraw)
+  (let ((blocks (get git-merge :blocks))
+        (at (git-merge-at blocks line)))
+    (when (or redraw (not (= at (get git-merge :at))))
+      (set! git-merge (git-put git-merge :at at))
+      (git-merge-draw 'ours)
+      (git-merge-draw 'theirs))
+    (map (fn (side)
+           (let ((pane (git-merge-pane side))
+                 (to (git-merge-side-line blocks line side)))
+             (when pane
+               (with-pane pane
+                 (fn ()
+                   (let ((place (view-place (str "l" (max 1 to)))))
+                     (when place (set-cursor (first place) 1))))))))
+         '(ours theirs))))
+
+(defn git-merge-draw (side)
+  (let ((pane (git-merge-pane side)))
+    (when pane
+      (with-pane pane (fn () (render-view (git-merge-view side)))))))
+
+; A side's file, its numbers, its syntax's colors, and each block's lines
+; over the side's color.
+(defn git-merge-view (side)
+  (let ((ours (= side 'ours))
+        (all (lines (get git-merge (git-merge-key side))))
+        (colors (get git-merge (if ours :ours-colors :theirs-colors)))
+        (at (get git-merge :at))
+        (i -1)
+        (ranges (filter (fn (range) range)
+                        (map (fn (block)
+                               (set! i (+ i 1))
+                               (let ((range (get block (git-merge-key side))))
+                                 (when range (list (first range) (nth 1 range) (= i at)))))
+                             (get git-merge :blocks))))
+        (width (length (str (max 1 (length all)))))
+        (label (nth (if ours 0 1) (get git-merge :labels)))
+        (n 0)
+        (rows nil))
+    (while all
+      (set! n (+ n 1))
+      (while (and ranges (>= n (nth 1 (first ranges))))
+        (set! ranges (rest ranges)))
+      (let ((range (first ranges))
+            (bg (when (and range (>= n (first range)))
+                  (if (nth 2 range)
+                      (if ours 'diff-added-word 'diff-removed-word)
+                      (if ours 'diff-added 'diff-removed)))))
+        (set! rows (cons (grid-row :item (list :kind 'merge-line :side side :line n) :key (str "l" n)
+                           (text (git-pad n width) :color 'muted-foreground)
+                           (text (first all) :clip true :bg bg :spans (first colors)))
+                         rows)))
+      (set! all (rest all))
+      (set! colors (rest colors)))
+    (col
+      (row :justify 'between
+        (text (str (if ours "Ours" "Theirs") (if (= label "") "" (str ": " label)))
+              :color (if ours 'success 'danger) :bold true :truncate true)
+        (text (if ours "co takes a block from here" "ct takes a block from here")
+              :color 'muted-foreground))
+      (grid :columns (list width '(grow 1)) :gap 1 (reverse rows)))))
+
+; The file being edited changed: its blocks are read again a moment
+; later, once the typing stops.
+(defn git-merge-changed ()
+  (cancel (get git-merge :timer))
+  (set! git-merge
+        (git-put git-merge :timer
+                 (after git-merge-delay
+                   (fn ()
+                     (let ((pane (git-merge-file-pane)))
+                       (when pane
+                         (git-merge-show
+                           (with-pane pane (fn () (git-merge-blocks) (car (cursor))))
+                           true))))))))
+
+(add-hook 'buffer-changed (fn () (when (git-merging-here) (git-merge-changed))))
+
+(add-hook 'cursor-moved
+  (fn () (when (git-merging-here) (git-merge-show (car (cursor)) false))))
+
+; Written with no conflict left: ask once to mark it resolved.
+(add-hook 'buffer-written
+  (fn (path)
+    (when (and git-merge (= path (get git-merge :path)))
+      (let ((left (conflicts (buffer-text))))
+        (cond
+          (left (message (git-merge-left left)))
+          ((not (git-merge-conflicted? (get git-merge :root))) (git-merge-close))
+          (true
+            (git-ask (str "No conflict is left in " (get git-merge :file)
+                          ": mark it resolved (git add), and close the merge?")
+                     git-merge-resolve)))))))
+
+; The file, written, goes too: the tab of the repository is back, with
+; the keys and its pane at the right.
+(defn git-merge-resolve ()
+  (let ((root (get git-merge :root))
+        (file (get git-merge :file))
+        (here (git-merging-here)))
+    (git-merge-close)
+    (when here (git-close-tab-and-pane))
+    (when (git-here) (git-side-open root))
+    (git-do root (str "resolve " file) (list 'stage file))))
+
+; Put the sides away, and the file keeps none of the merge's keys and
+; marks.
+(defn git-merge-close ()
+  (when (and git-merge (not (get git-merge :closing)))
+    (set! git-merge (git-put git-merge :closing true))
+    (cancel (get git-merge :timer))
+    (let ((file (git-merge-file-pane)))
+      (when file
+        (with-pane file (fn () (set-buffer-keys nil) (decorate 'git-merge nil)))))
+    ; One at a time: a pane that goes changes the others' numbers.
+    (let ((theirs (git-merge-pane 'theirs)))
+      (when theirs (with-pane theirs git-close-tab-and-pane)))
+    (let ((ours (git-merge-pane 'ours)))
+      (when ours (with-pane ours git-close-tab-and-pane)))
+    (set! git-merge nil)))
+
+; A command of the file being merged.
+(defn git-merge-command (name description action)
+  (defcommand name description
+    (fn ()
+      (if (git-merging-here)
+          (action)
+          (message "This is for a file being merged: enter on a file with conflicts in the git tab")))))
+
+(defn git-merge-go (forward)
+  (let ((line (car (cursor)))
+        (starts (map (fn (block) (get block :start)) (conflicts (buffer-text))))
+        (to nil))
+    (map (fn (start)
+           (when (if forward (and (> start line) (nil? to)) (< start line))
+             (set! to start)))
+         starts)
+    (cond (to (set-cursor to 1))
+          ((nil? starts) (message (git-merge-left nil)))
+          (true (message (if forward "No conflict after this one" "No conflict before this one"))))))
+
+(git-merge-command "git.merge_next" "Go to the next conflict" (fn () (git-merge-go true)))
+(git-merge-command "git.merge_prev" "Go to the conflict before" (fn () (git-merge-go false)))
+
+; The conflict the cursor is in, as one side has it, or both.
+(defn git-merge-take (how)
+  (let ((blocks (conflicts (buffer-text)))
+        (at (git-merge-at blocks (car (cursor)))))
+    (if (nil? at)
+        (message "The cursor is in no conflict: ]n goes to the next")
+        (let ((block (nth at blocks))
+              (start (get block :start))
+              (end (get block :end))
+              (part (fn (from to)
+                      (let ((out nil) (n from))
+                        (while (< n to)
+                          (set! out (cons (buffer-line n) out))
+                          (set! n (+ n 1)))
+                        (reverse out))))
+              (ours (part (+ start 1) (or (get block :base) (get block :middle))))
+              (theirs (part (+ (get block :middle) 1) end))
+              (taken (cond ((= how 'ours) ours) ((= how 'theirs) theirs) (true (append ours theirs))))
+              (text (join taken "\n")))
+          (cond ((< end (line-count))
+                 (edit (list start 1) (list (+ end 1) 1) (if taken (str text "\n") "")))
+                ; The last lines: the line break before them goes too, if
+                ; nothing takes their place.
+                ((or taken (= start 1))
+                 (edit (list start 1) (list end (+ 1 (length (buffer-line end)))) text))
+                (true
+                 (edit (list (- start 1) (+ 1 (length (buffer-line (- start 1)))))
+                       (list end (+ 1 (length (buffer-line end)))) "")))
+          (set-cursor (max 1 (min start (line-count))) 1)
+          (message (git-merge-left (conflicts (buffer-text))))))))
+
+(git-merge-command "git.merge_ours" "Take the conflict as our side has it"
+  (fn () (git-merge-take 'ours)))
+(git-merge-command "git.merge_theirs" "Take the conflict as their side has it"
+  (fn () (git-merge-take 'theirs)))
+(git-merge-command "git.merge_both" "Take the conflict as both sides have it, ours first"
+  (fn () (git-merge-take 'both)))
+
+(defcommand "git.merge_close" "Put the two sides of the merge away"
+  (fn ()
+    (if git-merge
+        (git-merge-close)
+        (message "Nothing is being merged"))))
+
+(defcommand "git.merge_read_only" "Say that a side of the merge is not to be edited"
+  (fn () (message "This side is git's, not to be edited: the file in the middle is")))
+
 ; -- opening
 
 ; The line of the file that a line of a diff is, given the hunk's first
@@ -1876,6 +2246,8 @@
           (stash (get item :stash)))
       (cond
         ((= kind 'shown) (git-open-shown root item))
+        ((and (= kind 'file) (= (get item :section) 'conflicts))
+         (git-merge-open root file))
         ((= kind 'commit-file)
          (let ((changed (get item :changed)))
            (git-view root (str (get item :said) " " (get changed :file))
@@ -2626,6 +2998,20 @@
   '("s" "git.stage"  "u" "git.unstage"  "x" "git.discard"  "-" "git.toggle_stage"
     "d" "git.read_only"  "c" "git.read_only"  "p" "git.read_only"
     "r" "git.read_only"  "J" "git.read_only"  "~" "git.read_only"))
+
+(git-keys 'git-merge
+  '("]n" "git.merge_next"  "[n" "git.merge_prev"
+    "co" "git.merge_ours"  "ct" "git.merge_theirs"  "cb" "git.merge_both"))
+
+(git-keys 'git-merge-side
+  '("q" "git.merge_close"
+    "i" "git.merge_read_only"  "I" "git.merge_read_only"  "a" "git.merge_read_only"
+    "A" "git.merge_read_only"  "o" "git.merge_read_only"  "O" "git.merge_read_only"
+    "d" "git.merge_read_only"  "D" "git.merge_read_only"  "c" "git.merge_read_only"
+    "C" "git.merge_read_only"  "r" "git.merge_read_only"  "R" "git.merge_read_only"
+    "s" "git.merge_read_only"  "S" "git.merge_read_only"  "x" "git.merge_read_only"
+    "X" "git.merge_read_only"  "p" "git.merge_read_only"  "P" "git.merge_read_only"
+    "J" "git.merge_read_only"  "." "git.merge_read_only"  "~" "git.merge_read_only"))
 
 (git-keys 'git-view
   '("<CR>" "git.view_open"  "o" "git.view_open"  "q" "git.view_close"
