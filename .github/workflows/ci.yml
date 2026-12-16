@@ -1,8 +1,8 @@
 # Checks every pull request: formatting, clippy, and the tests on Linux and
-# macOS. See plans/ci.md.
+# macOS. The README says how to run the same checks before sending one.
 #
 # There is no `push: branches: [main]`: release.yml calls this workflow on a
-# push to main, and releases only when it passes (plans/ci.md D5). So one
+# push to main, and releases only when it passes. So one
 # push runs it once.
 
 name: CI

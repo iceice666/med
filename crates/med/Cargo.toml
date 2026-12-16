@@ -17,9 +17,9 @@ med-term = { path = "../med-term" }
 med-layout = { path = "../med-layout" }
 gpui.workspace = true
 anyhow.workspace = true
-# The command line: `med --help`, unknown options refused (plans/cli.md D1).
+# The command line: `med --help`, unknown options refused.
 clap = { version = "4.6", features = ["derive"] }
-# `med completions SHELL` (plans/cli.md D10).
+# `med completions SHELL`.
 clap_complete = "4.6"
 # The images a Markdown preview shows: `data:` URLs, and `%20` in paths.
 data-url = "0.3"
@@ -29,7 +29,7 @@ imagesize = "0.14"
 # so `image-size` asks the same usvg (no fonts, as GPUI's).
 usvg = { version = "0.46", default-features = false }
 percent-encoding = "2"
-# setsid, for a med leaving the terminal (plans/cli.md D4).
+# setsid, for a med leaving the terminal.
 libc = "0.2"
 futures.workspace = true
 lsp-types.workspace = true
