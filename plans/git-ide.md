@@ -128,7 +128,15 @@ JetBrains 的勾選跟 git 的暫存區（index）是兩回事：沒勾的檔案
     - 暫存後又在磁碟上改回原樣的變更，HEAD→磁碟的 diff 是空的；檔案是 `[-]`，底下寫「(staged, then put back as it was: u unstages it)」。
     - 改名的檔案：三份 diff 對不上時，那幾行沒有位置，選到也不會動。
     - 訊息 pane（Q8）：第一次 `cc` 在 git 分頁下面開；`:w` 或在分頁按 `cc`（已經有訊息時）就 commit，之後 pane 清空留著。第一行 `# [ ] amend`，`ca` 切換，訊息是空的時放入上一個 commit 的訊息。`q` 關 git 分頁時一起關，沒 commit 的訊息留到下次（amend 時不留，關掉後回到新的 commit）；`:q` 只關 pane。已暫存檔案的清單拿掉了，變更區就看得到。
-- [ ] **G4 Log**：parents、`log-graph`；Commits 區塊換成帶圖的 log、`F` 篩選、分批讀取；右側 pane 是 commit 的檔案樹，`enter` 開 G1 的 diff。
+- [x] **G4 Log**：parents、`log-graph`；Commits 區塊換成帶圖的 log、`F` 篩選、分批讀取；右側 pane 是 commit 的檔案樹，`enter` 開 G1 的 diff。
+  - 做成的樣子（2026-12-16）：
+    - `med_git::Commit` 多了 `parents`；`Repo::log_query(LogQuery)` 用 `--topo-order --parents`，預設是 `--branches --remotes --tags HEAD`（Q10，不含 stash 和 notes），篩選是 `--author`、`--grep`（照字面、不分大小寫）、分支、`-- path`，加上 `--skip`／`-n`。
+    - 圖在 `med_git::graph`：每個 commit 一列，沒有另外的連接列；每條車道兩格（自己的符號和到下一條之間的線），合併、分出都畫在 commit 那一列（`●─╮`、`●─╯`、`├─●`，跨過別條時是 `┼`）。車道空出來就再用，所以前面的列不管後面讀了多少都一樣（有測試）。每條車道一個編號，lisp 用 `git-lane-colors` 輪流上色。
+    - lisp 是新的 `(git 'log-graph options)`（`:graph` 每列的文字，`:lanes` 每段的車道），`'log` 和 `'overview` 照舊（`'log` 多了 `:parents`）。git 分頁讀 `'overview 0` 再讀 `'log-graph`，一起畫。
+    - 分批：`git-log-limit` 改成一批幾個（100，原本是列出幾個、40）。游標到最後一個 commit 時讀下一批；超過 `git-log-most`（1000）時往後移，標題寫範圍（`Commits (101–1100)`）。每次多讀一個，才知道後面還有沒有（`Commits (100+)`）。往後移了的時候，host 讀前面 skip 加上要列的那些，從第一個算圖再丟掉前面的列，所以從上面進來的車道還在，列跟沒移時一樣（作者、文字篩選沒有圖，直接用 `--skip`）。重讀整個分頁時照目前的範圍和篩選讀。git 不接受的篩選（不存在的分支）列成沒有 commit，訊息是 git 說的。
+    - 篩選：`Fa`、`Fp`、`Ft`、`Fb`、`Fc`，用 `ct` 那個 popup 問，預先填好游標那一行的東西（commit 的作者、檔案或資料夾的路徑、分支或 tag 的名稱），或目前的條件。篩到沒有時區塊還在，寫「No commit is like that: Fc lists them all」。作者、文字篩選時沒有線，只有 `●`（Q9）：git 不會改寫它們的 parents。
+    - `ri` 不再用列出的 commit，改讀 HEAD 的 log（`git-log-most` 個）；游標上的 commit 不在這個分支上時說明。
+    - 右側 pane：commit、分支、tag 都是訊息加檔案樹（Q11）：新的 `(git 'commit-files rev)`，跟第一個 parent 比（Q12，沒有 parent 時跟空的 tree 比），`-M -z`，所以改名和中文檔名都對。資料夾不能收合。檔案上 `enter` 開 `(git 'commit-diff rev file orig)` 的 diff 分頁（G1 的並排或 unified）。commit 的 `enter`（整個 `git show`）照舊。
 - [ ] **G5 三方合併**：三個 pane、衝突塊的記號、`co`/`ct`/`cb`、`]n`/`[n`、左右跟著捲、解決後 `git add`。
 
 每個 milestone 做完：測試、fmt、clippy、在 app 裡看，然後問要不要 commit。
@@ -142,4 +150,8 @@ JetBrains 的勾選跟 git 的暫存區（index）是兩回事：沒勾的檔案
 - ~~**Q6** git 分頁裡 `space` 是 leader（`space g`、`space b`），切換勾選用哪個鍵？~~ 決定：`-`，跟 vim-fugitive 一樣（2026-12-15）。`s`/`u`/`S`/`U` 照舊。
 - ~~**Q7** 一個「變更」區時，檔案底下的 diff？~~ 決定：一份 HEAD 對磁碟的 diff，每個 hunk 有 `[x]`/`[-]`/`[ ]`，由暫存區的 diff 和沒暫存的 diff 算出來（2026-12-15）。
 - ~~**Q8** 訊息 pane 什麼時候開？~~ 決定：第一次 `cc` 開，commit 之後還開著，直到關掉（2026-12-15）。
+- ~~**Q9** 依作者、文字篩選時，git 不改寫 parents，線連不起來：畫什麼？~~ 決定：沒有線，每列只有 `●`（2026-12-16）。路徑、分支篩選照常畫。
+- ~~**Q10** 預設列哪些 commit？~~ 決定：所有分支、remote 的分支、tag 和 HEAD，不含 stash 和 notes（2026-12-16）。
+- ~~**Q11** 右側 pane 在分支、tag 上顯示什麼？~~ 決定：跟 commit 一樣，它所在 commit 的訊息和檔案（2026-12-16）。
+- ~~**Q12** merge commit 的檔案？~~ 決定：跟第一個 parent 比（2026-12-16）。
 - ~~**Q5** 窄的時候改成 unified 的寬度門檻：先定 100 格，在 app 裡看過再調。~~ 決定：維持 100（2026-12-15）。1280px 的視窗裡右側 pane 約 70 格，所以照 git 的寫法顯示；寬的分頁才並排。

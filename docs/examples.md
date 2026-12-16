@@ -149,7 +149,7 @@ inserted into a listing, and no searching or replacing in the files.
 
 Git, with `git.mlisp`, is a tab of text: what git stopped in the middle
 of, the files with conflicts, the changed files as a tree of their
-folders, the stashes, the branches, those of the remotes, the tags and the last
+folders, the stashes, the branches, those of the remotes, the tags and the
 commits. The motions, the search and
 `y` are vim's, and each other key does one thing to what the cursor is
 on. The text is git's own: it is read again after each thing done, and
@@ -173,6 +173,7 @@ when the files change on disk.
 | `rc`, `ra`, `rk` | when git stopped in the middle (a rebase, a merge, a cherry-pick, a revert): goes on, gives up (after asking), skips |
 | `p`, `P`, `f` | pull, push, fetch; on a tag, `P` sends that tag |
 | `]h`, `[h` | goes to the next hunk of a diff, or the one before |
+| `Fa`, `Fp`, `Ft`, `Fb`, `Fc` | lists only the commits by an author, that change a file or a folder, with some words in the message, of one branch; all of them again |
 | `g r`, `q`, `g ?` | reads the repository again; closes the tab, the pane at its right and the message pane; lists these keys, with `which-key.mlisp` |
 
 Under Changes, the files are a tree of their folders; a folder with
@@ -187,9 +188,27 @@ To stage only some lines of a diff, select them first: `V`, `j`, `s`
 stages those lines and no others, and `u` and `x` go by a selection the
 same way. A selection that has a file's own line is the whole file.
 
+Under Commits are those of every branch, remote branch and tag, and of
+HEAD, the newest first, each after its row of the graph: `●` is the
+commit and the lines are its branches, each in a color of its own
+(`git/git-lane-colors`), joined where one was made from another (`╯`)
+or merged into it (`╮`). The first `git/git-log-limit` (100) are read,
+and the next as many once the cursor is on the last; past
+`git/git-log-most` (1000) the first ones go, and the heading says which
+are listed (`Commits (101–1100)`). `F` lists only some: `Fa` those by
+an author, `Fp` those that change a file or a folder, `Ft` those with
+some words in the message, `Fb` those of one branch, each asked for in
+a popup with the one on the line written already; `Fc` lists them all
+again. The heading says how they are filtered (`Commits (12, author:
+Ada)`). By an author or by words, the commits listed are mostly not
+each other's parents, so there are no lines between them. `ri` goes by
+the branch the repository is on, whatever is listed.
+
 A pane at the right of the tab shows what the cursor is on: a file's
-diff, a commit's changes, a stash's, or those of the commit a branch or
-a tag is at. It follows the cursor once the cursor stays a moment, and
+diff; a commit's message and the files it changed, as a tree of their
+folders (a merge's from the branch it was made on), and so for the
+commit a branch or a tag is at, where `enter` on a file shows what the
+commit changed in it, in a tab; or a stash's changes. It follows the cursor once the cursor stays a moment, and
 in a diff on show in the tab it goes to the cursor's hunk. It is text
 with keys of its own: `s`, `u` and `x` there act on its lines as in the
 tab, the file's name standing for the whole file; `enter` opens the
@@ -252,5 +271,5 @@ file being edited and not on disk: `u` undoes that.
 What git says of the last thing done is under the branch at the top,
 until the next: a failed push, or which files conflict. The keys are
 after each heading; `(set! git/git-hints false)` leaves them out.
-`git/git-log-limit` is how many commits are listed (40), and
-`git/git-diff-limit` how many lines of one file's diff (2000).
+`git/git-diff-limit` is how many lines of one file's diff are shown
+(2000).

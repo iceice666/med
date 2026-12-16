@@ -6,7 +6,8 @@
 ; space g, or ⌘⇧G, opens the tab, and closes it again. It lists what git
 ; stopped in the middle of, the files with conflicts, the changed files
 ; as a tree of their folders, the stashes, the branches, those of the
-; remotes, the tags and the last commits. It is text: j k, /, { } and the other motions are vim's, and
+; remotes, the tags and the commits. It is text: j k, /, { } and the
+; other motions are vim's, and
 ; so is y, to copy a hash or a path. The text is git's own, not to be
 ; edited: git reads it again after each thing done.
 ;
@@ -80,10 +81,27 @@
 ;   q        close the tab            g ?   all of these keys, with
 ;                                           which-key.mlisp (as init.mlisp has it)
 ;
+; Commits lists those of every branch, remote branch and tag, the newest
+; first, each after its line of the graph: ● the commit, and the lines
+; of its branches, joined where one was made from another or merged into
+; it. The first 100 are read (`git-log-limit`), and the next ones once
+; the cursor is on the last; past `git-log-most` the first ones go. F
+; lists only some of them:
+;
+;   Fa  by an author          Ft  with some words in the message
+;   Fp  that change a file or a folder (the one on the line, at first)
+;   Fb  of one branch (the one on the line, at first)
+;   Fc  all of them again
+;
+; By an author or by words, the commits listed are mostly not each
+; other's parents: there are no lines between them.
+;
 ; A pane at the right of the tab shows what the cursor is on: the file's
-; diff, the commit's changes, the stash's. s u x act on its lines as in
-; the tab, enter opens the file, q closes the pane. (set! git/git-side
-; false) leaves it out.
+; diff; the message of the commit, or of the one a branch or a tag is
+; at, and the files it changed (enter shows what it changed in one); the
+; stash's changes. s u x act on a diff's lines as in the tab, enter
+; opens the file, q closes the pane. (set! git/git-side false) leaves it
+; out.
 ;
 ; space b, in a file, puts who last changed each of its lines in a tab:
 ; the commit and its day before each line, the author and what the
@@ -100,10 +118,12 @@
 
 (module git
   :description "The repository as text: changes, branches, commits and stashes"
-  :export (git-log-limit git-diff-limit git-hints git-folded git-side git-side-delay
-            git-split-width))
+  :export (git-log-limit git-log-most git-lane-colors git-diff-limit git-hints git-folded
+            git-side git-side-delay git-split-width))
 
-(def git-log-limit 40)      ; how many commits are listed
+(def git-log-limit 100)     ; how many commits are read at a time
+(def git-log-most 1000)     ; how many are listed at most: past that, the first go
+(def git-lane-colors '(blue magenta green cyan red))   ; the lines of the graph
 (def git-diff-limit 2000)   ; how many lines of one file's diff are shown
 (def git-hints true)        ; false to leave the keys out of the headings
 (def git-side true)         ; false for no pane at the right
@@ -122,7 +142,10 @@
 
 ; By the project's root: what git said (:head :files :branches :remotes
 ; :tags :commits :stashes), the files whose diffs are shown (:open) and those diffs
-; (:diffs), the headings with nothing shown under them (:folded), the
+; (:diffs), which commits are listed (:log, the filters; :log-skip and
+; :log-count, how many are left out first and listed; :log-more, whether
+; there are more), the line to put the cursor on once it is laid out
+; (:goto), the headings with nothing shown under them (:folded), the
 ; text the tab was laid out as (:shown), what git is doing (:busy) and
 ; said when done (:notice), a message written but not committed
 ; (:draft), and what the pane at the right shows (:side-key) and is
@@ -197,6 +220,8 @@
           ((= kind 'tag) (str "tag:" (get (get item :tag) :name)))
           ((= kind 'commit) (str "commit:" (get (get item :commit) :hash)))
           ((= kind 'stash) (str "stash:" (get (get item :stash) :index)))
+          ((= kind 'commit-file)
+           (str "commit-file:" (get item :revision) ":" (get (get item :changed) :file)))
           (true nil))))
 
 (defn git-visual? ()
@@ -563,9 +588,22 @@
     (text (or (get tag :subject) "") :truncate true)
     (text (or (get tag :date) "") :color 'muted-foreground)))
 
+; A lane of the graph in its color: one after the other, the first again
+; after the last.
+(defn git-lane-color (lane)
+  (nth (mod lane (length git-lane-colors)) git-lane-colors))
+
+; The commit's row of the graph: the lines of the lanes, in their colors.
+(defn git-graph-cell (commit)
+  (text (get commit :graph "●")
+        :spans (map (fn (part)
+                      (list (first part) (nth 1 part) (git-lane-color (nth 2 part))))
+                    (get commit :lanes))))
+
 (defn git-commit-row (commit)
   (let ((refs (get commit :refs)))
     (git-grid-row (list :kind 'commit :commit commit)
+      (git-graph-cell commit)
       (text (get commit :short) :color 'warning)
       ; The names on the commit give up their room before what it says.
       (row :gap 1
@@ -576,12 +614,15 @@
 
 ; A heading and what is under it, which `body` makes of `things`; nothing
 ; at all for no things.
-(defn git-section (root section title things hint body)
+; In the brackets after the title, how many there are, or what `counted`
+; says.
+(defn git-section (root section title things hint body & counted)
   (when things
     (let ((folded (member? section (git-of root :folded))))
       (list (text "")
             (git-headed (list :kind 'heading :section section)
-                        (text (str title " (" (length things) ")") :color 'info)
+                        (text (str title " (" (or (first counted) (length things)) ")")
+                              :color 'info)
                         (if folded "tab shows them" hint))
             (unless folded (body things))))))
 
@@ -616,9 +657,39 @@
       (git-section root 'tags "Tags" (git-of root :tags)
         "enter show · a merge · P push · x delete · ct new"
         (git-grid (list 'auto '(grow 1) 'auto) 1 git-tag-row))
-      (git-section root 'commits "Commits" (git-of root :commits)
-        "enter show · a cherry-pick · rv revert · ri rebase · rs rm rh reset · ct tag"
-        (git-grid (list 'auto '(grow 1) 'auto 'auto) 1 git-commit-row)))))
+      (git-log-section root))))
+
+; -- the commits
+
+; The filters as words: "author: Ada, path: src", or nil for none.
+(defn git-log-filter-words (root)
+  (let ((chosen (git-of root :log))
+        (words (filter (fn (words) words)
+                 (map (fn (pair)
+                        (let ((value (get chosen (first pair))))
+                          (when value (str (nth 1 pair) ": " value))))
+                      '((:branch "branch") (:author "author")
+                        (:path "path") (:text "text"))))))
+    (when words (join words ", "))))
+
+; The commits, with the lines of the graph: how many, which if the first
+; are left out, and how they are filtered, in the heading. Filtered, it is
+; there with none, to say so.
+(defn git-log-section (root)
+  (let ((commits (git-of root :commits))
+        (filtered (git-log-filter-words root))
+        (skip (git-of root :log-skip 0))
+        (count (cond ((> skip 0) (str (+ skip 1) "–" (+ skip (length commits))))
+                     ((git-of root :log-more) (str (length commits) "+"))
+                     (true (str (length commits))))))
+    (git-section root 'commits "Commits" (or commits (when filtered '(none)))
+      "enter show · a cherry-pick · rv revert · ri rebase · rs rm rh reset · F filter"
+      (fn (things)
+        (if commits
+            (grid :columns (list 'auto 'auto '(grow 1) 'auto 'auto) :gap 1
+                  (map git-commit-row commits))
+            (git-note "No commit is like that: Fc lists them all")))
+      (if filtered (str count ", " filtered) count))))
 
 ; The first file with a change, as its key, or nil.
 (defn git-first-file (root)
@@ -635,8 +706,9 @@
 ; brought up, on the first file.
 (defn git-render (root key)
   (let ((here (= (scratch-name) (git-tab root)))
-        (key (or key (unless here (git-first-file root)))))
+        (key (or key (git-of root :goto) (unless here (git-first-file root)))))
     (git-set root :stale false)
+    (git-set root :goto nil)
     (open-scratch (git-tab root))
     (set-buffer-keys '(git))
     (render-view (git-layout root))
@@ -930,16 +1002,18 @@
              :title (get file :file)
              :request (list 'changes file)))
       (commit
-       (list :key (str "show:" (get commit :hash))
+       (list :key (str "files:" (get commit :hash))
              :title (str "commit " (get commit :short) " " (get commit :subject))
-             :request (list 'show (get commit :hash))))
+             :revision (get commit :hash) :said (get commit :short)
+             :request (list 'commit-files (get commit :hash))))
       (stash
        (list :key (str "stash:" (get stash :index))
              :title (str "stash@{" (get stash :index) "} " (get stash :message))
              :request (list 'stash-show (get stash :index))))
       (revision
-       (list :key (str "show:" revision) :title (git-say-revision item)
-             :request (list 'show revision)))
+       (list :key (str "files:" revision) :title (git-say-revision item)
+             :revision revision :said (git-say-revision item)
+             :request (list 'commit-files revision)))
       (true nil))))
 
 ; A file's diff is laid out as under it in the tab, its lines things the
@@ -957,12 +1031,48 @@
                 (git-box (git-file-staged file))
                 title)
               (git-change-diff-rows section file said))))
+      ((get subject :revision)
+       (col title
+            (text "")
+            (git-commit-files-rows (get subject :revision) (get subject :said) said)))
       ((git-split?) (col title (text "") (git-split-show said)))
       (true
        (col title
             (text "")
             (map (fn (line) (text line :color (git-diff-color line) :nowrap true))
                  (git-take git-diff-limit (lines said))))))))
+
+; A commit's whole message, and the files it changed as a tree of their
+; folders: enter on one shows what the commit changed in it. `answer` is
+; what git said, or what went wrong.
+(defn git-commit-files-rows (revision said answer)
+  (if (string? answer)
+      (list (git-note answer))
+      (let ((files (get answer :files)))
+        (list
+          (map (fn (line) (text line :truncate true))
+               (lines (trim (get answer :message))))
+          (text "")
+          (if files
+              (map (fn (entry)
+                     (if (= (get entry :kind) 'dir)
+                         (text (str "▾ " (get entry :name) "/") :color 'info :truncate true
+                               :padding-left (* 2 (get entry :depth)))
+                         (git-commit-file-row revision said entry)))
+                   (git-tree-level
+                     (map (fn (file) (list (split (get file :file) "/") file)) files)
+                     0 ""))
+              (git-note "It changed no file"))))))
+
+(defn git-commit-file-row (revision said entry)
+  (let ((file (get entry :file))
+        (item (list :kind 'commit-file :revision revision :said said :changed file)))
+    (row :item item :key (git-item-key item) :gap 1 :padding-left (* 2 (get entry :depth))
+      (text (get file :status) :color (git-letter-color (get file :status)))
+      (text (if (get file :orig)
+                (str (get entry :name) " ← " (get file :orig))
+                (get entry :name))
+            :truncate true))))
 
 ; Draw it in the pane: drawn again, the cursor on the line it was on, as
 ; render-view keeps it; else on the line of the tab's thing, or at the
@@ -1084,8 +1194,10 @@
 (add-hook 'cursor-moved
   (fn ()
     (let ((root (git-here)))
-      (when (and root (git-side-pane root))
-        (git-side-follow root (view-item) false)))))
+      (when root
+        (git-log-more root (view-item))
+        (when (git-side-pane root)
+          (git-side-follow root (view-item) false))))))
 
 ; The tab closed some other way (:q): the pane at its right goes too.
 (add-hook 'buffer-entered
@@ -1126,20 +1238,85 @@
 (defn git-refresh (root)
   (let ((asked (+ 1 (git-of root :asked 0))))
     (git-set root :asked asked)
-    (git 'overview git-log-limit
+    (git 'overview 0
       (fn (all problem)
         (when (= asked (git-of root :asked))
           (if problem
               (do (git-set root :opening false)
                   (message problem))
-              (do (git-set root :head (get all :head))
-                  (git-set root :files (get all :files))
-                  (git-set root :branches (get all :branches))
-                  (git-set root :remotes (get all :remotes))
-                  (git-set root :tags (get all :tags))
-                  (git-set root :commits (get all :commits))
-                  (git-set root :stashes (get all :stashes))
-                  (git-read-diffs root asked))))))))
+              (git 'log-graph (git-log-options root)
+                (fn (commits problem)
+                  (when (= asked (git-of root :asked))
+                    (when problem (message problem))
+                    (git-set root :head (get all :head))
+                    (git-set root :files (get all :files))
+                    (git-set root :branches (get all :branches))
+                    (git-set root :remotes (get all :remotes))
+                    (git-set root :tags (get all :tags))
+                    (git-set root :stashes (get all :stashes))
+                    (git-log-read root commits)
+                    (git-read-diffs root asked))))))))))
+
+; What the log is asked for: the filters, and how many commits from
+; where, one more than are listed, to know if there are more. By an
+; author or a text, the commits listed are mostly not each other's
+; parents: there is no graph to draw.
+(defn git-log-options (root)
+  (let ((chosen (git-of root :log)))
+    (append chosen
+            (list :skip (git-of root :log-skip 0)
+                  :limit (+ 1 (git-of root :log-count git-log-limit))
+                  :graph (not (or (get chosen :author) (get chosen :text)))))))
+
+(defn git-log-read (root commits)
+  (let ((count (git-of root :log-count git-log-limit)))
+    (git-set root :commits (git-take count commits))
+    (git-set root :log-more (> (length commits) count))))
+
+; Read the commits again, and nothing else.
+(defn git-read-log (root)
+  (let ((asked (+ 1 (git-of root :log-asked 0))))
+    (git-set root :log-asked asked)
+    (git-set root :log-reading true)
+    (git 'log-graph (git-log-options root)
+      (fn (commits problem)
+        (when (= asked (git-of root :log-asked))
+          (git-set root :log-reading false)
+          ; What git would not list (a branch that is not there) is listed
+          ; as none, the filters in the heading to be changed.
+          (when problem (message problem))
+          (git-log-read root commits)
+          (git-update root))))))
+
+; The cursor on the last commit listed: the next ones are read, as many
+; as `git-log-limit`; past `git-log-most`, the first ones go.
+(defn git-log-more (root item)
+  (let ((commits (git-of root :commits)))
+    (when (and (= (get item :kind) 'commit)
+               commits
+               (git-of root :log-more)
+               (not (git-of root :log-reading))
+               (not (member? 'commits (git-of root :folded)))
+               (= (get (git-commit-of item) :hash) (get (last commits) :hash)))
+      (let ((count (+ (git-of root :log-count git-log-limit) git-log-limit)))
+        (if (> count git-log-most)
+            (do (git-set root :log-skip (+ (git-of root :log-skip 0) (- count git-log-most)))
+                (git-set root :log-count git-log-most))
+            (git-set root :log-count count))
+        (git-read-log root)))))
+
+; Only the commits that are like this, and like the other filters: from
+; the first of them again, the cursor on the heading.
+(defn git-log-filter (root name value)
+  (git-set root :log (git-put (git-of root :log) name value))
+  (git-log-anew root))
+
+(defn git-log-anew (root)
+  (git-set root :log-skip 0)
+  (git-set root :log-count git-log-limit)
+  (git-set root :folded (git-without (git-of root :folded) 'commits))
+  (git-set root :goto "heading:commits")
+  (git-read-log root))
 
 ; What is on disk changed: so may have what git says of it.
 (def git-quiet false)   ; while this program itself has the disk read again
@@ -1220,9 +1397,10 @@
 (def git-naming nil)   ; (:label :then), waiting for a name
 
 ; Ask for a name, and call `then` with it unless it is empty.
-(defn git-ask-name (label then)
+; `initial`, if given, is written already.
+(defn git-ask-name (label then & initial)
   (set! git-naming (list :label label :then then))
-  (set-input 'git-prompt 'text "")
+  (set-input 'git-prompt 'text (or (first initial) ""))
   (focus-panel 'git-prompt))
 
 (defn git-named (text)
@@ -1308,6 +1486,41 @@
 
 (git-command "git.close" "Close the tab of the repository"
   (fn (root item) (git-close root)))
+
+; -- which commits are listed
+
+(git-command "git.filter_author" "List only the commits by an author"
+  (fn (root item)
+    (git-ask-name "Only the commits by (a name, or a part of it):"
+      (fn (author) (git-log-filter root :author author))
+      (or (get (git-of root :log) :author) (get (git-commit-of item) :author)))))
+
+(git-command "git.filter_text" "List only the commits with some words in the message"
+  (fn (root item)
+    (git-ask-name "Only the commits whose message has:"
+      (fn (words) (git-log-filter root :text words))
+      (get (git-of root :log) :text))))
+
+(git-command "git.filter_path" "List only the commits that change a file or a folder"
+  (fn (root item)
+    (git-ask-name "Only the commits that change (a path in the repository):"
+      (fn (path) (git-log-filter root :path path))
+      (or (get (get item :file) :file) (get item :dir)
+          (get (git-of root :log) :path)))))
+
+(git-command "git.filter_branch" "List only the commits of one branch"
+  (fn (root item)
+    (git-ask-name "Only the commits of (a branch, a tag or a commit):"
+      (fn (branch) (git-log-filter root :branch branch))
+      (or (get (git-branch-of item) :name) (get (git-remote-of item) :name)
+          (get (git-tag-of item) :name) (get (git-of root :log) :branch)))))
+
+(git-command "git.filter_clear" "List the commits of every branch again"
+  (fn (root item)
+    (if (git-log-filter-words root)
+        (do (git-set root :log nil)
+            (git-log-anew root))
+        (message "The commits are not filtered: Fa, Fp, Ft and Fb filter them"))))
 
 (git-command "git.read_only" "Say that the text is not to be edited"
   (fn (root item) (message "This text is git's, not to be edited: g? lists the keys")))
@@ -1663,6 +1876,10 @@
           (stash (get item :stash)))
       (cond
         ((= kind 'shown) (git-open-shown root item))
+        ((= kind 'commit-file)
+         (let ((changed (get item :changed)))
+           (git-view root (str (get item :said) " " (get changed :file))
+                     'commit-diff (get item :revision) (get changed :file) (get changed :orig))))
         ((and file (not (file-exists? (get file :path))))
          (message (get file :file) " is not there to open"))
         ((= kind 'file) (open-file (get file :path)))
@@ -1961,35 +2178,45 @@
 (defn git-rebase-tab (root) (str "git rebase: " root))
 
 ; The commits from the line's up to the last, the first done first, as
-; the list `git rebase -i` goes by.
+; the list `git rebase -i` goes by: of the branch the repository is on,
+; whatever the log lists.
 (git-change "git.rebase_from"
   "Do the commits again from the one on the line, by a list written as text"
   (fn (root item)
-    (let ((commit (git-commit-of item))
-          (hash (get commit :hash))
-          (at (find-index (fn (other) (= (get other :hash) hash))
-                          (git-of root :commits))))
+    (let ((commit (git-commit-of item)))
       (if (nil? commit)
           (message "ri is for a commit: the first of those to do again")
-          (git-write (git-rebase-tab root)
-            (join (map (fn (other) (str "pick " (get other :short) " " (get other :subject)))
-                       (reverse (git-take (+ at 1) (git-of root :commits))))
-                  "\n")
-            (list "The commits to do again, the first one first: :w does it."
-                  "Closing the tab gives it up. The order of the lines is the order"
-                  "of the commits, and the word before each says what becomes of it:"
-                  ""
-                  "  pick    it stays as it is"
-                  "  edit    git stops there: ca changes it, rc goes on"
-                  "  squash  it goes into the one above, the messages together"
-                  "  fixup   it goes into the one above, its own message dropped"
-                  "  drop    it is left out, as when its line is taken away")
-            (fn (todo)
-              (if (= todo "")
-                  (message "Nothing to do: every line is gone")
-                  (do (git-close-tab (git-rebase-tab root))
-                      (git-do root "rebase"
-                              (list 'rebase-interactive hash (str todo "\n")))))))))))
+          (git 'log nil git-log-most
+            (fn (commits problem)
+              (let ((hash (get commit :hash))
+                    (at (find-index (fn (other) (= (get other :hash) hash)) commits)))
+                (cond
+                  (problem (message problem))
+                  ((nil? at)
+                   (message "ri is for a commit of " (get (git-of root :head) :name "the branch")
+                            ", the branch the repository is on"))
+                  (true (git-rebase-list root hash (reverse (git-take (+ at 1) commits))))))))))))
+
+(defn git-rebase-list (root hash commits)
+  (git-write (git-rebase-tab root)
+    (join (map (fn (other) (str "pick " (get other :short) " " (get other :subject)))
+               commits)
+          "\n")
+    (list "The commits to do again, the first one first: :w does it."
+          "Closing the tab gives it up. The order of the lines is the order"
+          "of the commits, and the word before each says what becomes of it:"
+          ""
+          "  pick    it stays as it is"
+          "  edit    git stops there: ca changes it, rc goes on"
+          "  squash  it goes into the one above, the messages together"
+          "  fixup   it goes into the one above, its own message dropped"
+          "  drop    it is left out, as when its line is taken away")
+    (fn (todo)
+      (if (= todo "")
+          (message "Nothing to do: every line is gone")
+          (do (git-close-tab (git-rebase-tab root))
+              (git-do root "rebase"
+                      (list 'rebase-interactive hash (str todo "\n"))))))))
 
 (git-change "git.rebase_onto" "Rebase onto the branch or commit on the line"
   (fn (root item)
@@ -2368,6 +2595,8 @@
     "p" "git.pull"  "P" "git.push"  "f" "git.fetch"
     "gr" "git.refresh"  "q" "git.close"
     "]h" "git.next_hunk"  "[h" "git.prev_hunk"
+    "Fa" "git.filter_author"  "Fp" "git.filter_path"  "Ft" "git.filter_text"
+    "Fb" "git.filter_branch"  "Fc" "git.filter_clear"
     ; Vim's edits that are none of git's.
     "i" "git.read_only"  "I" "git.read_only"  "d" "git.read_only"
     "D" "git.read_only"  "C" "git.read_only"  "R" "git.read_only"

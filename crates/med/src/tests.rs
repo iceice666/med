@@ -7036,8 +7036,14 @@ fn shows_what_the_cursor_is_on_beside_the_git_tab(cx: &mut TestAppContext) {
         .rposition(|line| line.contains(" first"))
         .unwrap();
     eval_here(&ws, &format!("(set-cursor {} 1)", commit + 1), cx);
+    // Of a commit, its message and the files it changed.
     assert!(wait_for(cx, |cx| side(cx).starts_with("\"commit ")));
-    assert!(side(cx).contains("diff --git"), "{}", side(cx));
+    assert!(
+        wait_for(cx, |cx| side(cx)
+            .contains("\\nfirst\\n\\nA a.txt\\nA b.txt")),
+        "{}",
+        side(cx)
+    );
     git_goto(&ws, None, "[ ] M a.txt", cx);
     assert!(wait_for(cx, |cx| side(cx).starts_with("\"[ ] a.txt\\n")));
 
@@ -7301,6 +7307,268 @@ fn stages_and_commits_from_the_git_tab(cx: &mut TestAppContext) {
 
 /// The changed files are a tree of their folders, each with a box that
 /// says what of it is staged; - checks and unchecks a folder's at once.
+/// The log lists every branch's commits after the lines of their graph,
+/// reads more of them as the cursor gets to the last, lists only some by
+/// the F keys, and beside it shows a commit's message and files.
+#[gpui::test]
+fn lists_commits_with_a_graph_in_the_git_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    project.git(&["checkout", "-q", "-b", "feature"]);
+    fs::write(project.path("b.txt"), "b\n").unwrap();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "feature work"]);
+    project.git(&["checkout", "-q", "main"]);
+    fs::write(project.path("c.txt"), "c\n").unwrap();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "main work"]);
+    project.git(&["merge", "-q", "--no-ff", "-m", "merge feature", "feature"]);
+    fs::create_dir_all(project.path("docs")).unwrap();
+    fs::write(project.path("docs/說明.md"), "中文\n").unwrap();
+    project.git(&["add", "-A"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "--author",
+        "Ada <ada@example.invalid>",
+        "-m",
+        "docs",
+    ]);
+
+    let (ws, cx) = open_with(
+        &[
+            GIT,
+            UNIFIED,
+            "(set! git-side-delay 0)",
+            "(set! git-log-limit 2)",
+            "(set! git-log-most 3)",
+        ],
+        &project,
+        &["a.txt"],
+        cx,
+    );
+    let root = project.0.display().to_string();
+    let commits = |cx: &mut VisualTestContext| -> Vec<String> {
+        text(&ws, cx)
+            .lines()
+            .skip_while(|line| !line.starts_with("Commits"))
+            .take_while(|line| !line.is_empty())
+            .map(|line| line.trim_end().to_string())
+            .collect()
+    };
+    let heading = |cx: &mut VisualTestContext| -> String {
+        commits(cx)
+            .first()
+            .map_or(String::new(), |line| left_sides(line).to_string())
+    };
+    let row = |cx: &mut VisualTestContext, subject: &str| -> String {
+        commits(cx)
+            .into_iter()
+            .find(|line| line.contains(subject))
+            .unwrap_or_default()
+    };
+
+    cx.simulate_keystrokes("space g");
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (2+)"),
+        "{}",
+        text(&ws, cx)
+    );
+    assert!(row(cx, " docs").starts_with("●   "), "{:?}", commits(cx));
+    assert!(
+        row(cx, "merge feature").starts_with("●─╮ "),
+        "{:?}",
+        commits(cx)
+    );
+    // Each lane in its color: the merged branch's is the next.
+    let lanes = format!("(get (nth 1 (git-of \"{root}\" :commits)) :lanes)");
+    assert_eq!(lisp(&lanes, cx), "((0 1 0) (1 3 1))");
+
+    // On the last, the next are read: past the most, the first go.
+    let last = |cx: &mut VisualTestContext| {
+        let lines = commits(cx);
+        lines.last().unwrap().clone()
+    };
+    let goto_last = |cx: &mut VisualTestContext| {
+        let line = last(cx);
+        let at = text(&ws, cx)
+            .lines()
+            .position(|other| other.trim_end() == line)
+            .unwrap();
+        eval_here(&ws, &format!("(set-cursor {} 1)", at + 1), cx);
+    };
+    goto_last(cx);
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (2–4)"),
+        "{:?}",
+        commits(cx)
+    );
+    goto_last(cx);
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (4–5)"),
+        "{:?}",
+        commits(cx)
+    );
+    // The rows are as they are with none left out: main's lane comes in
+    // from above, and joins the first commit.
+    assert!(
+        row(cx, "main work").starts_with("● │ "),
+        "{:?}",
+        commits(cx)
+    );
+    assert!(row(cx, " first").starts_with("●─╯ "), "{:?}", commits(cx));
+
+    // F lists only some: by an author there are no lines to draw.
+    git_goto(&ws, None, &heading(cx), cx);
+    cx.simulate_keystrokes("F a");
+    cx.run_until_parked();
+    assert!(shown_panel("git-prompt", cx));
+    cx.simulate_input("Ada");
+    cx.simulate_keystrokes("enter");
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (1, author: Ada)"),
+        "{:?}",
+        commits(cx)
+    );
+    assert!(row(cx, " docs").starts_with("● "), "{:?}", commits(cx));
+    assert_eq!(
+        cursor(&ws, cx).0,
+        line_of(&ws, None, &heading(cx), cx).unwrap()
+    );
+    cx.simulate_keystrokes("F c");
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (2+)"),
+        "{:?}",
+        commits(cx)
+    );
+    // By a path, then of a branch too.
+    git_goto(&ws, None, &heading(cx), cx);
+    cx.simulate_keystrokes("F p");
+    cx.run_until_parked();
+    cx.simulate_input("b.txt");
+    cx.simulate_keystrokes("enter");
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (1, path: b.txt)"),
+        "{:?}",
+        commits(cx)
+    );
+    cx.simulate_keystrokes("F t");
+    cx.run_until_parked();
+    cx.simulate_input("zzz");
+    cx.simulate_keystrokes("enter");
+    assert!(
+        wait_for(cx, |cx| heading(cx)
+            == "Commits (0, path: b.txt, text: zzz)"),
+        "{:?}",
+        commits(cx)
+    );
+    assert!(has_line(
+        &ws,
+        "No commit is like that: Fc lists them all",
+        cx
+    ));
+    cx.simulate_keystrokes("F c");
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (2+)"),
+        "{:?}",
+        commits(cx)
+    );
+    cx.simulate_keystrokes("F c");
+    cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(cx, |ws, _| ws.message.clone()).as_deref(),
+        Some("The commits are not filtered: Fa, Fp, Ft and Fb filter them")
+    );
+
+    // On a branch, Fb has its name written already.
+    git_goto(&ws, None, "  feature", cx);
+    cx.simulate_keystrokes("F b");
+    cx.run_until_parked();
+    assert_eq!(
+        eval_here(&ws, "(input-text 'git-prompt 'text)", cx),
+        "\"feature\""
+    );
+    cx.simulate_keystrokes("enter");
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (2, branch: feature)"),
+        "{:?}",
+        commits(cx)
+    );
+    assert!(
+        row(cx, "feature work").starts_with("● "),
+        "{:?}",
+        commits(cx)
+    );
+    // A branch that is not there lists none, and git says why.
+    git_goto(&ws, None, &heading(cx), cx);
+    cx.simulate_keystrokes("F b");
+    cx.run_until_parked();
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("enter");
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (0, branch: featurex)"),
+        "{:?}",
+        commits(cx)
+    );
+    assert!(
+        message(&ws, cx).contains("featurex"),
+        "{}",
+        message(&ws, cx)
+    );
+    cx.simulate_keystrokes("F c");
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (2+)"),
+        "{:?}",
+        commits(cx)
+    );
+
+    // Beside it, a commit's message and the files it changed: a merge's
+    // from the branch it was made on.
+    let side = |cx: &mut VisualTestContext| eval_here(&ws, "(with-pane 1 buffer-text)", cx);
+    goto_last(cx);
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (2–4)"),
+        "{:?}",
+        commits(cx)
+    );
+    let merge = row(cx, "merge feature");
+    git_goto(&ws, None, &merge, cx);
+    assert!(
+        wait_for(cx, |cx| side(cx).contains("\\nmerge feature\\n\\nA b.txt")),
+        "{}",
+        side(cx)
+    );
+    git_goto(&ws, None, &heading(cx), cx);
+    cx.simulate_keystrokes("F a");
+    cx.run_until_parked();
+    cx.simulate_input("Ada");
+    cx.simulate_keystrokes("enter");
+    assert!(
+        wait_for(cx, |cx| heading(cx) == "Commits (1, author: Ada)"),
+        "{:?}",
+        commits(cx)
+    );
+    let docs = row(cx, " docs");
+    git_goto(&ws, None, &docs, cx);
+    assert!(
+        wait_for(cx, |cx| side(cx)
+            .contains("\\ndocs\\n\\n▾ docs/\\n  A 說明.md")),
+        "{}",
+        side(cx)
+    );
+    // Enter on one shows what the commit changed in it.
+    eval_here(&ws, "(run \"workspace.pane_right\")", cx);
+    git_goto(&ws, None, "  A 說明.md", cx);
+    cx.simulate_keystrokes("enter");
+    assert!(
+        wait_for(cx, |cx| text(&ws, cx).contains("\n+中文")),
+        "{}",
+        text(&ws, cx)
+    );
+}
+
 #[gpui::test]
 fn lists_changes_as_a_tree_with_boxes(cx: &mut TestAppContext) {
     let project = Project::new(&[
@@ -7588,14 +7856,18 @@ fn rebases_and_merges_from_the_git_tab(cx: &mut TestAppContext) {
         let log = repo.log(None, 10).unwrap();
         log.into_iter().map(|commit| commit.subject).collect()
     };
-    // The line of the commit with that subject.
+    // The line of the commit with that subject, up to what is at its
+    // right: its graph, its hash, its names and its subject.
     let commit_line = |subject: &str, ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        let text = left_sides(&text(ws, cx));
-        let line = text
-            .lines()
-            .find(|line| line.ends_with(&format!(" {subject}")));
+        let text = text(ws, cx);
+        let line = text.lines().find_map(|line| {
+            let words = line.trim_start_matches(|c| "●│─╮╯╭╰├┤┼ ".contains(c));
+            let left = left_sides(words);
+            let graph = line.len() - words.len();
+            left.ends_with(&format!(" {subject}"))
+                .then(|| line[..graph + left.len()].to_string())
+        });
         line.unwrap_or_else(|| panic!("no commit {subject} in\n{text}"))
-            .to_string()
     };
 
     let (ws, cx) = open_with(&[GIT, NO_SIDE, UNIFIED], &project, &["a.txt"], cx);
@@ -7637,6 +7909,16 @@ fn rebases_and_merges_from_the_git_tab(cx: &mut TestAppContext) {
     project.git(&["commit", "-q", "-am", "ours"]);
     cx.simulate_keystrokes("g r");
     assert!(wait_for(cx, |cx| has_line(&ws, "  feature", cx)));
+    // ri is for the commits of the branch the repository is on, though the
+    // log lists feature's too.
+    let line = commit_line("theirs", &ws, cx);
+    git_goto(&ws, None, &line, cx);
+    cx.simulate_keystrokes("r i");
+    cx.run_until_parked();
+    assert_eq!(
+        message(&ws, cx),
+        "ri is for a commit of main, the branch the repository is on"
+    );
 
     // a on a branch merges it, after asking. Git stops for the conflict,
     // and the tab says so.
@@ -8027,7 +8309,12 @@ fn stashes_and_amends_from_the_git_tab(cx: &mut TestAppContext) {
     // The pane is for a commit anew again, and empty.
     assert!(wait_for(cx, |cx| text(&ws, cx) == format!("{anew}{end}")));
     eval_here(&ws, "(run \"workspace.pane_up\")", cx);
-    assert!(wait_for(cx, |cx| has_line(&ws, "Commits (1)", cx)));
+    // The log lists every branch's commits: feature's too.
+    assert!(
+        wait_for(cx, |cx| has_line(&ws, "Commits (3)", cx)),
+        "{}",
+        text(&ws, cx)
+    );
     assert!(wait_for(cx, settled));
     assert_eq!(repo.log(None, 10).unwrap().len(), 1);
     // With the pane up, ca switches it, the keys staying in the tab: the
