@@ -193,7 +193,7 @@
 ## 6. Milestones
 
 - [x] **M1 來源的登記**：先寫測試 3，再做 D1，把五個現有的來源改寫。行為不變。測試 3、4、5、6、15。做的時候多了這幾件事：測試 3 原本就有（見 §2），只把它們讀的內部名稱換成 `(picker-items)`、`(picker-query)`、`(picker-source-name)`；D1 多了 `:match` 和 `(give items true)`；`locations` hook 的清單現在是名稱為 `locations` 的來源，所以已經有 `picker.locations` 這個指令（重新打開上一次列出的位置），`location-list.md` 的 M3 只要換它的 `:load`；沒有 `:description` 的來源，指令的說明是「Pick from 名稱」；`:load` 和 `:search` 都沒有或都有是錯誤。`:load` 的來源在 M2 之前還是照舊看 `:label` 或 `:detail` 裡有沒有那段字，測試 4 的「模糊比對」到 M2 才成立。`:keep` 還沒用到（M2）。
-- [ ] **M2 模糊比對和回到上一次**：D2、D4。測試 1、2、13。
+- [x] **M2 模糊比對和回到上一次**：D2、D4。測試 1、2、13。做的時候多了這幾件事：還沒打字時 picker 照舊顯示來源交的每一列，不只前 `picker-limit` 個（`fuzzy` 本身照 D2 只給前 `limit` 個），這樣很長的位置清單裡選著的那一列還在；打的每個字（用空白分開）都要找得到，打大寫字母時大小寫要一樣；欄位的值是 `nil` 就略過，兩個欄位中間隔一個空白。「上一次」是邊用邊記的（打字、移動、列交回來時），不是關掉時才記，因為 escape 關面板不經過程式；每個 `(project-root)` 一份。`:search` 的來源如果關掉時還在找，回去時會重新找。回去之後選著的是關掉時那一列，不是之後 `]q` 走到的那個位置（`space x` 才是選走到的那個）。不是清單的位置（檔案的符號那種）原本只留到 picker 打開為止，現在留到下一次列出位置為止，這樣才回得去；所以直接 `(picker-open 'locations)` 會看到它們，`picker.locations` 不會。D6 的 `space '` 這次就綁了。測試 13 分成三個（一般的、位置的、兩個視窗的），另外加了一個從 Lisp 呼叫 `fuzzy` 的測試。`docs/` 留到 M5。
 - [ ] **M3 命令面板**：`(commands)` 和 `picker.commands`。測試 7、8。
 - [ ] **M4 分頁**：「最近用過」、`(tabs)`、`(show-tab)`、`picker.tabs`、檔案的最近用過。測試 9、10、11、12。
 - [ ] **M5 分支、文件與實測**：`titlebar.mlisp`；`docs/` 和 README 的兩個語言版本；§5 最後一段的 GUI 實測。測試 14。
