@@ -13,6 +13,12 @@
 ; own title bar does: the picker's list of them (picker.mlisp), or else a
 ; directory to choose. A click on the branch lists the project's branches,
 ; and a click on one checks it out; so does the command `titlebar.branches`.
+;
+; With the picker loaded, the branches are listed in it, to choose one by
+; a few letters of its name: the branch committed to last first, and the
+; one checked out last, after a dot. The picker's own command for them is
+; `picker.branches`. Without the picker they are in a popup of this
+; program's.
 
 (module titlebar
   :description "A title bar with the project and its branch"
@@ -33,7 +39,7 @@
              :on-click "titlebar.branches"
           (text (str " " (get panel :branch)) :color 'success))))))
 
-; ---- the branches
+; ---- the branches, without the picker
 
 (def titlebar-branches nil)   ; each (:name :current :upstream :subject ...)
 (def titlebar-row 26)         ; how tall a row is
@@ -67,11 +73,49 @@
             ; The branch in the bar, and the files on disk, have changed.
             (run "workspace.sync"))))))
 
+; ---- the branches, in the picker
+
+; A branch as a row of the picker: its name, after a dot if it is the one
+; checked out, then what its last commit says.
+(defn titlebar-branch-row (branch)
+  (list :label (str (if (get branch :current) "● " "") (get branch :name))
+        :detail (or (get branch :subject) "")
+        :branch branch))
+
+; Whether the picker is loaded. If it is, the branches are made something
+; it picks from: the one checked out last, so that the first row is a
+; branch to switch to.
+(defn titlebar-picker? ()
+  (when (member? 'picker (modules))
+    (picker/picker-source 'branches
+      :description "Switch to another branch of the project"
+      :placeholder "Switch branch…"
+      :load (fn (give)
+              (git 'branches
+                (fn (branches problem)
+                  (if problem
+                      ; No repository: there is nothing to pick from.
+                      (do (message problem)
+                          (when (= (picker/picker-source-name) 'branches)
+                            (picker/picker-close)))
+                      (give (map titlebar-branch-row
+                                 (append (filter (fn (branch) (not (get branch :current)))
+                                                 branches)
+                                         (filter (fn (branch) (get branch :current))
+                                                 branches))))))))
+      :confirm (fn (row) (titlebar-checkout (get row :branch))))
+    true))
+
+; The picker may be loaded after this program: the command looks again.
+(titlebar-picker?)
+
 (defcommand "titlebar.branches" "Switch to another branch of the project"
   (fn ()
-    (git 'branches
-      (fn (branches problem)
-        (if problem
-            (message problem)
-            (do (set! titlebar-branches branches)
-                (show-panel 'titlebar-branches)))))))
+    (if (titlebar-picker?)
+        (picker/picker-open 'branches)
+        (git 'branches
+          (fn (branches problem)
+            (if problem
+                (message problem)
+                (do (set! titlebar-branches branches)
+                    (show-panel 'titlebar-branches))))))))

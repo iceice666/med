@@ -6538,6 +6538,11 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
             .collect()
     });
     assert_eq!(silent, Vec::<String>::new(), "commands with no description");
+    // The title bar found the picker loaded, and gave it the branches.
+    assert!(cx.update(|_, cx| {
+        let commands = cx.global::<crate::commands::Commands>();
+        commands.get("picker.branches").is_some()
+    }));
 
     // med's own plugins, together, have nothing wrong with them; what
     // keys binds over vim is only listed.
@@ -8937,6 +8942,71 @@ fn switches_branches_from_the_title_bar(cx: &mut TestAppContext) {
     assert!(!shown("titlebar-branches", cx));
     assert!(wait_for(cx, |cx| branch(&ws, cx) == "\"feature\""));
     assert_eq!(repo.head().unwrap().name, "feature");
+}
+
+#[gpui::test]
+fn the_picker_lists_the_branches_of_the_title_bar(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one\n")]);
+    project.git_init();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    project.git(&["branch", "feature"]);
+    let repo = med_git::Repo::discover(&project.0).unwrap();
+
+    // Each a plugin in its own module, and the picker after the title
+    // bar: the command looks for the picker when it is run.
+    let config = Project::new(&[(
+        "init.mlisp",
+        "(use \"med:titlebar\")\n(use \"med:picker\")\n",
+    )]);
+    let init = config.path("init.mlisp");
+    let said = cx.update(|cx| {
+        crate::init(cx);
+        cx.global_mut::<crate::Settings>().lsp = false;
+        cx.global_mut::<crate::Settings>().examples_dir = Some(examples_dir());
+        assert!(crate::script::run_init(&init, cx));
+        crate::script::take_message(cx)
+    });
+    assert_eq!(said, None);
+    let root = project.0.clone();
+    let files = vec![project.path("a.txt")];
+    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(root, files, window, cx));
+    cx.run_until_parked();
+    let run = |ws: &Entity<Workspace>, name: &str, cx: &mut VisualTestContext| {
+        ws.update_in(cx, |ws, window, cx| {
+            ws.run_command(name, &crate::commands::Args::default(), window, cx)
+        });
+    };
+
+    // The picker has them, not the title bar's own popup: the one
+    // checked out last, after a dot.
+    run(&ws, "titlebar.branches", cx);
+    assert!(wait_for(cx, |cx| {
+        shown("picker", cx) && lisp("(length (picker/picker-items))", cx) == "2"
+    }));
+    assert!(!shown("titlebar-branches", cx));
+    assert_eq!(lisp("(picker/picker-source-name)", cx), "branches");
+    assert_eq!(
+        lisp(
+            "(map (fn (row) (get row :label)) (picker/picker-items))",
+            cx
+        ),
+        r#"("feature" "● main")"#
+    );
+
+    // Enter checks out the first, a branch that is not the one there is.
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |_| repo.head().unwrap().name == "feature"));
+    assert!(!shown("picker", cx));
+
+    // The picker's own command for them is there from then on.
+    run(&ws, "picker.branches", cx);
+    assert!(wait_for(cx, |cx| {
+        lisp(
+            "(map (fn (row) (get row :label)) (picker/picker-items))",
+            cx,
+        ) == r#"("main" "● feature")"#
+    }));
 }
 
 #[gpui::test]
