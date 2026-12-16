@@ -44,6 +44,83 @@ pub struct Edit {
     pub new_text: String,
 }
 
+/// Where a position goes when an edit does not leave it a single place:
+/// the edit put text in exactly at the position, or took out the text
+/// around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bias {
+    /// To the start of the text the edit put in.
+    Before,
+    /// To the end of the text the edit put in.
+    After,
+}
+
+impl Edit {
+    /// How many chars the text after the edit moved by. Negative when the
+    /// edit took out more than it put in.
+    pub fn delta(&self) -> isize {
+        self.new_end_char as isize - self.old_end_char as isize
+    }
+
+    /// The char offset in the new text of a position between two chars of
+    /// the old text, such as an end of a range.
+    ///
+    /// A position before the edit stays. A position after the edit moves
+    /// by [`delta`](Self::delta). The two ends of text that the edit took
+    /// out count as before and after it. `bias` chooses for the other
+    /// positions: one inside text the edit took out, and the one where
+    /// the edit put text in and took none out.
+    pub fn map(&self, offset: usize, bias: Bias) -> usize {
+        let (start, old_end, new_end) = (self.start_char, self.old_end_char, self.new_end_char);
+        if offset > start && offset >= old_end {
+            offset - old_end + new_end
+        } else if offset < start || (offset == start && start != old_end) {
+            offset
+        } else {
+            match bias {
+                Bias::Before => start,
+                Bias::After => new_end,
+            }
+        }
+    }
+
+    /// Both ends of `range` through [`map`](Self::map), each with its own
+    /// bias. The end is never before the start.
+    ///
+    /// With `Before` and `After` the range takes in text put in at either
+    /// end of it. With `After` and `After` it moves away from text put in
+    /// at its start.
+    pub fn map_range(&self, range: Range<usize>, start: Bias, end: Bias) -> Range<usize> {
+        let start = self.map(range.start, start);
+        start..self.map(range.end, end).max(start)
+    }
+
+    /// The char offset in the new text of the char that was at `offset`,
+    /// such as the char a mark is on. For a char the edit took out, the
+    /// offset where the edit starts.
+    pub fn map_char(&self, offset: usize) -> usize {
+        if offset >= self.old_end_char {
+            offset - self.old_end_char + self.new_end_char
+        } else {
+            offset.min(self.start_char)
+        }
+    }
+
+    /// `range` in the new text, if the edit left its text as it was:
+    /// `None` when the edit changed a part of it, or put text in inside
+    /// it. Text put in at the end of the range is not in the range.
+    pub fn untouched(&self, range: &Range<usize>) -> Option<Range<usize>> {
+        if range.end <= self.start_char {
+            Some(range.clone())
+        } else if range.start >= self.old_end_char {
+            let moved = |offset: usize| offset - self.old_end_char + self.new_end_char;
+            Some(moved(range.start)..moved(range.end))
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Change {
     at: usize,
@@ -746,6 +823,95 @@ mod tests {
         assert_eq!(e.start_utf16, Point::new(0, 1));
         assert_eq!(e.old_end_utf16, Point::new(0, 2));
         assert_eq!(b.text(), "a😀\nb\nxyz\n");
+    }
+
+    /// The edit that put `new` in place of `old` in `text`.
+    fn edit_of(text: &str, old: Range<usize>, new: &str) -> Edit {
+        let mut b = Buffer::new(text);
+        b.edit(old, new);
+        b.take_edits().remove(0)
+    }
+
+    #[test]
+    fn positions_follow_text_put_in() {
+        // "ab|cd" → "abXYcd"
+        let e = edit_of("abcd\n", 2..2, "XY");
+        assert_eq!(e.delta(), 2);
+        assert_eq!(e.map(1, Bias::Before), 1);
+        assert_eq!(e.map(1, Bias::After), 1);
+        assert_eq!(e.map(2, Bias::Before), 2);
+        assert_eq!(e.map(2, Bias::After), 4);
+        assert_eq!(e.map(3, Bias::Before), 5);
+        assert_eq!(e.map(3, Bias::After), 5);
+        // The char that was at the place is after what was put in.
+        assert_eq!(e.map_char(1), 1);
+        assert_eq!(e.map_char(2), 4);
+    }
+
+    #[test]
+    fn positions_follow_text_taken_out_and_replaced() {
+        // "a[bcd]e" → "aXe"
+        let e = edit_of("abcde\n", 1..4, "X");
+        assert_eq!(e.delta(), -2);
+        for bias in [Bias::Before, Bias::After] {
+            // Before it, and at its two ends.
+            assert_eq!(e.map(0, bias), 0);
+            assert_eq!(e.map(1, bias), 1);
+            assert_eq!(e.map(4, bias), 2);
+            assert_eq!(e.map(5, bias), 3);
+        }
+        // Inside it.
+        assert_eq!(e.map(2, Bias::Before), 1);
+        assert_eq!(e.map(3, Bias::After), 2);
+
+        assert_eq!(e.map_char(0), 0);
+        assert_eq!(e.map_char(1), 1);
+        assert_eq!(e.map_char(3), 1);
+        assert_eq!(e.map_char(4), 2);
+
+        // Nothing put in: the two biases agree.
+        let e = edit_of("abcde\n", 1..4, "");
+        assert_eq!(e.map(2, Bias::Before), 1);
+        assert_eq!(e.map(2, Bias::After), 1);
+        assert_eq!(e.map(4, Bias::Before), 1);
+    }
+
+    #[test]
+    fn ranges_follow_edits() {
+        let grow = |e: &Edit, r: Range<usize>| e.map_range(r, Bias::Before, Bias::After);
+        let pass = |e: &Edit, r: Range<usize>| e.map_range(r, Bias::After, Bias::After);
+
+        // Text put in at the start of 2..4, and at its end.
+        let at_start = edit_of("abcdef\n", 2..2, "XY");
+        assert_eq!(grow(&at_start, 2..4), 2..6);
+        assert_eq!(pass(&at_start, 2..4), 4..6);
+        let at_end = edit_of("abcdef\n", 4..4, "XY");
+        assert_eq!(grow(&at_end, 2..4), 2..6);
+        assert_eq!(pass(&at_end, 2..4), 2..6);
+
+        // A range taken out whole comes to nothing.
+        let over = edit_of("abcdef\n", 1..5, "X");
+        assert_eq!(grow(&over, 2..4), 1..2);
+        assert_eq!(pass(&over, 2..4), 2..2);
+        // One end taken out.
+        assert_eq!(pass(&over, 0..3), 0..2);
+        assert_eq!(pass(&over, 3..6), 2..3);
+    }
+
+    #[test]
+    fn untouched_ranges_move_and_touched_ones_are_none() {
+        let e = edit_of("abcdef\n", 2..4, "X");
+        assert_eq!(e.untouched(&(0..2)), Some(0..2));
+        assert_eq!(e.untouched(&(4..6)), Some(3..5));
+        assert_eq!(e.untouched(&(1..3)), None);
+        assert_eq!(e.untouched(&(3..5)), None);
+        assert_eq!(e.untouched(&(0..6)), None);
+
+        // Text put in after the range, before it, and inside it.
+        let e = edit_of("abcdef\n", 2..2, "XY");
+        assert_eq!(e.untouched(&(0..2)), Some(0..2));
+        assert_eq!(e.untouched(&(2..4)), Some(4..6));
+        assert_eq!(e.untouched(&(1..3)), None);
     }
 
     #[test]
