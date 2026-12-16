@@ -3194,8 +3194,10 @@ fn lisp_stats_tells_what_drawing_a_panel_cost(cx: &mut TestAppContext) {
     assert!(row_steps >= 3.0, "{line}");
 }
 
-/// What the example panels cost to draw on a real repository, this one:
-/// for `plans/lisp-perf.md`. Run it in release, and read what it prints:
+/// What the example panels cost to draw on a real repository, this one,
+/// and how much of the git and dired tabs is Lisp: to see where the time
+/// goes before making the interpreter faster. Run it in release, and read
+/// what it prints:
 /// `cargo test -p med --release --lib -- --ignored --nocapture measure_example_panels`.
 #[gpui::test]
 #[ignore = "a measurement, not a test"]
