@@ -323,6 +323,13 @@ impl Interp {
         self.step_limit = limit;
     }
 
+    /// The steps the program the host started last has taken so far,
+    /// counted as for [`Interp::set_step_limit`]: after a call returns,
+    /// what that call cost.
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
     /// What to do when `import`, or a function made by another
     /// interpreter, names a module there is not yet.
     pub fn set_module_loader(&mut self, loader: Option<ModuleLoader>) {
