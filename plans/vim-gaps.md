@@ -1,0 +1,236 @@
+# Vim 引擎缺口規劃
+
+> 狀態：草案（2026-12-16）。各 milestone 在 §6 的清單中，完成一個勾一個。
+> 設計問題 Q1–Q4 已經確認，見 §7；其他決定見 §3。
+
+## 1. 目標與不做的事
+
+**目標**
+
+把 vim 使用者每天會按到、但 `med-vim` 還沒有的東西補上：
+
+- insert 模式：`ctrl-r` 貼 register、`ctrl-o` 做一個 normal 指令、`ctrl-v` 照字面輸入。命令列也有 `ctrl-r`。
+- register：`"1`–`"9`、`"-`、`".`、`":`、`"/`、`"%`，以及 `:reg`。
+- 記號：`'[` `']` `'<` `'>` `'.` `'^`，`gi`，`g;` / `g,`。
+- `R` 取代模式、`ctrl-a` / `ctrl-x`、`gn`、`&`，幾個小的移動。
+- ex：`:g`、`:v`、`:norm`、`:m`、`:t`、`:j`、`:pu`、`:sort`、`:r`，以及讓 host 的指令收得到行的範圍。
+- 程式可以定義 operator（`defoperator`），`=` 和 `!` 用它做。
+- `gq` / `gw` 和 `text-width` 選項。
+
+每一項都要能用 `.` 重複、能被巨集錄下來、`u` 一步復原，跟現有的指令一樣。
+
+**不做（至少第一版不做）**
+
+- vim 的正規表示式語法。`/` 和 `:s` 照舊用 Rust 的 `regex`（沒有 `\v`、`\<`、`\zs`）。
+- `:s///c`（逐一確認）。要逐一決定的取代，等 location list 之後的搜尋後取代。
+- 多游標。那是另一份規劃。
+- digraph（`ctrl-k`）、`q:` 命令列視窗、手動的 fold（`zf`）、`:set`、`:map`、縮寫、`gR`、`:earlier`、句子的移動和文字物件（`(` `)` `is` `as`）。
+- 標籤的文字物件 `it` / `at`。這兩個鍵在 med 是型別，標籤等 tree-sitter 那邊再說。
+- 不用語言伺服器的重新縮排。`=` 交給語言伺服器（Q1）。
+
+## 2. 現況
+
+- 模式有六個：`Normal`、`Insert`、`Visual`、`VisualLine`、`VisualBlock`、`Command`（`vim.rs:63`）。沒有 Replace；`r` 是等一個字元的 `Await::Replace`（`vim.rs:1394`），visual 的 `R` 綁到 `edit.change_lines`。
+- operator 有十個（`vim.rs:357`）：`Delete`、`Change`、`Yank`、`Indent`、`Outdent`、`Lower`、`Upper`、`ToggleCase`、`Comment`、`Surround`。沒有 `=`、`gq`、`!`，程式也不能自己加：`Effect::Command` 只帶名稱和 count（`vim.rs:340`），所以 host 的指令拿不到 operator 的範圍。
+- insert 模式的指令（`command.rs` 的 `InsertCmd`）有十七個，都是移動和刪除。`vim.mlisp` 在 insert 綁了 `<C-w>` `<C-u>` `<C-t>` `<C-d>` `<C-h>` `<C-j>` `<C-m>`，沒有 `<C-r>`、`<C-o>`、`<C-v>`。
+- 命令列的按鍵（`vim.rs:3251` 一帶）有 enter、backspace、delete、`ctrl-u`、`ctrl-w`、左右、home，以及歷史（`Recall`）。沒有 `ctrl-r`。
+- register（`vim.rs:249`）：`a`–`z`、大寫是接在後面、`"0` 是上一次 yank、`"_` 丟掉、`"` `+` `*` 都是系統剪貼簿。刪除不會進 `"1`–`"9`，沒有 `"-` `".` `":` `"/` `"%`。
+- 記號（`vim.rs:1403`、`vim.rs:2031`）：`a`–`z`、`A`–`Z` 和 `'`（上一次跳之前的位置）。上一次的 visual 範圍記在 `last_visual`，只給 `gv` 和 ex 的範圍用，沒有 `'<` `'>` 這兩個記號。記號已經跟著文字移動（`Vim::sync`）。
+- ex（`vim.rs:3378`）：引擎自己做的只有行的範圍（跳到那一行）、`:s`、`:d`、`:y`、`:>`、`:<`、`:noh`。其他的原樣變成 `Effect::Ex(text)` 交給 host。
+- host 的 `Workspace::run_ex`（`workspace.rs:3455`）把收到的字串在第一個空白切成名稱和引數，查 `EX` 表。字串裡還帶著範圍，所以 `:2,4format` 會被當成叫做 `2,4format` 的指令而找不到：host 的指令現在收不到範圍。`:!cmd` 只把輸出放進分頁，不能過濾文字。
+- 格式化：`Editor::format`（`editor.rs:5054`）在有選取時用 `lsp.range_formatting`（`lsp.rs:2509`）。沒有任何不靠語言伺服器的縮排計算，新的一行的縮排是照上一行。
+- `Lang`（`vim.rs:103`）有 `tab_width`、`expand_tab`、`line_comment`、`pairs`、`wrap`、`hidden`，由 `editor.rs:1621` 填。沒有文字寬度。
+- 按鍵表有兩份要一起改：`examples/vim.mlisp`，以及給測試用的 `Keymap::vim()`（`med-vim/src/keymap.rs`）。
+- 測試的寫法（`med-vim/src/tests.rs`）：`check("a\n|b\nc\n\nd", "dap", "|d")`，`|` 是游標。引擎不需要 UI 就能測。
+
+## 3. 設計決定
+
+### D1. insert 模式和命令列的三個鍵
+
+| 指令 | 按鍵 | 做什麼 |
+| --- | --- | --- |
+| `insert.register` | `<C-r>` | 等一個 register 的名稱，把它的文字打進來。整行的 register 照樣打進來，包括最後的換行 |
+| `insert.normal_once` | `<C-o>` | 做一個 normal 模式的指令（包括 count、operator 和它的移動），做完回到 insert |
+| `insert.literal` | `<C-v>` | 下一個鍵照字面輸入：`Tab` 是真的 tab 字元（不管 `expand_tab`），括號不自動補另一半 |
+
+- `insert.register` 用新的 `Await::InsertRegister`，`keys-pending` hook 的 `:awaiting` 給 `'register`。
+- `insert.normal_once`：`Vim` 多一個欄位 `once: bool`。指令做完、`pending` 空了、而且模式還是 Normal 時回到 insert。指令自己進了別的模式（`v`、`:`）就不回來，跟 vim 一樣。游標可以停在行尾之後。
+- 貼進來的文字算是這一次 insert 打的：`.` 會重打一樣的文字，不是再讀一次 register。
+- 命令列：`ctrl-r` 加 register 名稱貼上它的第一行；`ctrl-r ctrl-w` 貼上游標下的字。
+
+### D2. register
+
+- 刪除或改掉的文字有一整行以上（或是用 `%`、`(`、`{`、`/`、`n` 這類跨行的移動）：`"1` 到 `"8` 往後移一格，新的放 `"1`。
+- 不到一行的刪除放 `"-`。
+- 指定了 register（`"ad`）時只寫那一個，不動 `"1` 和 `"-`。
+- 唯讀的：`".` 上一次 insert 打的文字，`":` 上一行 ex，`"/` 上一次搜尋的 pattern，`"%` 檔案的路徑（從專案的根算）。`"%` 由 host 給：`Ctx` 多一個 `file: Option<&str>`。寫進唯讀的 register 是錯誤，狀態列會說。
+- 沒有名稱的 register 照舊是系統剪貼簿，刪除的文字也照舊會進去。
+- `:reg`（`:registers`、`:di`、`:display`）是 host 的指令 `editor.registers`：把有內容的 register 列在一個叫 `registers` 的分頁裡，每個一行，換行顯示成 `^J`，跟 `:help` 的分頁一樣每次重用。`:reg a b` 只列那幾個。
+
+### D3. 記號、`gi`、changelist
+
+- 新的記號：`'[` 和 `']` 是上一次改動或 yank 的頭和尾；`'<` 和 `'>` 是上一次 visual 選取的兩端（從 `last_visual` 來）；`'.` 是上一次改動的位置；`'^` 是上一次離開 insert 時游標的位置。都放在現有的 `marks` 裡，所以自動跟著文字移動，`'x` 和 `` `x `` 也都能用。
+- `m` 能設的記號多了 `[` `]` `<` `>`。`'.` 和 `'^` 不能設。
+- `mode.insert_last`（`gi`）：到 `'^` 進 insert。沒有的話就是 `i`。
+- changelist：`Vim` 多一個 `changes: Vec<usize>`（最多一百個）和現在在第幾個。每次有改動的指令做完，記下游標的位置；跟上一個在同一行就取代它。`motion.change_older`（`g;`）和 `motion.change_newer`（`g,`）在裡面走，是跳（會設 `''`）。這些位置跟記號一樣跟著文字移動。
+
+### D4. `R` 取代模式
+
+- 新的 `Mode::Replace`，`label()` 是 `"REPLACE"`，`(mode)` 給 `'replace`。`mode.replace` 綁到 normal 的 `R`；visual 的 `R` 照舊。
+- 按鍵查 `insert` 的表（Q3）：`insert.*` 的指令在這裡一樣能用。
+- 打一個字元：游標在行尾之前就取代游標下的字元，在行尾就加在後面。換行是插入一個新的行，不取代。
+- `insert.backspace`：往回一格，把那裡原本的字元放回來；回到比開始的地方更前面時只往左移。`Vim` 記著這一次取代掉的原本的字元。
+- 一個 tab 被取代時整個換掉，不管它佔幾欄（不做 `gR`）。
+- count：`3Rab<Esc>` 取代成 `ab`，再插入兩次 `ab`，跟 vim 一樣。
+- 整個過程是一步復原，`.` 重做一樣的取代。
+- 自動補括號在這個模式關掉。
+- host 這邊：游標畫成底線；輸入法送來的一段文字（Rime 選好的字）一個字取代一個字元。
+
+### D5. `ctrl-a` / `ctrl-x`
+
+- `edit.increment`、`edit.decrement`：游標所在或它之後、同一行的第一個數字，加上或減去 count（預設 1）。游標停在數字的最後一位。行上沒有數字就什麼都不做。
+- 認得的數字：十進位（前面緊接的 `-` 算負號，但前面是字母或數字時不算，所以 `foo-1` 是 `foo-2`）、`0x` 十六進位（保留大小寫和位數）、`0b` 二進位（保留位數）。不認八進位，`007` 是十進位，保留前面的零。
+- visual：選取的每一行各做一次，只動選取範圍裡的第一個數字。`edit.increment_each`（`g<C-a>`）和 `edit.decrement_each`：第一行加一倍 count，第二行加兩倍，依此類推。
+- 超過 `i64` 的範圍時停在邊界。
+
+### D6. `gn`、`&` 和幾個小的移動
+
+- `gn` / `gN`：下一個（上一個）搜尋的符合。normal 模式是選取它；operator 之後是它作用的範圍，所以 `cgn` 加上 `.` 可以一個一個改。游標已經在一個符合裡面時就是那一個。
+- `edit.repeat_substitute`（`&`）：在游標的行重做上一次的 `:s`，不帶旗標。`g&` 用 `bind-keys` 做成 `:%s//~/&<CR>` 不行（沒有 `~`），所以也是引擎的指令 `edit.repeat_substitute_all`：整個檔案、同樣的旗標。ex 的 `:&&` 和 `:&` 一樣加進去。
+- 移動：`g_`（最後一個不是空白的字元）、`[(` `[{` `])` `]}`（往外第一個沒配對的括號）。
+- `ZZ` 和 `ZQ` 不用動引擎，在 `vim.mlisp` 用 `bind-keys` 綁到 `:x<CR>` 和 `:q!<CR>`。
+
+### D7. ex：引擎自己做的
+
+`run_ex` 多認這些。範圍沒寫時，預設是括號裡的：
+
+| 指令 | 做什麼 |
+| --- | --- |
+| `:[range]g/pat/cmd`、`:g!`、`:v`（整個檔案） | 先標出符合（或不符合）的行，再依序在每一行上執行 `cmd`；沒有 `cmd` 不做事（不做 `:p`）。`cmd` 可以是任何 ex，包括 `norm` 和 host 的指令。整個是一步復原 |
+| `:[range]norm[al] keys`（游標的行） | 在每一行的開頭、normal 模式下打這些鍵。`keys` 用 `bind` 的寫法（`<Esc>`、`<C-a>`），這跟 vim 不一樣，但 med 沒有辦法在命令列打出真的控制字元。一行上的指令沒做完就丟掉，下一行重新開始 |
+| `:[range]m addr`（游標的行） | 把行搬到 `addr` 那一行的下面；`:m 0` 是最上面 |
+| `:[range]t addr`、`:co`（游標的行） | 複製到 `addr` 下面 |
+| `:[range]j[!]`（游標的行和下一行） | 接成一行，`!` 不加空白 |
+| `:[line]pu[!] [x]`（游標的行） | 把 register 當成整行放在下面，`!` 是上面 |
+| `:[range]sort[!] [i][n][u][r] [/pat/]`（整個檔案） | 排序：`!` 反過來，`i` 不分大小寫，`n` 照行裡第一個數字，`u` 拿掉重複的，有 `pat` 時照它之後的文字排（加 `r` 是照符合的文字排） |
+| `:[range]d [x]`、`:[range]y [x]` | 多收一個 register 的名稱 |
+| `:[range]&&`、`:[range]&` | D6 |
+| `:[range]k x`、`:mark x` | 設記號 |
+
+`addr` 用 `parse_addr` 解析，跟範圍一樣（數字、`.`、`$`、`'a`、`+n`、`-n`）。
+
+`:g` 裡再用 `:g` 是錯誤。`:g` 執行時，行被前面的指令刪掉了就跳過（標的是行的記號，跟著文字移動）。
+
+`EX_NAMES`（`vim.rs:337`）加上這些名稱，`Tab` 才補得到。
+
+### D8. ex：範圍交給 host
+
+- `Effect::Ex(String)` 改成 `Effect::Ex { range: Option<(usize, usize)>, line: String }`，`line` 不帶範圍。`Workspace::run_ex` 把範圍放進 `Args`（新欄位 `range: Option<(usize, usize)>`，行從 0 算）。
+- 程式用 `command-range` 讀：`(first last)`，行從 1 算；沒有範圍是 `nil`。
+- 不收範圍的指令給了範圍：照舊執行，不報錯（vim 會報 E481，但 med 的指令沒有登記自己收不收）。
+- 用到範圍的 host 指令：
+  - `:{range}format`：格式化那幾行，跟在 visual 裡按 `space =` 一樣。
+  - `:{range}!cmd`：把那幾行的文字當成 stdin 交給 `cmd`，用它的 stdout 換掉那幾行。結束碼不是 0 時不換，狀態列顯示 stderr 的第一行。一步復原。沒有範圍的 `:!cmd` 照舊。
+  - `:[line]r file`、`:[line]r !cmd`（`workspace.read`）：把檔案的內容或指令的輸出放在那一行下面。
+
+### D9. 程式定義的 operator
+
+```lisp
+(defoperator "user.sort-lines" "Sort the lines of what it is given"
+  (fn (start end kind)          ; 兩個位置 (line column)，從 1；kind 是 'chars 或 'lines
+    (let ((first (nth 0 start)) (last (nth 0 end)))
+      (run (str first "," last "sort")))))
+(bind '(normal visual operator) "gs" "user.sort-lines")
+```
+
+- 新的 `Operator::Host(u16)` 和 `Effect::Operate { name, start, end, linewise }`。引擎照平常的方式算出範圍（operator 加移動、加文字物件、按兩次是整行、visual 的選取），然後不改文字，把範圍交給 host。host 呼叫登記的函式。
+- 函式是在 operator 做完之後才被呼叫的，所以它做的修改是另一步復原。`.` 重打一樣的鍵，所以能重複。
+- 做完之後游標放在範圍的開頭，除非函式自己移了游標。
+- 登記的 operator 在 `:workspace.reload_init` 時忘掉，跟 `defcommand` 一樣。`operator` 表的按兩次規則照舊：綁到 `gs` 的 operator，`gss` 是整行。
+- 用它做的：
+  - `operator.format`（`=`，`==` 是整行）：寫在 Rust 裡，對範圍呼叫 `lsp.range_formatting`。沒有伺服器能格式化一段時，狀態列說（Q1）。
+  - `operator.filter`（`!`）：打開命令列，裡面已經填好 `:{first},{last}!`，跟 vim 一樣；`!!` 是游標的行。接下來走 D8。
+
+### D10. `gq`、`gw` 和 `text-width`
+
+- 新的選項 `text-width`（預設 80，分頁可以有自己的），進 `Lang.text_width`。
+- `Operator::Reflow { keep_cursor }`：`operator.reflow`（`gq`）做完游標在最後一行，`operator.reflow_keep`（`gw`）游標留在原地。
+- 做法：範圍裡的行依空行分成段落。每一段取第一行的前綴（縮排，加上 `line_comment` 和它後面的空白，如果這一行是註解；Markdown 的 `>`、`- `、`1. ` 也算，後續的行用同樣寬度的空白），把其餘的文字接起來，在空白的地方斷成不超過 `text-width` 欄的行。寬度照顯示的欄算，中日韓的字算兩欄。
+- 中日韓的字之間沒有空白，也可以在任兩個字之間斷，但不斷在句號、逗號這類標點之前。
+- 一個字比一行還寬時不拆開，那一行就是超過。
+- 段落裡有一行不是同一種前綴（註解裡混了程式碼）就在那裡分成兩段。
+- 不會自己在打字時斷行（vim 的 `formatoptions` 的 `t`）。
+
+## 4. 影響的檔案
+
+| 檔案 | 改什麼 |
+| --- | --- |
+| `crates/med-vim/src/vim.rs` | `Mode::Replace`；`Operator::Host`、`Reflow`；`Effect::Ex` 的範圍、`Effect::Operate`；register（D2）；記號和 changelist（D3）；`once`；`run_ex` 的新指令（D7）；`Ctx.file`；`Lang.text_width` |
+| `crates/med-vim/src/command.rs` | 新指令的名稱；`Await::InsertRegister`；`InsertCmd` 的三個 |
+| `crates/med-vim/src/ex.rs` | `:g`、`:sort`、`:m`、`:t`、`:pu` 的解析；`parse_addr` 給外面用 |
+| `crates/med-vim/src/motion.rs`、`textobj.rs` | `g_`、沒配對的括號；`gn` |
+| `crates/med-vim/src/reflow.rs` | 新增：D10 的演算法和測試 |
+| `crates/med-vim/src/number.rs` | 新增：D5 找數字和加減 |
+| `crates/med-vim/src/keymap.rs`、`examples/vim.mlisp` | 新的按鍵，兩邊一起 |
+| `crates/med-vim/src/tests.rs` | 見 §5 |
+| `crates/med/src/commands.rs` | `Args.range` |
+| `crates/med/src/workspace.rs` | `run_ex` 傳範圍；`:{range}!`、`workspace.read`；`editor.registers` 的分頁 |
+| `crates/med/src/editor.rs` | `Effect::Operate` 的處理；`operator.format`；`:{range}format`；Replace 的游標和輸入法的文字；`Ctx.file`；`text_width` |
+| `crates/med/src/script.rs` | `defoperator`；`command-range`；`text-width` 選項；`(mode)` 的 `'replace` |
+| `crates/med/src/defaults.rs` | `EX` 表：`reg`、`r` |
+| `examples/statusline.mlisp` | `REPLACE` 的顏色，如果它是照模式上色的 |
+| `docs/keys.md`、`docs/lisp.md`（含 zh-TW） | 新的按鍵、ex 指令、`defoperator`、`command-range`、`text-width` |
+
+## 5. 測試
+
+`med-vim/src/tests.rs`，用 `check`：
+
+1. `ctrl-r a` 在 insert 貼 register；整行的 register 貼進來帶換行；`.` 重打的是當時的文字。`ctrl-o` 之後 `dw` 回到 insert；`ctrl-o v` 留在 visual。`ctrl-v <Tab>` 在 `expand_tab` 時是真的 tab。
+2. 命令列 `ctrl-r a`、`ctrl-r ctrl-w`。
+3. `dd` 三次：`"1` `"2` `"3` 是後、中、前刪的；`dw` 進 `"-` 不動 `"1`；`"add` 不動 `"1`。`".` `":` `"/` `"%` 給對的文字；`"%yy` 是錯誤。
+4. `'[` `']` 在 `p` 和 `yiw` 之後；`'<` `'>` 在離開 visual 之後，文字改了也跟著；`'.`、`gi`；`g;` 走三個改動再 `g,` 回來，同一行的兩次改動只算一個。
+5. `R`：取代、到行尾之後加在後面、backspace 放回原本的字元、`3Rab<Esc>`、`.`、`u` 一步。中文字取代一個字元。
+6. `ctrl-a`：`x = 9` 變 `10`、`-1` 變 `0`、`foo-1` 變 `foo-2`、`0xff` 變 `0x100`、`0x0F` 加一是 `0x10`、`007` 變 `008`、`0b011` 變 `0b100`；`5<C-a>`；游標在數字之前；沒有數字。visual 的 `<C-a>` 和 `g<C-a>`。
+7. `cgn` 再 `.` 兩次改了三個；`dgn`；游標在符合裡面。`&`、`g&`、`:&&`。
+8. `g_`、`[(`、`]}`，包括巢狀和沒有的情況。
+9. `:g/x/d`、`:v/x/d`、`:g/x/norm Aend`、`:g/x/s/a/b/`、`:2,4g/x/d`；`:g` 刪掉後面的行時不出錯；`u` 一步。
+10. `:norm`：`:%norm I- `、`:norm dw`、沒做完的指令不影響下一行。
+11. `:m`、`:t`：往上、往下、`:m 0`、`:m $`、範圍、搬到自己裡面是錯誤。`:j`、`:j!`、`:pu`、`:pu!`、`:pu a`。
+12. `:sort`、`:sort!`、`:sort n`、`:sort u`、`:sort i`、`:sort /\d+/`、`:sort r /\d+/`、範圍。
+13. `:d a`、`:y a`、`:k a`。
+14. 給 host 的 `Effect::Ex` 有範圍，`line` 裡沒有；沒有範圍時是 `None`。
+15. `Operator::Host`：`gsip`、`gss`、visual、`3gsj` 給出對的範圍和 `linewise`；`.` 再給一次。
+16. `reflow.rs`：一段長的文字斷成八十欄；`// ` 註解保留前綴；縮排；Markdown 的清單項目後續行對齊；兩段之間的空行留著；中文字照兩欄算、不斷在標點之前；比一行寬的字；`gw` 游標不動。
+17. `Keymap::vim()` 和 `vim.mlisp` 一樣的那個測試照常通過。
+
+`crates/med/src/tests.rs`：
+
+18. `:2,4format` 用假的伺服器只格式化那幾行；`=ip` 也是。沒有伺服器時狀態列有訊息。
+19. `:%!sort` 把檔案排序，`u` 一步；指令失敗時文字不變。`!ip` 打開命令列，裡面是對的範圍。
+20. `:r other.txt` 和 `:r !echo hi`。
+21. `defoperator`：函式收到 `(line column)` 和 `kind`；`reload_init` 之後綁的鍵沒有了。`command-range` 在 `:2,4user.cmd` 是 `(2 4)`。
+22. `:reg` 的分頁列出 register；`"%` 是從專案的根算的路徑。
+23. `(mode)` 在 `R` 之後是 `'replace`，`mode-changed` hook 有被呼叫。
+24. `(set-buffer-option 'text-width 40)` 之後 `gqip` 斷在四十欄。
+
+另外在真的 GUI 裡看一次：`R` 的游標樣子；開著 Rime 在 `R` 模式打中文；`ctrl-a`、`ctrl-x`、`ctrl-v`、`ctrl-r`、`ctrl-o` 這幾個鍵在編輯器裡都到得了引擎（面板的輸入欄會吃掉其中幾個，編輯器不應該）。
+
+## 6. Milestones
+
+- [ ] **M1 insert、register、記號**：D1、D2、D3。測試 1、2、3、4、22。都是小的、互不相干的改動，先做可以熟悉 `vim.rs`。
+- [ ] **M2 `R`、`ctrl-a`、`gn` 和小移動**：D4、D5、D6。測試 5、6、7、8、23。
+- [ ] **M3 引擎的 ex**：D7。測試 9、10、11、12、13。
+- [ ] **M4 範圍給 host、`defoperator`、`=`、`!`、`:r`**：D8、D9。測試 14、15、18、19、20、21。
+- [ ] **M5 `gq`、`gw`**：D10。測試 16、24。
+- [ ] **M6 文件與實測**：`docs/` 的兩個語言版本；§5 最後一段的 GUI 實測；測試 17 每個 milestone 都要過。
+
+M1、M2、M3 彼此沒有先後，可以換順序。M4 要在 M3 之後（`:g` 裡會用到 host 的指令）。
+
+## 7. 已確認
+
+四題都照建議決定了（2026-12-16）。
+
+- **Q1** `=` 用語言伺服器的範圍格式化，沒有伺服器能格式化一段時不做事，狀態列會說。照 tree-sitter 算縮排要每個語言的 `indents.scm`，是另一份規劃。
+- **Q2** `text-width` 預設 80，是自己的選項，不跟 `color-column` 綁在一起。
+- **Q3** `R` 模式的按鍵查 `insert` 的表，不另外做一張 `replace` 表。使用者綁的 `jk` 離開 insert 在這裡也能用。
+- **Q4** `:norm` 的 `keys` 用 `bind` 的寫法（`<Esc>` 是 escape）。要打出字面的 `<Esc>` 五個字元得寫 `<lt>Esc>`。
