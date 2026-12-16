@@ -6,13 +6,14 @@
 //! Nothing here knows of windows or files: the workspace has a
 //! [`Places`], and goes where it says.
 
+use med_lisp::Value;
 use std::path::{Path, PathBuf};
 
 /// How many lists are kept. One more, and the oldest goes.
 pub const MAX_LISTS: usize = 10;
 
 /// A place in a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct PlaceItem {
     pub path: PathBuf,
     /// Counted from 0.
@@ -23,10 +24,13 @@ pub struct PlaceItem {
     pub utf16: bool,
     /// What is said of the place: the text of its line, or a label.
     pub text: String,
+    /// What else the program that listed the place said of it, by name:
+    /// its own to read back.
+    pub extra: Vec<(String, Value)>,
 }
 
 /// Places to go through, and which of them was gone to last.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct PlaceList {
     /// Its own among every list there was.
     pub id: u64,
@@ -122,10 +126,6 @@ impl Places {
     /// title, and [`push`](Self::push) it otherwise. The place gone to
     /// last stays the one gone to last where the new list has it too.
     /// The ids of the lists that went.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for programs that put a list in again")
-    )]
     pub fn replace(&mut self, title: impl Into<String>, items: Vec<PlaceItem>) -> Vec<u64> {
         let title = title.into();
         let Some(old) = self
@@ -204,6 +204,7 @@ mod tests {
             col: 0,
             utf16: false,
             text: name.to_string(),
+            extra: Vec::new(),
         };
         names.iter().enumerate().map(item).collect()
     }

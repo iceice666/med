@@ -3006,17 +3006,34 @@ impl Workspace {
 
     // ---- lists of places -----------------------------------------------
 
-    /// Keep `items` as a new list of places, called `title`, to go
-    /// through. The files that are open keep their places where the text
-    /// goes; the others are given theirs when they are opened.
-    fn keep_places(&mut self, title: &str, mut items: Vec<PlaceItem>, cx: &mut Context<Self>) {
+    /// Keep `items` as a list of places, called `title`, to go through:
+    /// a new one, or if `replace` in the place of the list in use when
+    /// that has the same title. The files that are open keep their
+    /// places where the text goes; the others are given theirs when they
+    /// are opened. How many places it has.
+    pub(crate) fn keep_places(
+        &mut self,
+        title: &str,
+        mut items: Vec<PlaceItem>,
+        replace: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
         // As the path of an open file is.
         for item in &mut items {
             if let Ok(path) = item.path.canonicalize() {
                 item.path = path;
             }
         }
-        let gone = self.places.push(title, items);
+        let count = items.len();
+        let gone = match replace {
+            // The place gone to last is looked for where it is now.
+            true => {
+                self.sync_places(cx);
+                self.places.replace(title, items)
+            }
+            false => self.places.push(title, items),
+        };
         let list = self.places.current();
         for editor in self.all_editors() {
             editor.update(cx, |editor, _| {
@@ -3026,6 +3043,42 @@ impl Workspace {
                 }
             });
         }
+        script::run_hook(script::LOCATIONS_CHANGED, Vec::new(), window, cx);
+        count
+    }
+
+    /// Have the lists say where the places in open files are now.
+    fn sync_places(&mut self, cx: &App) {
+        let editors: Vec<Entity<Editor>> = self.all_editors().cloned().collect();
+        for editor in &editors {
+            self.note_places(editor, cx);
+        }
+    }
+
+    /// The list of places in use, for a program: what it is called,
+    /// which place was gone to last, from 0, which list of how many it
+    /// is, from 1, and its places as they are now. `nil` with no list.
+    pub(crate) fn places_value(&mut self, cx: &App) -> Value {
+        self.sync_places(cx);
+        let Some(list) = self.places.current() else {
+            return Value::Nil;
+        };
+        let (at, lists) = self.places.position();
+        let places = list.items.iter().enumerate();
+        let places =
+            places.map(|(index, place)| crate::host::place(&self.root, place, Some(index)));
+        crate::host::record([
+            ("title", Value::from(list.title.as_str())),
+            (
+                "index",
+                list.index
+                    .map_or(Value::Nil, |index| Value::Int(index as i64)),
+            ),
+            ("count", Value::Int(list.items.len() as i64)),
+            ("list", Value::Int(at as i64)),
+            ("lists", Value::Int(lists as i64)),
+            ("places", Value::list(places)),
+        ])
     }
 
     /// The tab of `editor` is going: its places stay in their lists
@@ -3041,17 +3094,24 @@ impl Workspace {
     }
 
     /// Go to the place at `index` of the list in use, as a jump, and say
-    /// which of how many it is.
-    fn go_to_place(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// which of how many it is. Whether there is such a place.
+    pub(crate) fn go_to_place(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.places.current().is_none() {
             self.set_message(NO_PLACES, cx);
         } else if self.places.go(index) {
             self.show_place(window, cx);
+            return true;
         } else {
             let list = self.places.current().expect("there is a list");
             let (count, title) = (list.items.len(), &list.title);
             self.set_message(format!("There are {count} {title}"), cx);
         }
+        false
     }
 
     /// Go `by` places on in the list in use, or back.
@@ -3079,6 +3139,7 @@ impl Workspace {
             return;
         };
         let id = list.id;
+        script::run_hook(script::LOCATIONS_CHANGED, Vec::new(), window, cx);
         let said = format!("{} of {} {}", index + 1, list.items.len(), list.title);
         // A path with nothing at it would open as a new file.
         let open = |editor: &Editor| editor.path.as_deref() == Some(place.path.as_path());
@@ -3117,7 +3178,7 @@ impl Workspace {
 
     /// Use the list of places before the one in use (`older`), or the
     /// one after it, and say which it is. The cursor stays.
-    fn other_places(&mut self, older: bool, cx: &mut Context<Self>) {
+    fn other_places(&mut self, older: bool, window: &Window, cx: &mut Context<Self>) {
         if self.places.current().is_none() {
             self.set_message(NO_PLACES, cx);
             return;
@@ -3139,6 +3200,7 @@ impl Workspace {
             None => format!("{title}, {count} (list {at} of {lists})"),
         };
         self.set_message(said, cx);
+        script::run_hook(script::LOCATIONS_CHANGED, Vec::new(), window, cx);
     }
 
     // ---- editor events -------------------------------------------------
@@ -3194,31 +3256,47 @@ impl Workspace {
             EditorEvent::Locations { what, keep, places } => {
                 // Each is called by its label, or else by its line when
                 // the file is at hand.
+                let mut files: HashMap<PathBuf, Option<String>> = HashMap::new();
                 let places: Vec<PlaceItem> = places
                     .iter()
                     .filter_map(|place| {
                         let path = uri_to_path(&place.location.uri)?;
                         let start = place.location.range.start;
-                        let line = start.line as usize;
-                        let label = place.label.clone();
+                        let (line, col) = (start.line as usize, start.character as usize);
+                        let file = (files.entry(path.clone()))
+                            .or_insert_with(|| std::fs::read_to_string(&path).ok());
+                        let said = file.as_deref().and_then(|text| text.lines().nth(line));
+                        // The server counts as the open file has it. One
+                        // that is not open is as on disk, where the
+                        // column is counted in chars once and for all.
+                        let open = |editor: &Editor| editor.path.as_deref() == Some(&*path);
+                        let (col, utf16) = match said {
+                            Some(said) if self.find_tab(cx, open).is_none() => {
+                                (crate::host::utf16_to_chars(said, col), false)
+                            }
+                            _ => (col, true),
+                        };
+                        let text = place.label.clone();
+                        let text = text.unwrap_or_else(|| said.unwrap_or_default().trim().into());
                         Some(PlaceItem {
-                            text: label.unwrap_or_else(|| crate::host::line_text(&path, line)),
                             path,
                             line,
-                            col: start.character as usize,
-                            utf16: true,
+                            col,
+                            utf16,
+                            text,
+                            extra: Vec::new(),
                         })
                     })
                     .collect();
-                let list = med_lisp::Value::list(places.iter().map(|place| {
-                    let (path, text) = (place.path.clone(), place.text.clone());
-                    crate::host::location(&self.root, path, place.line, place.col, Some(text))
-                }));
                 let first = places.first().cloned();
-                // They stay, to be gone through one by one.
+                // They stay, to be gone through one by one: a program
+                // that lists them is told which of the list each is.
                 let keep = *keep && first.is_some();
+                let list = Value::list(places.iter().enumerate().map(|(index, place)| {
+                    crate::host::place(&self.root, place, keep.then_some(index))
+                }));
                 if keep {
-                    self.keep_places(what, places.clone(), cx);
+                    self.keep_places(what, places.clone(), false, window, cx);
                 }
                 // A program lists them to choose from. With none to, the
                 // first is as good as any.
@@ -4832,14 +4910,16 @@ pub(crate) fn register(commands: &mut Commands) {
     commands.register(
         "locations.first",
         "Go to the first place of the list",
-        W(|ws, _, window, cx| ws.go_to_place(0, window, cx)),
+        W(|ws, _, window, cx| {
+            ws.go_to_place(0, window, cx);
+        }),
     );
     commands.register(
         "locations.last",
         "Go to the last place of the list",
         W(|ws, _, window, cx| {
             let count = ws.places.current().map_or(0, |list| list.items.len());
-            ws.go_to_place(count.saturating_sub(1), window, cx)
+            ws.go_to_place(count.saturating_sub(1), window, cx);
         }),
     );
     commands.register(
@@ -4858,18 +4938,18 @@ pub(crate) fn register(commands: &mut Commands) {
                     }
                 },
             };
-            ws.go_to_place(index, window, cx)
+            ws.go_to_place(index, window, cx);
         }),
     );
     commands.register(
         "locations.older",
         "Go through the list of places there was before this one",
-        W(|ws, _, _, cx| ws.other_places(true, cx)),
+        W(|ws, _, window, cx| ws.other_places(true, window, cx)),
     );
     commands.register(
         "locations.newer",
         "Go through the list of places there was after this one",
-        W(|ws, _, _, cx| ws.other_places(false, cx)),
+        W(|ws, _, window, cx| ws.other_places(false, window, cx)),
     );
     commands.register(
         "workspace.jump_back",

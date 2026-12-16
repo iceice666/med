@@ -244,6 +244,33 @@ pub(crate) fn line_text(path: &Path, line: usize) -> String {
         .unwrap_or_default()
 }
 
+/// A place of a list to go through, for a program: as `grep` gives them,
+/// with what else the program that listed it said of it, and with which
+/// of its list it is, from 0, if it is of one that is kept.
+pub(crate) fn place(root: &Path, place: &crate::places::PlaceItem, index: Option<usize>) -> Value {
+    let (path, text) = (place.path.clone(), place.text.clone());
+    let fields = location(root, path, place.line, place.col, Some(text));
+    let mut fields: Vec<Value> = fields.iter().cloned().collect();
+    for (name, value) in &place.extra {
+        fields.extend([Value::keyword(name), value.clone()]);
+    }
+    if let Some(index) = index {
+        fields.extend([Value::keyword("index"), Value::Int(index as i64)]);
+    }
+    Value::list(fields)
+}
+
+/// How many chars of `line` come before the UTF-16 unit `column`, which
+/// is how a language server counts a column.
+pub(crate) fn utf16_to_chars(line: &str, column: usize) -> usize {
+    let mut units = 0;
+    let before = line.chars().take_while(|char| {
+        units += char.len_utf16();
+        units <= column
+    });
+    before.count()
+}
+
 /// A place for the `locations` hook: a line of a file, as `grep` gives
 /// them, its text `label` when there is one. `line` and `column` count
 /// from 0.

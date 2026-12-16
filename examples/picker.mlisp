@@ -12,6 +12,13 @@
 ; picker: typing narrows the list, ctrl-n and ctrl-p (or the arrows) move,
 ; enter opens, escape puts it away. `gr` on a name lists its references
 ; here, and `space s` the symbols of the file.
+;
+; The references to a name are a list to go through as well (]q and [q,
+; :cn and :cp): space x lists the places of that list here again, the one
+; gone to last selected, and space X makes the list what the language
+; servers say of every file, the errors first. ctrl-q in the picker
+; makes the list the rows on show, when they are places, as the lines a
+; search found are, and goes to the one selected.
 
 (module picker
   :description "A picker for files, lines, symbols and projects, and what other programs list"
@@ -33,13 +40,15 @@
 ;   :load     (fn (give) ...), called when the picker opens: it gives
 ;             every row there is, now or later, and the picker narrows
 ;             them to what is typed. (give rows true) is for rows to
-;             show while the rest are still looked for.
+;             show while the rest are still looked for. A row with
+;             :selected is the one selected until something is typed.
 ;   :search   (fn (query give) ...), called when what is typed changes:
 ;             it gives the rows for that.
 ;
 ; and may have :confirm, (fn (row) ...), what choosing a row does: without
-; it a row with :project opens that project and one with :path that file,
-; at its :line and :col; :placeholder, shown in the empty input;
+; it a row with :index goes to that place of the list being gone through,
+; one with :project opens that project and one with :path that file, at
+; its :line and :col; :placeholder, shown in the empty input;
 ; :min-query, how much is typed before :search is called; :order,
 ; 'place-first for the detail before the label; and :match, (fn (query
 ; given limit) ...), for a source that narrows what :load gave to rows
@@ -91,7 +100,11 @@
           (if search
               (picker-show items)
               (do (set! picker-loaded items)
-                  (picker-show (picker-match picker-current picker-typed items))))
+                  (picker-show (picker-match picker-current picker-typed items))
+                  (when (= picker-typed "")
+                    (set! picker-selected
+                          (or (find-index (fn (row) (get row :selected)) picker-shown)
+                              0)))))
           (when (first more)
             (set! picker-busy true)))))))
 
@@ -152,6 +165,7 @@
         (picker-close)
         (cond
           (confirm (confirm item))
+          ((get item :index) (location-go (get item :index)))
           ((get item :project) (open-project (get item :project)))
           ((get item :path)
            (open-file (get item :path) (get item :line) (get item :col))))))))
@@ -223,7 +237,7 @@
 
 (def picker-files nil)      ; every file of a project, as a path from its root
 (def picker-files-root nil) ; and the root they are of
-(def picker-places nil)     ; the places last listed to choose among
+(def picker-places nil)     ; places to choose among that are no list to go through
 
 ; A file: its name, then where it is.
 (defn picker-file-item (file)
@@ -232,13 +246,15 @@
         :path (path-join (project-root) file)))
 
 ; A line of a file, as `grep` and the `locations` hook give them: where
-; it is, then what it says.
+; it is, then what it says. One of the list being gone through has which
+; of the list it is.
 (defn picker-place-item (place)
   (list :label (get place :text)
         :detail (str (get place :file) ":" (get place :line))
         :path (get place :path)
         :line (get place :line)
-        :col (get place :col)))
+        :col (get place :col)
+        :index (get place :index)))
 
 ; A project: its name, then where it is.
 (defn picker-project-item (dir)
@@ -293,17 +309,72 @@
                        (filter (fn (dir) (not (= dir root)))
                                (recent-projects)))))))
 
-; The references to a name, its implementations, the symbols of the file:
-; places to choose among.
+; The places of the list being gone through (]q, :cn), the one gone to
+; last selected.
 (picker-source 'locations
-  :description "Choose among the places last listed"
+  :description "Choose among the places of the list being gone through"
   :order 'place-first
-  :load (fn (give) (give (map picker-place-item picker-places))))
+  :load (fn (give)
+          (let ((kept (locations)))
+            (give (map (fn (place)
+                         (append (picker-place-item place)
+                                 (list :selected
+                                       (and (get place :index)
+                                            (= (get place :index) (get kept :index))))))
+                       (or picker-places (get kept :places)))))))
 
+(defcommand "picker.locations" "Choose among the places of the list being gone through"
+  (fn ()
+    (if (locations)
+        (picker-open 'locations)
+        (message "There is no list of places"))))
+
+; The references to a name, its implementations, the symbols of the file:
+; places to choose among. Those with an :index are a list to go through,
+; and the picker shows that list; the others are for this once.
 (add-hook 'locations
   (fn (places)
-    (set! picker-places places)
-    (picker-open 'locations)))
+    (set! picker-places (unless (get (first places) :index) places))
+    (picker-open 'locations)
+    (set! picker-places nil)))
+
+(defn picker-severity? (severity)
+  (fn (place) (= (get place :severity) severity)))
+
+(defcommand "picker.diagnostics"
+  "List what the language servers say of every file, the errors first"
+  (fn ()
+    (let ((found (all-diagnostics)))
+      (if (not found)
+          (message "The language servers have nothing to say")
+          (do (set-locations
+                (append (filter (picker-severity? 'error) found)
+                        (filter (picker-severity? 'warning) found)
+                        (filter (fn (place)
+                                  (not (member? (get place :severity) '(error warning))))
+                                found))
+                :title "diagnostics" :replace true)
+              (picker-open 'locations))))))
+
+(defn picker-place? (row)
+  (and (get row :path) (get row :line)))
+
+(defcommand "picker.keep"
+  "Make the rows on show the list of places to go through, and go to the one selected"
+  (fn ()
+    (if (or (not picker-shown) (not (= (length (filter picker-place? picker-shown))
+                                       (length picker-shown))))
+        (message "These rows are no places to go through")
+        (let ((name (picker-source-name)))
+          (let ((selected picker-selected))
+            (picker-close)
+            (set-locations
+              (map (fn (row)
+                     (list :path (get row :path) :line (get row :line)
+                           :col (get row :col) :text (get row :label)))
+                   picker-shown)
+              :title (trim (str (if (= name 'search) "grep" name) " " picker-typed)))
+            (location-go selected))))))
 
 ; ---- its keys
 
@@ -315,12 +386,15 @@
 (bind 'picker "<C-k>" "picker.up")
 (bind 'picker "<Up>" "picker.up")
 (bind 'picker "<C-c>" "picker.close")
+(bind 'picker "<C-q>" "picker.keep")
 
 (bind 'normal "<Space>f" "picker.files")
 (bind 'normal "<Space><Space>" "picker.files")
 (bind 'normal "<Space>/" "picker.search")
 (bind 'normal "<Space>S" "picker.symbols")
 (bind 'normal "<Space>p" "picker.projects")
+(bind 'normal "<Space>x" "picker.locations")
+(bind 'normal "<Space>X" "picker.diagnostics")
 (bind 'app "cmd-p" "picker.files")
 (bind 'app "cmd-shift-f" "picker.search")
 (bind 'app "cmd-t" "picker.symbols")

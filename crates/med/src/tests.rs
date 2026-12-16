@@ -6038,7 +6038,7 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
     };
     assert_eq!(
         error("(add-hook 'closed (fn () 1))", cx),
-        "1:1: closed is not a hook (opened files-changed locations keys-pending \
+        "1:1: closed is not a hook (opened files-changed locations locations-changed keys-pending \
          buffer-entered buffer-changed buffer-written cursor-moved mode-changed diagnostics-changed \
          terminal-exited theme-changed panel-tab-closed window-blurred window-focused \
          git-mark-clicked)"
@@ -15255,6 +15255,11 @@ fn the_picker_lists_places_that_stay_to_go_through(cx: &mut TestAppContext) {
         lisp("(map (fn (item) (get item :detail)) (picker-items))", cx),
         r#"("a.rs:2" "a.rs:3" "b.rs:1")"#
     );
+    // Each is told which of the list it is.
+    assert_eq!(
+        lisp("(map (fn (item) (get item :index)) (picker-items))", cx),
+        "(0 1 2)"
+    );
     cx.simulate_input("thr");
     cx.run_until_parked();
     assert_eq!(
@@ -15265,15 +15270,273 @@ fn the_picker_lists_places_that_stay_to_go_through(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cursor(&ws, cx), (3, 1));
 
-    // And they are a list to go through, from its first place.
+    // And they are a list to go through, from the place chosen.
+    assert_eq!(message(&ws, cx), "2 of 3 references: three");
     cx.simulate_keystrokes("] q");
-    assert_eq!(cursor(&ws, cx), (2, 1));
-    assert_eq!(message(&ws, cx), "1 of 3 references: two");
+    assert_eq!(active_file(&ws, cx), Some(b.clone()));
+    assert_eq!(message(&ws, cx), "3 of 3 references: four");
 
-    // The places last listed can be chosen among again.
-    ex_line("picker.locations", cx);
+    // The list comes up again with the place gone to last selected.
+    cx.simulate_keystrokes("space x");
+    cx.run_until_parked();
     assert_eq!(lisp("(length (picker-items))", cx), "3");
+    assert_eq!(lisp("picker-selected", cx), "2");
     cx.simulate_keystrokes("ctrl-p enter");
     cx.run_until_parked();
+    assert_eq!(active_file(&ws, cx), Some(a.clone()));
+    assert_eq!(cursor(&ws, cx), (3, 1));
+    assert_eq!(message(&ws, cx), "2 of 3 references: three");
+
+    // The symbols of a file are chosen among the same way, and are no
+    // list: the one there was stays.
+    say_places(
+        &ws,
+        "symbols",
+        false,
+        &[(a.clone(), 0, 0), (b.clone(), 0, 0)],
+        cx,
+    );
+    assert_eq!(
+        lisp("(map (fn (item) (get item :index)) (picker-items))", cx),
+        "(nil nil)"
+    );
+    cx.simulate_keystrokes("ctrl-n enter");
+    cx.run_until_parked();
     assert_eq!(active_file(&ws, cx), Some(b));
+    cx.simulate_keystrokes("space x");
+    cx.run_until_parked();
+    assert_eq!(
+        lisp("(list (length (picker-items)) picker-selected)", cx),
+        "(3 1)"
+    );
+}
+
+#[gpui::test]
+fn programs_keep_lists_of_places_to_go_through(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.rs", "one\ntwo\n  three\n"), ("sub/b.rs", "four\n")]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_in(&ws, source, cx);
+    let b = project.path("sub/b.rs").display().to_string();
+
+    // Told each time the list is another, or another place is gone to.
+    lisp("(def told 0)", cx);
+    lisp(
+        "(add-hook 'locations-changed (fn () (set! told (+ told 1))))",
+        cx,
+    );
+    assert_eq!(eval("(locations)", cx), "nil");
+    assert_eq!(eval("(location-go 0)", cx), "false");
+
+    // A place is a path and a line: the rest is found, or kept as given.
+    let places = format!(
+        "(list (list :path \"a.rs\" :line 3 :severity 'error) \
+               (list :path {b:?} :line 1 :col 2 :text \"said\" :file \"x\" :index 7))"
+    );
+    assert_eq!(
+        eval(&format!("(set-locations {places} :title \"mine\")"), cx),
+        "2"
+    );
+    assert_eq!(lisp("told", cx), "1");
+    assert_eq!(cursor(&ws, cx), (1, 1));
+    let field = |name: &str, cx: &mut VisualTestContext| {
+        eval_in(&ws, &format!("(get (locations) {name})"), cx)
+    };
+    assert_eq!(field(":title", cx), "\"mine\"");
+    assert_eq!(field(":index", cx), "nil");
+    assert_eq!(field(":count", cx), "2");
+    assert_eq!(field(":list", cx), "1");
+    assert_eq!(field(":lists", cx), "1");
+    let a = project.path("a.rs").display().to_string();
+    assert_eq!(
+        eval("(first (get (locations) :places))", cx),
+        format!(
+            "(:path {a:?} :file \"a.rs\" :line 3 :col 1 :text \"three\" :severity error :index 0)"
+        )
+    );
+    assert_eq!(
+        eval("(nth 1 (get (locations) :places))", cx),
+        format!("(:path {b:?} :file \"sub/b.rs\" :line 1 :col 2 :text \"said\" :index 1)")
+    );
+
+    // Going to a place by its number, as the commands do.
+    assert_eq!(eval("(location-go 1)", cx), "true");
+    assert_eq!(active_file(&ws, cx), Some(project.path("sub/b.rs")));
+    assert_eq!(cursor(&ws, cx), (1, 2));
+    assert_eq!(field(":index", cx), "1");
+    assert_eq!(lisp("told", cx), "2");
+    assert_eq!(eval("(location-go 2)", cx), "false");
+    assert_eq!(lisp("told", cx), "2");
+    cx.simulate_keystrokes("[ q");
+    // With no column, the start of the line.
+    assert_eq!(cursor(&ws, cx), (3, 1));
+    assert_eq!(message(&ws, cx), "1 of 2 mine: three");
+    assert_eq!(lisp("told", cx), "3");
+    // At its end already, nothing changed.
+    cx.simulate_keystrokes("[ q");
+    assert_eq!(lisp("told", cx), "3");
+
+    // The places are read back where they are now. Typing tells no one.
+    cx.simulate_keystrokes("g g shift-o x x escape");
+    assert_eq!(lisp("told", cx), "3");
+    assert_eq!(
+        eval("(get (first (get (locations) :places)) :line)", cx),
+        "4"
+    );
+
+    // Put in again under its name, the list is the same one, and the
+    // place gone to last still is if it is there.
+    let again = "(list (list :path \"a.rs\" :line 1 :text \"new\") \
+                       (list :path \"a.rs\" :line 4 :text \"three\"))";
+    assert_eq!(
+        eval(
+            &format!("(set-locations {again} :title \"mine\" :replace true)"),
+            cx
+        ),
+        "2"
+    );
+    assert_eq!(lisp("told", cx), "4");
+    assert_eq!(field(":lists", cx), "1");
+    assert_eq!(field(":index", cx), "1");
+    // Under another name, or not to replace, it is one more.
+    eval(&format!("(set-locations {again} :replace true)"), cx);
+    assert_eq!(field(":title", cx), "\"places\"");
+    assert_eq!(field(":lists", cx), "2");
+    eval(&format!("(set-locations {again})"), cx);
+    assert_eq!(field(":lists", cx), "3");
+    assert_eq!(lisp("told", cx), "6");
+    ex_line("colder", cx);
+    assert_eq!(lisp("told", cx), "7");
+    assert_eq!(field(":list", cx), "2");
+    ex_line("colder", cx);
+    ex_line("colder", cx);
+    assert_eq!(lisp("told", cx), "8");
+    assert_eq!(field(":title", cx), "\"mine\"");
+
+    // What is no place is the program's mistake.
+    for (wrong, said) in [
+        ("(list (list :line 3))", "a place needs a :path and a :line"),
+        (
+            "(list (list :path \"a.rs\"))",
+            "a place needs a :path and a :line",
+        ),
+        (
+            "(list (list :path \"a.rs\" :line 0))",
+            "expected a line from 1, got 0",
+        ),
+        (
+            "(list (list :path \"a.rs\" :line 1 :col 0))",
+            "expected a column from 1, got 0",
+        ),
+        ("(list \"a.rs\")", "expected a list"),
+        ("nil :name \"x\"", "expected :title or :replace"),
+    ] {
+        let message = eval(&format!("(set-locations {wrong})"), cx);
+        assert!(message.contains(said), "{wrong}: {message}");
+    }
+    assert_eq!(field(":lists", cx), "3");
+    assert!(eval("(location-go -1)", cx).contains("expected which place"));
+}
+
+#[gpui::test]
+fn the_picker_makes_lists_of_places(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.rs", "a needle\nnothing\nthe needle again\n"),
+        ("b.rs", "one more needle\n"),
+    ]);
+    let (ws, cx) = open_with(&[PICKER], &project, &["a.rs"], cx);
+
+    // With no list there is nothing to choose among.
+    cx.simulate_keystrokes("space x");
+    cx.run_until_parked();
+    assert!(!shown("picker", cx));
+    assert_eq!(message(&ws, cx), "There is no list of places");
+
+    // ctrl-q on what a search found: the lines are a list to go through,
+    // and the one selected is gone to.
+    cx.simulate_keystrokes("space /");
+    cx.run_until_parked();
+    cx.simulate_input("needle");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(lisp("(length (picker-items))", cx), "3");
+    cx.simulate_keystrokes("ctrl-n ctrl-q");
+    cx.run_until_parked();
+    assert!(!shown("picker", cx));
+    assert_eq!(message(&ws, cx), "2 of 3 grep needle: the needle again");
+    assert_eq!(active_file(&ws, cx), Some(project.path("a.rs")));
+    assert_eq!(cursor(&ws, cx), (3, 5));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(active_file(&ws, cx), Some(project.path("b.rs")));
+    assert_eq!(cursor(&ws, cx), (1, 10));
+    let listed = eval_in(
+        &ws,
+        "(list (get (locations) :title) (get (locations) :count))",
+        cx,
+    );
+    assert_eq!(listed, r#"("grep needle" 3)"#);
+
+    // Enter on a line found opens it, and leaves the list as it is.
+    cx.simulate_keystrokes("space /");
+    cx.run_until_parked();
+    cx.simulate_input("nothing");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    assert_eq!(eval_in(&ws, "(get (locations) :lists)", cx), "1");
+
+    // Rows that are no places are no list.
+    cx.simulate_keystrokes("space f");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-q");
+    cx.run_until_parked();
+    assert!(shown("picker", cx));
+    assert_eq!(message(&ws, cx), "These rows are no places to go through");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // What the language servers say of every file is a list of its own,
+    // the errors first, and the same list each time it is asked for.
+    cx.simulate_keystrokes("space shift-x");
+    cx.run_until_parked();
+    assert!(!shown("picker", cx));
+    assert_eq!(message(&ws, cx), "The language servers have nothing to say");
+    let a = project.path("a.rs").display().to_string();
+    lisp(
+        &format!(
+            "(def all-diagnostics
+               (fn () (list (list :path {a:?} :file \"a.rs\" :line 2 :col 1 :text \"unused\"
+                                  :severity 'warning :source \"rustc\" :code nil)
+                            (list :path {a:?} :file \"a.rs\" :line 3 :col 5 :text \"wrong\"
+                                  :severity 'error :source \"rustc\" :code \"E1\"))))"
+        ),
+        cx,
+    );
+    cx.simulate_keystrokes("space shift-x");
+    cx.run_until_parked();
+    assert!(shown("picker", cx));
+    assert_eq!(
+        lisp("(map (fn (item) (get item :label)) (picker-items))", cx),
+        r#"("wrong" "unused")"#
+    );
+    cx.simulate_keystrokes("ctrl-n enter");
+    cx.run_until_parked();
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    assert_eq!(message(&ws, cx), "2 of 2 diagnostics: unused");
+    assert_eq!(
+        eval_in(&ws, "(get (nth 1 (get (locations) :places)) :severity)", cx),
+        "warning"
+    );
+    cx.simulate_keystrokes("space shift-x");
+    cx.run_until_parked();
+    assert_eq!(lisp("picker-selected", cx), "1");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let listed = eval_in(
+        &ws,
+        "(list (get (locations) :title) (get (locations) :lists))",
+        cx,
+    );
+    assert_eq!(listed, r#"("diagnostics" 2)"#);
 }

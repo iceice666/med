@@ -120,7 +120,12 @@ const DRAW_STEP_LIMIT: u64 = 200_000;
 ///   window came to the front, or `workspace.sync` was run.
 /// - `locations`: there is a list of places to choose from (the
 ///   references to a name); the function is called with the list, each
-///   place a `(:path :file :line :col :text)`.
+///   place a `(:path :file :line :col :text)`, with an `:index` when
+///   they are kept as a list to go through: which of it the place is,
+///   for `(location-go index)`.
+/// - `locations-changed`: the list of places being gone through is
+///   another, or another of its places was gone to. No arguments:
+///   `(locations)` has what there is.
 /// - `keys-pending`: the keys typed so far started a command, went on
 ///   with one, or are done with it. The function is called with what the
 ///   command waits for, `(:tables :keys :typed :awaiting)` as
@@ -147,6 +152,7 @@ const HOOKS: &[&str] = &[
     "opened",
     "files-changed",
     "locations",
+    LOCATIONS_CHANGED,
     KEYS_PENDING,
     "buffer-entered",
     "buffer-changed",
@@ -163,6 +169,8 @@ const HOOKS: &[&str] = &[
 ];
 
 pub(crate) const GIT_MARK_CLICKED: &str = "git-mark-clicked";
+
+pub(crate) const LOCATIONS_CHANGED: &str = "locations-changed";
 
 pub(crate) const WINDOW_BLURRED: &str = "window-blurred";
 
@@ -2552,6 +2560,134 @@ fn define_functions(interp: &mut Interp) {
         match opened {
             Some(opened) => Ok(Value::Bool(opened)),
             None => Err(failed("there is no window to open a file in")),
+        }
+    });
+
+    // (set-locations places [:title text] [:replace true]): keep the
+    // places as the list `locations.next` goes through, the cursor where
+    // it is. A place has at least :path, the project's if it is not
+    // absolute, and :line, from 1; :col is 1 without one, and :text the
+    // line's own; what else it has it keeps. With :replace, the list in
+    // use gives way if it has the same title. How many places there are.
+    interp.define_native("set-locations", Arity::at_least(1), |call, args| {
+        let (mut title, mut replace) = ("places".to_string(), false);
+        for option in args[1..].chunks(2) {
+            match option {
+                [Value::Keyword(key), value] if &*key.name() == "title" => {
+                    title = value.as_str()?.to_string()
+                }
+                [Value::Keyword(key), value] if &*key.name() == "replace" => {
+                    replace = value.is_truthy()
+                }
+                [other, ..] => {
+                    return Err(failed(format!(
+                        "set-locations: expected :title or :replace with a value, got {other}"
+                    )));
+                }
+                [] => unreachable!("chunks are not empty"),
+            }
+        }
+        let cx = app(call)?;
+        let Some(root) = project_root(cx) else {
+            return Err(failed(
+                "set-locations: there is no window to keep places for",
+            ));
+        };
+        let from_one = |name: &str, value: &Value| match value {
+            Value::Int(count) if *count >= 1 => Ok(*count as usize - 1),
+            other => Err(failed(format!(
+                "set-locations: expected a {name} from 1, got {other}"
+            ))),
+        };
+        let mut files: HashMap<PathBuf, Option<String>> = HashMap::new();
+        let mut places = Vec::new();
+        for given in args[0].to_vec()? {
+            let (mut path, mut line, mut col, mut text) = (None, None, 0, None);
+            let mut extra = Vec::new();
+            for field in given.to_vec()?.chunks(2) {
+                let [Value::Keyword(key), value] = field else {
+                    return Err(failed(format!(
+                        "set-locations: expected a place as (:path ... :line ...), got {given}"
+                    )));
+                };
+                match (&*key.name(), value) {
+                    ("path", value) => path = Some(PathBuf::from(value.as_str()?)),
+                    ("line", value) => line = Some(from_one("line", value)?),
+                    ("col", Value::Nil) | ("text", Value::Nil) => {}
+                    ("col", value) => col = from_one("column", value)?,
+                    ("text", value) => text = Some(value.as_str()?.to_string()),
+                    // Said anew of each place as it is read back.
+                    ("file" | "index", _) => {}
+                    (name, value) => extra.push((name.to_string(), value.clone())),
+                }
+            }
+            let (Some(path), Some(line)) = (path, line) else {
+                return Err(failed(format!(
+                    "set-locations: a place needs a :path and a :line, got {given}"
+                )));
+            };
+            let path = if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            };
+            let text = text.unwrap_or_else(|| {
+                let file = (files.entry(path.clone()))
+                    .or_insert_with(|| std::fs::read_to_string(&path).ok());
+                let said = file.as_deref().and_then(|text| text.lines().nth(line));
+                said.unwrap_or_default().trim().to_string()
+            });
+            places.push(crate::places::PlaceItem {
+                path,
+                line,
+                col,
+                utf16: false,
+                text,
+                extra,
+            });
+        }
+        let kept = in_workspace(cx, |workspace, window, cx| {
+            workspace.keep_places(&title, places, replace, window, cx)
+        });
+        match kept {
+            Some(count) => Ok(Value::Int(count as i64)),
+            None => Err(failed(
+                "set-locations: there is no window to keep places for",
+            )),
+        }
+    });
+
+    // (locations): the list of places being gone through, as (:title
+    // :index :count :list :lists :places): which place was gone to last,
+    // from 0, or nil; which list of how many it is, from 1; and the
+    // places, each as `grep` gives them, where they are now, with its
+    // :index. nil if there is no list.
+    interp.define_native("locations", 0, |call, _| {
+        let cx = app(call)?;
+        let list = in_workspace(cx, |workspace, _, cx| workspace.places_value(cx));
+        list.ok_or_else(|| failed("locations: there is no window"))
+    });
+
+    // (location-go n): go to the place n of the list, from 0, as
+    // `locations.go` does. Whether there is such a place.
+    interp.define_native("location-go", 1, |call, args| {
+        let index = match &args[0] {
+            Value::Int(index) if *index >= 0 => *index as usize,
+            other => {
+                return Err(failed(format!(
+                    "location-go: expected which place, from 0, got {other}"
+                )));
+            }
+        };
+        let cx = app(call)?;
+        let went = in_workspace(cx, |workspace, window, cx| {
+            workspace.go_to_place(index, window, cx)
+        });
+        match went {
+            Some(went) => Ok(Value::Bool(went)),
+            None => Err(failed(
+                "location-go: there is no window to go to a place in",
+            )),
         }
     });
 
