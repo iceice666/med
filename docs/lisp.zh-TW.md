@@ -351,6 +351,8 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | `(view-size)` | 目前分頁容得下的 `(欄數 行數)`，還不知道時為 nil |
 | `(highlight text language)` | 文字語法的顏色，給 `:spans` 用：每一行一個清單；language 是語言名稱，或用來判斷語言的檔案路徑；med 沒有該語言的語法時為 nil |
 | `(diff-words old new)` | 一行改成另一行時改了哪些部分：`(olds news)`，兩邊各自不在另一邊的字元，為 `(start end)` 的清單 |
+| `(conflict-lines text ours theirs)` | 有衝突的文字每一行旁邊，兩邊的檔案該顯示哪一行，跳過任一邊沒有衝突的改動：`(ours theirs)`，兩個從 1 起算的行號清單，長度跟文字的行數一樣 |
+| `(conflicts text [ours theirs])` | git 留在文字裡的衝突區塊：`((:start :base :middle :end :ours-label :theirs-label :ours :theirs)...)`，記號所在的行（從 1 起算；沒有 `\|\|\|\|\|\|\|` 時 `:base` 是 nil）、git 寫在 `<<<<<<<` 與 `>>>>>>>` 後面的字，以及給了兩邊的檔案時，區塊的那一邊在該檔案中的位置，`(start end)` 從 1 起算，end 是最後一行的下一行 |
 
 ```lisp
 (open-scratch "log")

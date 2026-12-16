@@ -117,6 +117,10 @@
 //! - `'commit-diff revision file orig`: what the commit changed in the
 //!   file, from its first parent, as a diff; `orig` as `'commit-files`
 //!   gives it.
+//! - `'conflict-sides file`: `(:base :ours :theirs)`, a file with
+//!   conflicts as the common ancestor, our side and theirs have it
+//!   (`:1:`, `:2:`, `:3:`), each nil where that side has no such file;
+//!   `file` is its path in the repository.
 //! - `'stashes`: each `(:index :date :message)`.
 //! - `'diff file staged`, `'diff-all`, `'show revision`, `'stash-show
 //!   index`, `'message revision` (a commit's whole message): text. `file`
@@ -1199,6 +1203,8 @@ enum Reply {
     /// the first are there only for the lanes they start.
     Graph(Vec<Commit>, bool, usize),
     CommitFiles(PathBuf, String, Vec<ChangedFile>),
+    /// A file with conflicts as the ancestor, ours and theirs have it.
+    Sides([Option<String>; 3]),
 }
 
 type Job = Box<dyn FnOnce(&Repo) -> anyhow::Result<Reply> + Send>;
@@ -1430,6 +1436,11 @@ impl Reply {
                 ("message", Value::from(message)),
                 ("files", changed_files_value(&root, files)),
             ]),
+            Reply::Sides([base, ours, theirs]) => record([
+                ("base", text_or_nil(base.as_deref())),
+                ("ours", text_or_nil(ours.as_deref())),
+                ("theirs", text_or_nil(theirs.as_deref())),
+            ]),
             Reply::Overview(root, overview) => record([
                 ("head", head_value(&root, overview.head)),
                 ("files", files_value(&root, &overview.files)),
@@ -1599,6 +1610,13 @@ fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
                 orig => Some(text(orig, described)?),
             };
             said(move |repo| repo.commit_file_diff(&revision, &file, orig.as_deref()))
+        }
+        ("conflict-sides", [file]) => {
+            let file = text(file, "a file's path in the repository")?;
+            Box::new(move |repo| {
+                let side = |stage| repo.stage_text(stage, &file);
+                Ok(Reply::Sides([side(1), side(2), side(3)]))
+            })
         }
         ("stashes", []) => Box::new(|repo| Ok(Reply::Stashes(repo.stashes()?))),
         ("overview", [limit]) => {

@@ -2976,6 +2976,49 @@ fn define_functions(interp: &mut Interp) {
         Ok(Value::list([ranges(old), ranges(new)]))
     });
 
+    // (conflicts text [ours theirs]): the blocks of conflicting lines git
+    // left in a text, each (:start :base :middle :end :ours-label
+    // :theirs-label :ours :theirs): the lines of its markers, from 1 (base
+    // nil without a `|||||||`), what git wrote after `<<<<<<<` and
+    // `>>>>>>>`, and given each side's file, where the block's side is in
+    // it, (start end) from 1, the end past the last line.
+    interp.define_native("conflicts", Arity::between(1, 3), |_, args| {
+        let text = args[0].as_str()?;
+        let found = match args {
+            [_, ours, theirs] => med_git::conflict_places(text, ours.as_str()?, theirs.as_str()?),
+            [_] => med_git::conflicts(text),
+            _ => return Err(failed("conflicts: a text, or a text and both sides' files")),
+        };
+        let line = |n: usize| Value::Int(n as i64 + 1);
+        let range = |range: &Option<std::ops::Range<usize>>| match range {
+            Some(range) => Value::list([line(range.start), line(range.end)]),
+            None => Value::Nil,
+        };
+        Ok(Value::list(found.iter().map(|block| {
+            crate::host::record([
+                ("start", line(block.start)),
+                ("base", block.base.map_or(Value::Nil, line)),
+                ("middle", line(block.middle)),
+                ("end", line(block.end)),
+                ("ours-label", Value::from(block.ours_label.as_str())),
+                ("theirs-label", Value::from(block.theirs_label.as_str())),
+                ("ours", range(&block.ours)),
+                ("theirs", range(&block.theirs)),
+            ])
+        })))
+    });
+
+    // (conflict-lines text ours theirs): for each line of a text with
+    // conflicts, the line of each side's file to show beside it, from 1:
+    // (ours theirs), each a list as long as the text has lines.
+    interp.define_native("conflict-lines", 3, |_, args| {
+        let [ours, theirs] =
+            med_git::conflict_lines(args[0].as_str()?, args[1].as_str()?, args[2].as_str()?);
+        let side =
+            |lines: Vec<usize>| Value::list(lines.into_iter().map(|n| Value::Int(n as i64 + 1)));
+        Ok(Value::list([side(ours), side(theirs)]))
+    });
+
     // (set-theme-color name color): put a color, "#rrggbb" or another of
     // the theme's, in place of the theme's, over whichever theme is put
     // on; nil for the theme's own again.

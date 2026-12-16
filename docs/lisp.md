@@ -617,6 +617,8 @@ cursor moves over it, `/` finds in it and `y` copies it as any text.
 | `(view-size)` | `(columns lines)` the tab up has room for, or nil if that is not known yet |
 | `(highlight text language)` | the colors of the text's syntax, for `:spans`: a list for each of its lines; the language is a name or a file's path to tell it by; nil if med has no grammar for it |
 | `(diff-words old new)` | what of a line was changed into another: `(olds news)`, the chars of each that are not in the other, as lists of `(start end)` |
+| `(conflict-lines text ours theirs)` | for each line of a text with conflicts, the line of each side's file to show beside it, past what either side changed without a conflict: `(ours theirs)`, two lists of lines from 1, as long as the text |
+| `(conflicts text [ours theirs])` | the blocks of conflicting lines git left in a text: `((:start :base :middle :end :ours-label :theirs-label :ours :theirs)...)`, the lines of the markers from 1 (`:base` nil with no `\|\|\|\|\|\|\|`), what git wrote after `<<<<<<<` and `>>>>>>>`, and given the file as each side has it, where the block's side is in it, `(start end)` from 1, the end past the last line |
 
 ```lisp
 (open-scratch "log")
