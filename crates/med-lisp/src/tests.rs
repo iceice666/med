@@ -852,3 +852,186 @@ fn a_module_not_there_yet_can_be_loaded_by_the_host_on_import() {
     // A module the host has none of is not there still.
     assert!(run(&mut lisp, "(import nowhere)").contains("there is no module nowhere"));
 }
+
+#[test]
+fn calls_inside_calls_get_their_own_arguments() {
+    let mut lisp = Interp::new();
+    // (twice f x): f of x, then f of that, called by the host.
+    lisp.define_native("twice", 2, |call, args| {
+        let once = call.apply(&args[0], &[args[1].clone()])?;
+        call.apply(&args[0], &[once])
+    });
+    assert_eq!(
+        run(
+            &mut lisp,
+            "(twice (fn (x) (list x (twice (fn (y) (+ y 1)) 10))) 1)"
+        ),
+        "((1 12) 12)"
+    );
+    assert_eq!(
+        run(
+            &mut lisp,
+            "(list (+ 1 (* 2 3)) (list 4 (- 5) (twice - 6)) 7)"
+        ),
+        "(7 (4 -5 6) 7)"
+    );
+}
+
+#[test]
+fn an_error_among_the_arguments_leaves_the_next_call_right() {
+    let mut lisp = Interp::new();
+    assert_eq!(
+        run(&mut lisp, "(list 1 (car 5) 3)"),
+        "expected a list, got 5"
+    );
+    assert_eq!(run(&mut lisp, "(list 1 2 (list 3 4))"), "(1 2 (3 4))");
+    assert_eq!(
+        run(
+            &mut lisp,
+            "(defn f (a b c) (list a b c)) (f 1 (error \"no\") 3)"
+        ),
+        "no"
+    );
+    assert_eq!(run(&mut lisp, "(f 1 (f 2 3 4) 5)"), "(1 (2 3 4) 5)");
+    assert_eq!(run(&mut lisp, "(f 1 2)"), "f: expected 3 arguments, got 2");
+    assert_eq!(run(&mut lisp, "(f (list 1) 2 3)"), "((1) 2 3)");
+}
+
+#[test]
+fn says_how_many_arguments_a_function_with_more_takes() {
+    assert_eq!(
+        fail("(defn g (a b & more) a) (g 1)").message,
+        "g: expected at least 2 arguments, got 1"
+    );
+    check("(defn g (a b & more) more) (g 1 2 3 4)", "(3 4)");
+}
+
+#[test]
+fn compares_only_numbers() {
+    for source in ["(< 1 2 \"x\")", "(< 2 1 \"x\")", "(>= \"x\" 1)"] {
+        let error = fail(source);
+        assert_eq!(error.kind, ErrorKind::Type, "{source}");
+        assert!(
+            error.message.starts_with("expected a number, got "),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        fail("(<)").message,
+        "<: expected at least 1 argument, got 0"
+    );
+    check(
+        "(list (< 1) (< 1 2 3) (< 1 3 2) (<= 1 1 2) (> 3 2.5 1) (>= 1 2))",
+        "(true true false true true false)",
+    );
+}
+
+#[test]
+fn puts_text_together() {
+    check("(str)", "\"\"");
+    assert_eq!(
+        eval("(str \"a\" 1 2.5 :k 'sym nil true '(1 \"b\"))")
+            .as_str()
+            .unwrap(),
+        "a12.5:ksymniltrue(1 \"b\")"
+    );
+    check("(join '(1 \"a\" b) \"-\")", "\"1-a-b\"");
+    check("(join nil \", \")", "\"\"");
+    assert_eq!(fail("(join 5 \",\")").message, "expected a list, got 5");
+    assert_eq!(fail("(join '(1) 5)").message, "expected a string, got 5");
+    assert_eq!(fail("(error \"a\" 1 :k)").message, "a1:k");
+}
+
+#[test]
+fn counts_lists_and_text() {
+    check(
+        "(list (length nil) (length '(1 2 3)) (length \"字串\"))",
+        "(0 3 2)",
+    );
+    assert_eq!(
+        fail("(length (cons 1 2))").message,
+        "expected a list, got (1 . 2)"
+    );
+    assert_eq!(fail("(length 5)").message, "expected a list, got 5");
+}
+
+#[test]
+fn calls_the_functions_it_is_given_of_either_kind() {
+    check("(map (fn (x) (* x 2)) '(1 2 3))", "(2 4 6)");
+    check("(map - '(1 2 3))", "(-1 -2 -3)");
+    check("(filter (fn (x) (> x 1)) '(1 2 3))", "(2 3)");
+    check("(filter number? '(1 a 2))", "(1 2)");
+    check("(reduce (fn (a b) (+ a b)) 0 '(1 2 3))", "6");
+    check("(reduce + 0 '(1 2 3))", "6");
+    check("(find-index (fn (x) (= x 2)) '(1 2 3))", "1");
+    check("(find-index string? '(1 \"a\"))", "1");
+    check("(apply (fn (a b) (- a b)) '(5 3))", "2");
+    check("(apply + '(1 2 3))", "6");
+    assert_eq!(fail("(map car '(1))").message, "expected a list, got 1");
+    assert_eq!(
+        fail("(map (fn (a b) a) '(1))").message,
+        "fn: expected 2 arguments, got 1"
+    );
+    assert_eq!(
+        fail("(apply cons '(1))").message,
+        "cons: expected 2 arguments, got 1"
+    );
+}
+
+#[test]
+fn a_slash_makes_a_module_name_only_between_two_names() {
+    let mut lisp = Interp::new();
+    // Division, and names with a slash at an end, are no module's.
+    assert_eq!(run(&mut lisp, "(/ 6 3)"), "2");
+    assert_eq!(run(&mut lisp, "a/"), "a/ is not defined");
+    assert_eq!(run(&mut lisp, "/b"), "/b is not defined");
+    assert_eq!(run(&mut lisp, "(def /b 1) /b"), "1");
+    assert_eq!(
+        run(&mut lisp, "(def a/ 1)"),
+        "a/ is a's: set! it there, or define a name of your own"
+    );
+    assert_eq!(run(&mut lisp, "(let ((a/ 2) (x/y 3)) (+ a/ x/y))"), "5");
+    // core's, by name.
+    assert_eq!(run(&mut lisp, "(core/+ 1 2)"), "3");
+    assert_eq!(run(&mut lisp, "core/nope"), "nope is not defined in core");
+    // The first slash splits it: the rest is the name in the module.
+    assert_eq!(run(&mut lisp, "a/b/c"), "there is no module a (for a/b/c)");
+    file(&mut lisp, "counter.mlisp", COUNTER);
+    assert_eq!(run(&mut lisp, "counter/b/c"), "counter does not export b/c");
+    assert_eq!(run(&mut lisp, "(counter/bump)"), "1");
+}
+
+#[test]
+fn what_a_module_exports_is_looked_up_each_time() {
+    let mut lisp = Interp::new();
+    file(&mut lisp, "counter.mlisp", COUNTER);
+    assert_eq!(run(&mut lisp, "(defn peek () counter/count) (peek)"), "0");
+    // Run again, it no longer exports `count`.
+    file(
+        &mut lisp,
+        "counter.mlisp",
+        "(module counter :export (bump)) (def count 5)",
+    );
+    assert_eq!(run(&mut lisp, "(peek)"), "counter does not export count");
+    assert_eq!(
+        run(&mut lisp, "counter/count"),
+        "counter does not export count"
+    );
+    // An alias given again names the module anew.
+    file(
+        &mut lisp,
+        "other.mlisp",
+        "(module other :export (count)) (def count 9)",
+    );
+    assert_eq!(
+        run(
+            &mut lisp,
+            "(import counter :as c) (defn via () c/bump) (fn? (via))"
+        ),
+        "true"
+    );
+    assert_eq!(
+        run(&mut lisp, "(import other :as c) (via)"),
+        "other does not export bump"
+    );
+}
