@@ -6,7 +6,7 @@
 
 - 自有的編輯核心：具分組復原的 rope 緩衝區（`med-core`），以及不需 UI 就能執行的 vim 引擎（`med-vim`）
 - 約 35 種語言的 Tree-sitter 語法高亮，以及依循語法樹的文字物件與移動（函式、型別、引數、註解）
-- LSP：診斷、自動完成、懸停說明、簽章提示、跳至定義、宣告、型別定義與實作、參照、標示游標下名稱的其他位置、呼叫階層、檔案與專案符號、語意 token、code lens、可逐一填寫位置的 snippet、重新命名、程式碼動作、格式化；伺服器、其設定與同一檔案的多個伺服器都在 init 檔中設定
+- LSP：診斷、自動完成、懸停說明、簽章提示、跳至定義、宣告、型別定義與實作、參照（留成一份可以逐一前往的清單，如同 vim 的 quickfix）、標示游標下名稱的其他位置、呼叫階層、檔案與專案符號、語意 token、code lens、可逐一填寫位置的 snippet、重新命名、程式碼動作、格式化；伺服器、其設定與同一檔案的多個伺服器都在 init 檔中設定
 - 沒有內建按鍵。vim 按鍵配置、oil.nvim 風格的目錄編輯器、模糊搜尋器、以文字分頁呈現的 git 和 which-key 都是 [`examples/`](examples) 裡的 Lisp 程式，由你載入、修改或替換
 
 ## 安裝
@@ -93,9 +93,9 @@ med 寫檔案時要嘛整份寫完、要嘛完全不寫，檔案不會只寫到�
 | 檔案 | 加入的功能 |
 | --- | --- |
 | `vim.mlisp` | 各模式的 vim 按鍵，以及 nvim-surround 風格的 `ys` / `ds` / `cs` |
-| `keys.mlisp` | LSP 按鍵（`gd`、`gr`、`K`）、分頁、窗格、flash 風格跳躍、`space` leader 鍵、`⌘` 快捷鍵 |
+| `keys.mlisp` | LSP 按鍵（`gd`、`gr`、`K`）、位置清單（`]q`、`[q`）、分頁、窗格、flash 風格跳躍、`space` leader 鍵、`⌘` 快捷鍵 |
 | `oil.mlisp` | 把目錄當成緩衝區來編輯，如同 oil.nvim（`space e`、`space -`） |
-| `picker.mlisp` | 模糊檔案搜尋、專案搜尋、專案符號與最近的專案（`space f`、`space /`、`space S`、`space p`） |
+| `picker.mlisp` | 模糊檔案搜尋、專案搜尋、專案符號、最近的專案與位置清單（`space f`、`space /`、`space S`、`space p`、`space x`） |
 | `structural.mlisp` | 像 IntelliJ IDEA 那樣的 structural search and replace：依結構找程式碼（`space R`） |
 | `git.mlisp` | 把 repository 呈現為一個文字分頁，每個動作一個按鍵（`space g`） |
 | `plugins.mlisp` | 查看、更新與尋找插件的畫面（`space P`） |
@@ -107,6 +107,7 @@ med 寫檔案時要嘛整份寫完、要嘛完全不寫，檔案不會只寫到�
 | `rss.mlisp` | 訂閱閱讀器（`:newsticker`）；`init.mlisp` 不會載入 |
 | `images.mlisp` | 側欄列出專案的圖片，每張圖開成一個分頁來看（`space i`）；`init.mlisp` 不會載入 |
 | `auto-save.mlisp` | 離開視窗時把有修改的檔案存檔；`init.mlisp` 不會載入 |
+| `make.mlisp` | `:make` 建置專案，並列出建置指出的位置，用 `]q` 逐一前往；`init.mlisp` 不會載入 |
 
 `:help`（`:h`）會說明任一命令，並列出綁定到它的按鍵。
 

@@ -10,7 +10,8 @@ English | [繁體中文](README.zh-TW.md)
 - Tree-sitter highlighting for ~35 languages, plus text objects and motions
   that follow the syntax tree (functions, types, arguments, comments)
 - LSP: diagnostics, completion, hover, signature help, go to definition,
-  declaration, type definition and implementation, references, the
+  declaration, type definition and implementation, references (kept as
+  a list to go through, as vim's quickfix list), the
   places of the name under the cursor, call hierarchy, document and
   project symbols, semantic tokens, code lenses, snippets with places to
   go through, rename, code actions, formatting; servers, their settings
@@ -154,9 +155,9 @@ from a checkout as they are, not installed.
 | File | What it adds |
 | --- | --- |
 | `vim.mlisp` | vim keys in every mode, plus nvim-surround-style `ys` / `ds` / `cs` |
-| `keys.mlisp` | LSP keys (`gd`, `gr`, `K`), tabs, panes, flash-style jumps, `space` leader keys, `⌘` shortcuts |
+| `keys.mlisp` | LSP keys (`gd`, `gr`, `K`), the list of places (`]q`, `[q`), tabs, panes, flash-style jumps, `space` leader keys, `⌘` shortcuts |
 | `oil.mlisp` | directories as buffers to edit, as oil.nvim (`space e`, `space -`) |
-| `picker.mlisp` | fuzzy file finder, project search, project symbols and recent projects (`space f`, `space /`, `space S`, `space p`) |
+| `picker.mlisp` | fuzzy file finder, project search, project symbols, recent projects and the list of places (`space f`, `space /`, `space S`, `space p`, `space x`) |
 | `structural.mlisp` | structural search and replace, as IntelliJ IDEA has it: code found by its shape (`space R`) |
 | `git.mlisp` | the repository as a tab of text, a key for each thing to do (`space g`) |
 | `plugins.mlisp` | a screen to see, update and find plugins (`space P`) |
@@ -168,6 +169,7 @@ from a checkout as they are, not installed.
 | `rss.mlisp` | a feed reader (`:newsticker`); not loaded by `init.mlisp` |
 | `images.mlisp` | the project's pictures in a sidebar, and a tab to look at each (`space i`); not loaded by `init.mlisp` |
 | `auto-save.mlisp` | save the files with changes on leaving the window; not loaded by `init.mlisp` |
+| `make.mlisp` | `:make` builds the project and lists the places the build names, to go through with `]q`; not loaded by `init.mlisp` |
 
 `:help` (`:h`) describes any command and lists the keys bound to it.
 

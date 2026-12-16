@@ -85,6 +85,8 @@ the example `auto-save.mlisp`.
 | `]d` / `[d` | next / previous diagnostic |
 | `:editor.diagnostic_related` | the other places the diagnostic under the cursor is about, to go to one |
 | `:editor.diagnostic_help` | open the page that tells of the diagnostic under the cursor |
+| `]q` / `[q` | next / previous place of the list of places (below); a count goes that many places |
+| `]Q` / `[Q` | last / first place of the list of places |
 | `]h` / `[h` | next / previous change from HEAD that the gutter marks |
 | `za` / `zo` / `zc` | toggle / open / close the fold on the cursor's line |
 | `zR` / `zM` | open / close every fold |
@@ -230,6 +232,26 @@ file in no repository, has no marks. `]h` and `[h`
 next and the previous change, around the ends of the file, and say
 which of how many it is. `(set-option 'git-gutter false)` turns the
 marks off; a tab can have its own.
+
+The references to a name are kept as a list of places. So are the
+places of the other commands that find several: more than one
+definition, declaration or implementation, the callers and calls of a
+function, the types above and below a type, and the other places of a
+diagnostic. The symbols of the file are not kept. `]q` and `[q`
+(`locations.next`, `locations.prev`) go to the next and the previous
+place of the list, and the status bar shows which place of how many it
+is. A count goes that many places (`3]q`). The list does not go around
+at its ends. `]Q` and `[Q` (`locations.last`, `locations.first`) go to
+the last and the first place. The command line has vim's names: `:cn`,
+`:cp`, `:cfirst`, `:clast`, and `:cc`, which goes again to the place
+gone to last, or with a number to that place (`:cc 3`). Each place gone
+to is a jump, so `ctrl-o` goes back. The places follow the text: after
+lines are added above a place, the place is still on the same text.
+Each window keeps its last 10 lists; `:colder` and `:cnewer`
+(`locations.older`, `locations.newer`) change which list is in use.
+Programs make lists too: see `set-locations` in
+[Scripting](lisp.md#what-a-program-can-find-out), and `make.mlisp` in
+[the examples](examples.md).
 
 `(set-option 'inlay-hints true)` shows what the language server says
 inline of the text, dimmed, in the line where it goes: a variable's

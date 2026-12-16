@@ -372,6 +372,9 @@ at once.
 | `(save-files)` | writes every file of the window with unsaved changes as the text is, not formatted as `:w` would, and not a file changed on disk since it was read, one in the middle of an insert or a tab of no file; says nothing, and gives the paths written |
 | `(buffer-language)` | the language of the tab up, as the status bar names it: `"rust"`, `"text"` for none |
 | `(open-file path [line [column]])` | the file in a tab, at a place counted from 1 |
+| `(set-locations places [:title text] [:replace true])` | makes the places the list that `]q` and `:cn` go through, and leaves the cursor where it is. A place has at least `:path` and `:line`; without `:col` the column is 1, without `:text` the text is that of the line, and its other fields are kept. With `:replace`, the list in use is replaced if it has the same title. Gives the number of places |
+| `(locations)` | the list in use: `(:title :index :count :list :lists :places)`. `:index` is the place gone to last, from 0, or `nil`; `:list` and `:lists` say which of the lists kept it is, from 1; the places are as `grep`'s, where they are now, each with its `:index`. `nil` with no list |
+| `(location-go n)` | goes to place `n` of the list, from 0, as `:cc` does; whether there is such a place |
 | `(list-dir path [all])` | what is in a directory: `((:name :path :dir)...)`, without what git ignores unless `all` |
 | `(path-name p)`, `(path-parent p)`, `(path-join a b...)` | parts of paths |
 | `(file-exists? path)`, `(dir? path)` | whether anything is there; a directory |
@@ -424,7 +427,10 @@ The hooks are `opened` (a window is up, and there is a project),
 `files-changed` (a file was saved, the window came to the front, or
 `workspace.sync` was run), `locations` (a list of places to choose
 from, such as the references to a name, its implementations or the
-symbols of the file), `keys-pending` (below),
+symbols of the file; each place of a list that is kept for `]q` has an
+`:index`, for `(location-go index)`), `locations-changed` (the list of
+places is another one, or another of its places was gone to; no
+arguments, `(locations)` has the list), `keys-pending` (below),
 `terminal-exited` (see Terminals), `theme-changed` (see Layouts),
 `panel-tab-closed` (see Panels in tabs), `window-blurred` and
 `window-focused` (the window stopped being the one keys go to, or is

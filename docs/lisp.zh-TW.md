@@ -190,6 +190,9 @@
 | `(save-files)` | 把視窗裡有修改的檔案照文字原樣存檔，不像 `:w` 那樣排版；硬碟上已經變了的檔案、insert 打到一半的檔案和沒有檔案的分頁不存。不在狀態列說話，回傳存了的路徑 |
 | `(buffer-language)` | 目前顯示的分頁的語言，名稱與狀態列相同：`"rust"`，沒有語言時為 `"text"` |
 | `(open-file path [line [column]])` | 在分頁中開啟檔案，並跳到某個位置（從 1 開始計算） |
+| `(set-locations places [:title text] [:replace true])` | 把這些位置變成 `]q` 和 `:cn` 走的那份清單，游標不動。每個位置至少要有 `:path` 和 `:line`；沒有 `:col` 就是第 1 欄，沒有 `:text` 就用那一行的文字，其他欄位原樣保留。有 `:replace` 時，現在用的清單如果名稱相同就被取代。回傳位置的個數 |
+| `(locations)` | 現在用的清單：`(:title :index :count :list :lists :places)`。`:index` 是上次去的位置（從 0 起算），還沒去過是 `nil`；`:list` 和 `:lists` 是它在保留的清單中是第幾份、共幾份（從 1 起算）；位置的格式同 `grep` 的，行和欄是現在的，每個帶有自己的 `:index`。沒有清單時是 `nil` |
+| `(location-go n)` | 前往清單的第 `n` 個位置（從 0 起算），和 `:cc` 一樣；回傳有沒有那個位置 |
 | `(list-dir path [all])` | 目錄的內容：`((:name :path :dir)...)`，除非指定 `all`，否則不含 git 忽略的項目 |
 | `(path-name p)`、`(path-parent p)`、`(path-join a b...)` | 路徑的各部分 |
 | `(file-exists? path)`、`(dir? path)` | 該處是否存在任何東西；是否為目錄 |
@@ -223,7 +226,7 @@
 
 每個視窗就是一個專案。`:project dir`（`workspace.open_project`）會在新視窗中開啟另一個專案；如果已經有視窗開在那個目錄上，就把它叫到前面；點擊標題列上的目錄（`workspace.switch_project`）也可以切換專案。在最後一個分頁上 `:q`、`:qa`（`workspace.quit_window`），或關閉視窗，都只會關掉那一個視窗；`cmd-q`（`workspace.quit_all`）則會結束所有視窗，並保存每個視窗的 session。哪些 panel 開著由各個視窗各自決定；init 檔開啟的 panel 會出現在每個視窗。開過的專案列在 `MED_STATE_DIR` 底下的 `projects`。所有視窗共用同一個直譯器，所以程式中的名稱在每個視窗裡都相同：要保存某個專案的資料，應以 `(project-root)` 區分，就像 `tree.mlisp` 和 `picker.mlisp` 那樣。命令、hook 與點擊都在它們來自的視窗中執行；layout 則從 `:root` 得知所屬視窗的專案。
 
-hook 有 `opened`（視窗已開啟，且有專案）、`files-changed`（有檔案被儲存、視窗回到前景，或執行了 `workspace.sync`）、`locations`（一份可供選擇的位置清單，例如某個名稱的參照、它的實作，或檔案中的符號）、`keys-pending`（見下文）、`terminal-exited`（見 Terminal 一節）、`theme-changed`（見「版面」一節）、`panel-tab-closed`（見「分頁中的面板」一節）、`window-blurred` 和 `window-focused`（視窗不再接收按鍵，或再次接收按鍵；`auto-save.mlisp` 在前者時存檔）、`git-mark-clicked`（點了行號旁 git 的標記：以該行的行號（從 1 起算）呼叫，游標會移到那一行），以及與正在編輯的檔案相關的 hook（見後文）。
+hook 有 `opened`（視窗已開啟，且有專案）、`files-changed`（有檔案被儲存、視窗回到前景，或執行了 `workspace.sync`）、`locations`（一份可供選擇的位置清單，例如某個名稱的參照、它的實作，或檔案中的符號；清單有留下來給 `]q` 走時，每個位置帶有 `:index`，可以交給 `(location-go index)`）、`locations-changed`（位置清單換了一份，或前往了清單的另一個位置；沒有引數，清單用 `(locations)` 讀）、`keys-pending`（見下文）、`terminal-exited`（見 Terminal 一節）、`theme-changed`（見「版面」一節）、`panel-tab-closed`（見「分頁中的面板」一節）、`window-blurred` 和 `window-focused`（視窗不再接收按鍵，或再次接收按鍵；`auto-save.mlisp` 在前者時存檔）、`git-mark-clicked`（點了行號旁 git 的標記：以該行的行號（從 1 起算）呼叫，游標會移到那一行），以及與正在編輯的檔案相關的 hook（見後文）。
 
 ### 依結構找程式碼
 

@@ -36,6 +36,9 @@ commands and its keys:
 | | `space /` / `⌘⇧F` | search in project |
 | | `space S` / `⌘T` | find a symbol of the project, as the language servers running know them |
 | | `space p` / `⌘⌥O` | open a project opened before, in a window of its own |
+| | `space x` | the places of the list that `]q` goes through, to choose one |
+| | `space X` | what the language servers say of every file, as that list, the errors first |
+| | `ctrl-q` | in the picker: make the rows on show that list, and go to the selected row |
 | `structural.mlisp` | `space R` / `⌘⇧R` | find code by its shape, and replace it (below) |
 | `git.mlisp` | `space g` / `⌘⇧G` | the repository as a tab of text (below) |
 | | `space b` | who last changed each line of the file, in a tab |
@@ -56,6 +59,7 @@ commands and its keys:
 | `titlebar.mlisp` | | the title bar: what is being edited, the project's directory (a click switches project) and its branch |
 | | click the branch | switch branch (also `:titlebar.branches`) |
 | `auto-save.mlisp` | | not loaded by `init.mlisp`: saves the files with changes on leaving the window, as they are, not formatted; `:auto-save.toggle` turns it off and on |
+| `make.mlisp` | `:make` | not loaded by `init.mlisp`: builds the project, and makes the places the build names the list that `]q` goes through; `:make.output` shows all the build said (below) |
 
 With `which-key.mlisp`, a command that is half typed (`g`, `space`, `d g`)
 lists what can follow at the bottom of the window once nothing has been
@@ -72,7 +76,31 @@ keys are bound, as a key bound later is not on the list.
 With `picker.mlisp`, `gr` lists the references to choose from, `space s`
 the symbols of the file, `space c i` and `space c o` the callers and
 calls of a function, and `gd`, `gy` and `gi` the places they find when
-there are several; without it, each goes to the first.
+there are several; without it, each goes to the first. The references,
+and the other places that are kept as a list (see
+[Keys](keys.md#keys)), are that list in the picker: after one is
+chosen, `]q` goes on from it. `space x` shows the places of the list
+again, with the place gone to last selected. `space X` makes the list
+the diagnostics of every file, the errors first. `ctrl-q` in the picker
+makes the rows on show the list, and goes to the selected row; each row
+must be a place, as the lines that `space /` finds are.
+
+With `make.mlisp`, `:make` runs `make/command` (`"make"` at the start)
+with `sh`, in the project's directory and its environment. `:make cargo
+clippy` runs that command this one time. Nothing is shown while the
+build runs. After the build, each line of the output that names a file
+of the project and a line number is a place: `path:line` or
+`path:line:col`, as gcc, clang, go and rustc write them, and
+`path(line,col)`, as tsc does. The places are the list `errors`, and
+the cursor goes to the first one. After the next build, the cursor
+stays on the place it was on if the build still names it.
+`:make.output` shows all the output in a tab. `make/patterns` is the
+list of regular expressions that find a place in a line: add one for a
+tool that writes places in another way. To set the command:
+
+```lisp
+(use "med:make" :config (fn () (set! make/command "cargo build")))
+```
 
 With `structural.mlisp`, `space R` puts up a popup for structural search
 and replace in the language of the file being edited, as IntelliJ IDEA

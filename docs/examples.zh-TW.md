@@ -28,6 +28,9 @@
 | | `space /` / `⌘⇧F` | 在專案中搜尋 |
 | | `space S` / `⌘T` | 搜尋專案中的符號（由執行中的語言伺服器提供） |
 | | `space p` / `⌘⌥O` | 在新視窗中開啟以前開過的專案 |
+| | `space x` | 列出 `]q` 走的那份清單的位置，選一個前往 |
+| | `space X` | 把語言伺服器對所有檔案的診斷變成那份清單，錯誤排在前面 |
+| | `ctrl-q` | 在 picker 中：把畫面上的列變成那份清單，並前往選著的那一列 |
 | `structural.mlisp` | `space R` / `⌘⇧R` | 依結構找程式碼並取代（見下文） |
 | `git.mlisp` | `space g` / `⌘⇧G` | 把 repository 呈現為文字分頁（見下文） |
 | | `space b` | 在分頁中顯示檔案每一行最後是誰改的 |
@@ -48,10 +51,17 @@
 | `titlebar.mlisp` | | 標題列：正在編輯的內容、專案目錄（點擊可切換專案）及其分支 |
 | | 點擊分支 | 切換分支（也可用 `:titlebar.branches`） |
 | `auto-save.mlisp` | | `init.mlisp` 不會載入：離開視窗時把有修改的檔案照原樣存檔，不排版；`:auto-save.toggle` 關掉或再打開 |
+| `make.mlisp` | `:make` | `init.mlisp` 不會載入：建置專案，並把建置指出的位置變成 `]q` 走的那份清單；`:make.output` 顯示建置的完整輸出（見下文） |
 
 有了 `which-key.mlisp`，輸入到一半的命令（`g`、`space`、`d g`）在 300 毫秒（`which-key-delay`）內沒有新輸入時，會在視窗底部列出接下來可以按的鍵，在編輯器和面板中都一樣，按 escape 則放棄該命令。只作為較長綁定開頭的按鍵，會顯示以它開頭的綁定數量，或顯示一個名稱：`(which-key/which-key-name "<Space>g" "git")`。它會把 `key-timeout` 設為 `nil`：`space` 不會在一秒後自行向右移動，而是等待下一個按鍵。`(which-key/which-key-help-key 'tree "?")` 讓 `?` 在某個按鍵表中立即列出其中所有按鍵，接著按下的鍵就照它在那裡的綁定執行；`init.mlisp` 在 oil 清單的按鍵都綁好之後，以 `g ?` 替它這樣設定，因為之後才綁的鍵不會出現在清單上。
 
-有了 `picker.mlisp`，`gr` 會列出參照讓你選擇，`space s` 會列出檔案中的符號，`space c i` 和 `space c o` 會列出呼叫函式的地方和它呼叫的函式，`gd`、`gy` 和 `gi` 找到不只一個位置時也會列出來；沒有它時，它們都會直接跳到第一個。
+有了 `picker.mlisp`，`gr` 會列出參照讓你選擇，`space s` 會列出檔案中的符號，`space c i` 和 `space c o` 會列出呼叫函式的地方和它呼叫的函式，`gd`、`gy` 和 `gi` 找到不只一個位置時也會列出來；沒有它時，它們都會直接跳到第一個。參照，以及其他會留成清單的位置（見[按鍵](keys.zh-TW.md)），在 picker 裡就是那份清單：選了其中一個之後，`]q` 從它接著走。`space x` 重新列出清單的位置，選在上次去的那一個。`space X` 把所有檔案的診斷變成那份清單，錯誤排在前面。在 picker 裡按 `ctrl-q`，會把畫面上的列變成那份清單，並前往選著的那一列；每一列都必須是一個位置，像 `space /` 找到的行那樣。
+
+有了 `make.mlisp`，`:make` 會用 `sh` 在專案的目錄和環境裡執行 `make/command`（一開始是 `"make"`）。`:make cargo clippy` 只在這一次改跑後面的指令。建置執行時不會顯示任何東西。建置結束後，輸出中每一行只要寫了專案裡的一個檔案和行號，就是一個位置：`路徑:行` 或 `路徑:行:欄`（gcc、clang、go、rustc 的寫法），以及 `路徑(行,欄)`（tsc 的寫法）。這些位置是名為 `errors` 的清單，游標會去第一個。下一次建置之後，如果建置還是指出游標原本所在的位置，游標就留在那裡。`:make.output` 在分頁中顯示完整的輸出。`make/patterns` 是一串正規表示式，用來在一行裡找出位置：工具用別的寫法時，可以加一個自己的。設定指令的方式：
+
+```lisp
+(use "med:make" :config (fn () (set! make/command "cargo build")))
+```
 
 有了 `structural.mlisp`，`space R` 會為正在編輯的檔案的語言開啟 structural search and replace 的彈出視窗，就像 IntelliJ IDEA 那樣；有選取文字時，選取的內容就是 pattern。pattern 是在可以是任何東西的地方寫 `$name$` 的程式碼（見[依結構找程式碼](lisp.zh-TW.md#依結構找程式碼)），輸入時就會說出哪裡有問題。`tab` 在 pattern 和 replacement 之間切換，每個符合處會顯示它會被換成什麼。`ctrl-n` 和 `ctrl-p` 移動，`ctrl-t` 勾選或取消勾選一個符合處，`ctrl-u` 一次全部，`ctrl-r` 把勾選的換成 replacement，`enter` 前往符合處。取代會弄丟註解的符合處會標示出來，並保持原樣。
 
