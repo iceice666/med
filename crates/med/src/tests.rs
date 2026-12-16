@@ -15621,3 +15621,26 @@ src/a.ts(3,1): error TS1: wrong
     assert_eq!(text(&ws, cx), "no\n");
     assert_eq!(lisp("command", cx), "\"sh build.sh\"");
 }
+
+#[gpui::test]
+fn a_place_is_said_by_its_line_as_the_tab_has_it(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.rs", "one\ntwo\nthree\n"), ("b.rs", "uno\ndos\n")]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let (a, b) = (project.path("a.rs"), project.path("b.rs"));
+    // A line put in and not written. The server counts in the text of
+    // the tab, so the line a place is said by is the tab's, not the
+    // one of that number on disk.
+    cx.simulate_keystrokes("shift-o n e w escape");
+    say_places(&ws, "references", true, &[(a, 2, 0), (b, 1, 0)], cx);
+    assert_eq!(message(&ws, cx), "1 of 2 references: two");
+    assert_eq!(cursor(&ws, cx), (3, 1));
+    // A file that is not open is said as it is on disk.
+    cx.simulate_keystrokes("] q");
+    assert_eq!(message(&ws, cx), "2 of 2 references: dos");
+
+    // The same for a place a program lists and gives no text of.
+    let listed = "(set-locations (list (list :path \"a.rs\" :line 1)))";
+    assert_eq!(eval_in(&ws, listed, cx), "1");
+    let said = "(get (first (get (locations) :places)) :text)";
+    assert_eq!(eval_in(&ws, said, cx), "\"new\"");
+}

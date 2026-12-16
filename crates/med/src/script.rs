@@ -2599,7 +2599,11 @@ fn define_functions(interp: &mut Interp) {
                 "set-locations: expected a {name} from 1, got {other}"
             ))),
         };
-        let mut files: HashMap<PathBuf, Option<String>> = HashMap::new();
+        // A line is as its tab has it, or else as it is on disk.
+        let open = in_workspace(cx, |workspace, _, cx| workspace.open_texts(cx));
+        let mut files: HashMap<PathBuf, Option<String>> = (open.unwrap_or_default().into_iter())
+            .map(|(path, text)| (path, Some(text)))
+            .collect();
         let mut places = Vec::new();
         for given in args[0].to_vec()? {
             let (mut path, mut line, mut col, mut text) = (None, None, 0, None);

@@ -3255,7 +3255,9 @@ impl Workspace {
             }
             EditorEvent::Locations { what, keep, places } => {
                 // Each is called by its label, or else by its line when
-                // the file is at hand.
+                // the file is at hand: as its tab has it, which is what
+                // the server counted in, or else as it is on disk.
+                let open = self.open_texts(cx);
                 let mut files: HashMap<PathBuf, Option<String>> = HashMap::new();
                 let places: Vec<PlaceItem> = places
                     .iter()
@@ -3263,15 +3265,17 @@ impl Workspace {
                         let path = uri_to_path(&place.location.uri)?;
                         let start = place.location.range.start;
                         let (line, col) = (start.line as usize, start.character as usize);
-                        let file = (files.entry(path.clone()))
-                            .or_insert_with(|| std::fs::read_to_string(&path).ok());
-                        let said = file.as_deref().and_then(|text| text.lines().nth(line));
-                        // The server counts as the open file has it. One
-                        // that is not open is as on disk, where the
-                        // column is counted in chars once and for all.
-                        let open = |editor: &Editor| editor.path.as_deref() == Some(&*path);
+                        let file = match open.get(&path) {
+                            Some(text) => Some(text.as_str()),
+                            None => (files.entry(path.clone()))
+                                .or_insert_with(|| std::fs::read_to_string(&path).ok())
+                                .as_deref(),
+                        };
+                        let said = file.and_then(|text| text.lines().nth(line));
+                        // In a file that is not open, the column is
+                        // counted in chars once and for all.
                         let (col, utf16) = match said {
-                            Some(said) if self.find_tab(cx, open).is_none() => {
+                            Some(said) if !open.contains_key(&path) => {
                                 (crate::host::utf16_to_chars(said, col), false)
                             }
                             _ => (col, true),
