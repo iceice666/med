@@ -105,7 +105,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A program that never ends must not take the window with it: it is
 /// stopped after this many steps, a fraction of a second.
@@ -248,9 +248,69 @@ pub struct Script {
     loaded_before: HashSet<String>,
     /// While the init file runs: how many things were said before it.
     init_said_from: Option<usize>,
+    /// What drawing each panel cost the last time, by the panel's name,
+    /// for `:lisp-stats`.
+    pub(crate) draw_costs: HashMap<String, PanelCost>,
 }
 
 impl Global for Script {}
+
+/// What calling a layout's functions cost: the steps they took, how long
+/// they ran and how many calls it was.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct DrawCost {
+    pub(crate) calls: u32,
+    pub(crate) steps: u64,
+    pub(crate) time: Duration,
+}
+
+impl DrawCost {
+    pub(crate) fn add(&mut self, other: DrawCost) {
+        self.calls += other.calls;
+        self.steps += other.steps;
+        self.time += other.time;
+    }
+}
+
+/// What drawing one panel cost the last time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PanelCost {
+    /// Its layout's function.
+    pub(crate) layout: DrawCost,
+    /// The functions of the rows of its lists drawn since, together:
+    /// they are drawn apart from the layout, and only those that are
+    /// seen.
+    pub(crate) rows: DrawCost,
+}
+
+/// Which of a panel's functions a [`DrawCost`] is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawPart {
+    Layout,
+    Rows,
+}
+
+/// Keep what drawing a part of the panel `panel` cost just now.
+pub(crate) fn record_draw(panel: &str, part: DrawPart, cost: DrawCost, cx: &mut App) {
+    let costs = &mut cx.global_mut::<Script>().draw_costs;
+    // Drawn every frame: no new key for a panel that has one.
+    if !costs.contains_key(panel) {
+        costs.insert(panel.to_string(), PanelCost::default());
+    }
+    let Some(kept) = costs.get_mut(panel) else {
+        return;
+    };
+    match part {
+        // A new drawing: its rows come after.
+        DrawPart::Layout => {
+            *kept = PanelCost {
+                layout: cost,
+                rows: DrawCost::default(),
+            }
+        }
+        DrawPart::Rows => kept.rows.add(cost),
+    }
+}
 
 /// What `run` runs commands in, and the views a program reads from.
 #[derive(Clone)]
@@ -419,6 +479,7 @@ pub fn init(cx: &mut App) {
         languages_up: HashMap::new(),
         loaded_before: HashSet::new(),
         init_said_from: None,
+        draw_costs: HashMap::new(),
     });
 }
 
@@ -512,16 +573,59 @@ pub(crate) fn app_keys_for(command: &str, cx: &App) -> Vec<String> {
     keys
 }
 
-/// Call a layout's function while its panel is being drawn.
-pub(crate) fn call_to_draw(function: &Value, args: &[Value], cx: &mut App) -> Result<Value, Error> {
+/// Call a layout's function while its panel is being drawn, adding what
+/// it cost to `cost`.
+pub(crate) fn call_to_draw(
+    function: &Value,
+    args: &[Value],
+    cost: &mut DrawCost,
+    cx: &mut App,
+) -> Result<Value, Error> {
     with_interp(None, cx, |interp, cx| {
         cx.global_mut::<Script>().drawing = true;
         interp.set_step_limit(Some(DRAW_STEP_LIMIT));
+        let started = Instant::now();
         let result = interp.call(function, args, cx);
+        cost.add(DrawCost {
+            calls: 1,
+            steps: interp.steps(),
+            time: started.elapsed(),
+        });
         interp.set_step_limit(Some(STEP_LIMIT));
         cx.global_mut::<Script>().drawing = false;
         result
     })
+}
+
+/// What `:lisp-stats` shows: what drawing each panel cost the last time.
+pub(crate) fn draw_cost_report(cx: &App) -> String {
+    let costs = &cx.global::<Script>().draw_costs;
+    let mut names: Vec<&String> = costs.keys().collect();
+    names.sort();
+    let ms = |cost: &DrawCost| cost.time.as_secs_f64() * 1000.0;
+    let mut text = String::from(
+        "What drawing each panel cost the last time: its layout's function, then\n\
+         the functions of the rows of its lists that were shown, all together.\n\n",
+    );
+    text.push_str(&format!(
+        "{:<20} {:>10} {:>9}   {:>5} {:>10} {:>9}\n",
+        "panel", "steps", "ms", "rows", "steps", "ms"
+    ));
+    for name in names {
+        let PanelCost { layout, rows } = &costs[name];
+        text.push_str(&format!(
+            "{name:<20} {:>10} {:>9.3}   {:>5} {:>10} {:>9.3}\n",
+            layout.steps,
+            ms(layout),
+            rows.calls,
+            rows.steps,
+            ms(rows),
+        ));
+    }
+    if costs.is_empty() {
+        text.push_str("(no panel has been drawn yet)\n");
+    }
+    text
 }
 
 /// Lend the interpreter to `program`, with the application as its host.

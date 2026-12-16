@@ -57,7 +57,7 @@ use crate::keymap::{KeySequence, Press, panel_key};
 use crate::pane::Axis;
 use crate::panel::{self, Click, InputSpec, Layouts, Node, Vars};
 use crate::preview_images::PreviewImages;
-use crate::script;
+use crate::script::{self, DrawCost};
 use crate::workspace::Workspace;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::prelude::*;
@@ -688,7 +688,7 @@ struct ListScroll {
 
 /// The view of one panel, inside a workspace.
 pub struct PanelView {
-    name: SharedString,
+    pub(crate) name: SharedString,
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     /// A key sequence in progress (`g` of `gg`).
@@ -965,9 +965,11 @@ impl PanelView {
             None | Some(Contexts::Own) => own(),
             Some(Contexts::Named(names)) => names,
             // A function that fails leaves the panel with its own table.
-            Some(Contexts::Function(function)) => script::call_to_draw(&function, &[], cx)
-                .and_then(|names| context_names(&names))
-                .unwrap_or_else(|_| own()),
+            Some(Contexts::Function(function)) => {
+                script::call_to_draw(&function, &[], &mut DrawCost::default(), cx)
+                    .and_then(|names| context_names(&names))
+                    .unwrap_or_else(|_| own())
+            }
         };
         let typing = matches!(key, Key::Char(_))
             && self.keys.is_empty()

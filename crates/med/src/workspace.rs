@@ -4684,6 +4684,14 @@ pub(crate) fn register(commands: &mut Commands) {
         W(|_, args, window, cx| script::eval_from(args.arg.clone(), window, cx)),
     );
     commands.register(
+        "workspace.lisp_stats",
+        "Show what drawing each panel cost the last time: the steps its programs took, and how long",
+        W(|ws, _, window, cx| {
+            let report = script::draw_cost_report(cx);
+            ws.open_scratch(LISP_STATS_TAB, Some(&report), None, window, cx);
+        }),
+    );
+    commands.register(
         "workspace.reload_init",
         "Forget what programs did, and run the init file again",
         // Not here and now: this window is in the middle of an update, and
@@ -4847,6 +4855,9 @@ const RENAME_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The tab `workspace.lsp_log` puts what the language servers said in.
 pub(crate) const LSP_LOG: &str = "language servers";
+
+/// The scratch tab `:lisp-stats` shows what drawing the panels cost in.
+pub(crate) const LISP_STATS_TAB: &str = "lisp stats";
 
 /// The tab `:!` puts what its command printed in.
 pub(crate) const SHELL_OUTPUT: &str = "shell output";

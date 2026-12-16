@@ -3158,6 +3158,143 @@ fn the_image_viewer_example(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn lisp_stats_tells_what_drawing_a_panel_cost(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "a\n")]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let command = |line: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(line);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    command(
+        r#"eval (defpanel 'letters :at 'right :width 120 :shown true (fn (panel) (col (text "letters") (rows '("a" "b" "c") :width 'full :height 90 (fn (letter) (row :height 30 (text (str letter letter))))))))"#,
+        cx,
+    );
+    assert!(shown("letters", cx));
+
+    command("lisp-stats", cx);
+    let report = text(&ws, cx);
+    let line = report
+        .lines()
+        .find(|line| line.starts_with("letters "))
+        .unwrap_or_else(|| panic!("no line for the panel in:\n{report}"));
+    let numbers: Vec<f64> = line
+        .split_whitespace()
+        .skip(1)
+        .map(|number| number.parse().unwrap())
+        .collect();
+    // The layout took steps; the three rows were drawn, and took some too.
+    let [layout_steps, _, rows, row_steps, _] = numbers[..] else {
+        panic!("{line}");
+    };
+    assert!(layout_steps > 0.0, "{line}");
+    // (A list may draw its first row once more, to measure it.)
+    assert!(rows >= 3.0, "{line}");
+    assert!(row_steps >= 3.0, "{line}");
+}
+
+/// What the example panels cost to draw on a real repository, this one:
+/// for `plans/lisp-perf.md`. Run it in release, and read what it prints:
+/// `cargo test -p med --release --lib -- --ignored --nocapture measure_example_panels`.
+#[gpui::test]
+#[ignore = "a measurement, not a test"]
+fn measure_example_panels(cx: &mut TestAppContext) {
+    let project = Project::new(&[]);
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cloned = std::process::Command::new("git")
+        .args(["clone", "-q"])
+        .arg(&repo)
+        .arg(&project.0)
+        .status()
+        .unwrap();
+    assert!(cloned.success());
+    // A change, for the tab of the repository to list.
+    fs::write(project.path("README.md"), "changed\n").unwrap();
+    let (ws, cx) = open_with(
+        &[GIT, TREE, DIRED, WHICH_KEY, STATUSLINE, TITLEBAR],
+        &project,
+        &["crates/med/src/workspace.rs"],
+        cx,
+    );
+    let root = format!("{:?}", project.0.display().to_string());
+    let timed = |what: &str, source: &str, cx: &mut VisualTestContext| {
+        // Once to warm up, then the average of a few.
+        eval_here(&ws, source, cx);
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            eval_here(&ws, source, cx);
+        }
+        let ms = started.elapsed().as_secs_f64() * 1000.0 / 5.0;
+        println!("{what:<44} {ms:>9.3} ms");
+    };
+
+    eval_here(&ws, "(run \"tree.toggle\")", cx);
+    eval_here(&ws, "(run \"git.toggle\")", cx);
+    let busy = format!("(git-of {root} :busy)");
+    assert!(wait_for(cx, |cx| lisp(&busy, cx) == "nil"
+        && text(&ws, cx).contains("README.md")));
+    let reading = format!("(git-of {root} :log-reading)");
+    let commits = format!("(length (git-of {root} :commits))");
+    let render = |count: u32, cx: &mut VisualTestContext| {
+        eval_here(
+            &ws,
+            &format!("(set! git-log-limit {count}) (git-log-anew {root})"),
+            cx,
+        );
+        let done = wait_for(cx, |cx| lisp(&reading, cx) == "false");
+        assert!(done, "{} {}", lisp(&reading, cx), lisp(&commits, cx));
+        let listed = lisp(&commits, cx);
+        timed(
+            &format!("git-render, {listed} commits"),
+            &format!("(git-render {root} nil)"),
+            cx,
+        );
+        timed(
+            "  git-layout alone (Lisp)",
+            &format!("(git-layout {root})"),
+            cx,
+        );
+    };
+    render(100, cx);
+    render(1000, cx);
+    eval_here(&ws, "(run \"git.toggle\")", cx);
+
+    eval_here(&ws, "(run \"dired.open\")", cx);
+    assert!(wait_for(cx, |cx| text(&ws, cx).contains("workspace.rs")));
+    let dir = format!("{:?}", project.path("crates/med/src").display().to_string());
+    timed(
+        "dired-render (crates/med/src)",
+        &format!("(dired-render {dir} 1)"),
+        cx,
+    );
+    timed(
+        "  dired-text alone (Lisp)",
+        &format!("(dired-text {dir})"),
+        cx,
+    );
+    eval_here(&ws, "(run \"workspace.close_tab\")", cx);
+
+    cx.simulate_keystrokes("g");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(shown("which-key", cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    println!("{}", cx.update(|_, cx| crate::script::draw_cost_report(cx)));
+
+    // What loading the examples costs: run again, as at startup.
+    let started = std::time::Instant::now();
+    for source in [GIT, TREE, DIRED, WHICH_KEY, STATUSLINE, TITLEBAR] {
+        let source = program(source);
+        cx.update(|_, cx| crate::script::eval(&source, cx)).unwrap();
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    println!("{:<44} {ms:>9.3} ms", "running the six examples again");
+}
+
+#[gpui::test]
 fn the_user_defines_panels(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
     let (ws, cx) = open(&project, &["a.txt"], cx);

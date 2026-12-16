@@ -204,6 +204,11 @@ A layout only describes: it cannot bind keys or run commands while it is
 being drawn, though the functions it gives `on-click`, `on-scroll`,
 `on-drag` and an input can when
 they are called. One that fails is drawn as its error message.
+A layout runs every time its panel is drawn, so it gets far fewer steps
+than other programs (200,000, the rows of a `rows` each as many).
+`:lisp-stats` shows what drawing each panel cost the last time: the
+steps its layout took and how long, and the same for the rows of its
+lists that were shown, all together.
 
 ### The keyboard
 

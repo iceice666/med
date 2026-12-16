@@ -27,7 +27,7 @@
 //! `user_panel.rs`.
 
 use crate::preview_images::PreviewImages;
-use crate::script;
+use crate::script::{self, DrawCost, DrawPart};
 use crate::user_panel::{PanelView, UserPanels};
 use gpui::component::input::Input;
 use gpui::component::text::TextView;
@@ -1325,9 +1325,15 @@ fn next(counter: &Cell<usize>) -> usize {
     counter.replace(counter.get() + 1)
 }
 
-/// Call a layout's function and take what it gives back for a node.
-fn describe(function: &Value, args: &[Value], cx: &mut App) -> Result<Rc<Node>, Error> {
-    layout_of(&script::call_to_draw(function, args, cx)?)
+/// Call a layout's function and take what it gives back for a node,
+/// adding what it cost to `cost`.
+fn describe(
+    function: &Value,
+    args: &[Value],
+    cost: &mut DrawCost,
+    cx: &mut App,
+) -> Result<Rc<Node>, Error> {
+    layout_of(&script::call_to_draw(function, args, cost, cx)?)
 }
 
 /// The node a layout function gave back.
@@ -1355,7 +1361,12 @@ pub(crate) fn problem(error: &Error, cx: &App) -> AnyElement {
 /// What the layout of `panel` makes of `vars`.
 pub(crate) fn layout(panel: &str, vars: Vars, cx: &mut App) -> Result<Rc<Node>, Error> {
     match cx.global::<Layouts>().layouts.get(panel).cloned() {
-        Some(function) => describe(&function, &[vars.into_list()], cx),
+        Some(function) => {
+            let mut cost = DrawCost::default();
+            let node = describe(&function, &[vars.into_list()], &mut cost, cx);
+            script::record_draw(panel, DrawPart::Layout, cost, cx);
+            node
+        }
         None => Err(Error::new(
             ErrorKind::Raised,
             format!("the panel {panel} has no layout"),
@@ -1551,7 +1562,8 @@ fn build_rows(node: &Node, view: &PanelView, draw: &Draw, cx: &Context<PanelView
     let rows = cx.processor({
         let (values, item) = (values.clone(), item.clone());
         move |view: &mut PanelView, range: Range<usize>, _, cx| {
-            range
+            let mut cost = DrawCost::default();
+            let rows = range
                 .map(|index| {
                     let value = values.get(index).cloned().unwrap_or(Value::Nil);
                     let args = [value, Value::Int(index as i64)];
@@ -1560,12 +1572,14 @@ fn build_rows(node: &Node, view: &PanelView, draw: &Draw, cx: &Context<PanelView
                         in_row: true,
                         ..Draw::default()
                     };
-                    match describe(&item, args, cx) {
+                    match describe(&item, args, &mut cost, cx) {
                         Ok(node) => build(&node, view, &draw, Some(index), cx),
                         Err(error) => problem(&error, cx),
                     }
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            script::record_draw(&view.name, DrawPart::Rows, cost, cx);
+            rows
         }
     });
     // A list in a row of another is told apart by the row's own numbers,
