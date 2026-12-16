@@ -2588,6 +2588,47 @@ fn sticky_scroll_shows_where_the_view_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_wheel_scrolls_no_further_right_than_the_text(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent};
+    let long = "x".repeat(300);
+    let mut text = format!("{long}\n");
+    for _ in 0..100 {
+        text += "short\n";
+    }
+    let project = Project::new(&[("a.txt", &text)]);
+    let (ws, cx) = open(&project, &["a.txt"], cx);
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+    let scrolled = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.scroll_left_cells());
+    let (_, visible) = editor.read_with(cx, |e, _| e.view());
+    let wheel = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(200.), px(100.)),
+            delta: ScrollDelta::Pixels(point(px(x), px(y))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+
+    // Far to the right: the long line's end, and a few cells after it, but
+    // no further.
+    for _ in 0..50 {
+        wheel(-1000., 0., cx);
+    }
+    let most = scrolled(cx);
+    assert!(most > 0., "{most}");
+    assert!(most <= 300. + 4., "{most}");
+    wheel(-1000., 0., cx);
+    assert_eq!(scrolled(cx), most);
+
+    // Down to where the lines are short, the view comes back to them.
+    wheel(0., -2000., cx);
+    assert!(editor.read_with(cx, |e, _| e.view().0) > visible);
+    assert_eq!(scrolled(cx), 0.);
+    wheel(-1000., 0., cx);
+    assert_eq!(scrolled(cx), 0.);
+}
+
+#[gpui::test]
 fn scripts_define_commands(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
     let (ws, cx) = open(&project, &["a.txt", "b.txt", "c.txt"], cx);

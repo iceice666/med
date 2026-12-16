@@ -309,6 +309,10 @@ pub enum EditorEvent {
     GitMarkClicked(usize),
 }
 
+/// Cells kept in sight beside the cursor, and after the widest line, when
+/// the view is scrolled to the side.
+const SIDE_MARGIN: usize = 4;
+
 /// Geometry of the last paint, for hit-testing and popup placement.
 #[derive(Clone)]
 struct Metrics {
@@ -1956,6 +1960,13 @@ impl Editor {
     #[cfg(test)]
     pub(crate) fn view(&self) -> (usize, usize) {
         (self.scroll_top as usize, self.visible_lines)
+    }
+
+    /// How far the view is scrolled to the side, in cells.
+    #[cfg(test)]
+    pub(crate) fn scroll_left_cells(&self) -> f32 {
+        let width = self.metrics.as_ref().map_or(px(1.), |m| m.char_width);
+        self.scroll_left / width
     }
 
     /// Wrapped: cells to a row, the line and row the view starts at, and
@@ -4283,13 +4294,28 @@ impl Editor {
         }
         if let Some(m) = &self.metrics {
             let x = m.char_width * self.display_col(self.vim.cursor) as f32;
-            let margin = m.char_width * 4.;
+            let margin = m.char_width * SIDE_MARGIN as f32;
             if x < self.scroll_left + margin {
                 self.scroll_left = (x - margin).max(px(0.));
             } else if x + margin > self.scroll_left + m.text_width {
                 self.scroll_left = x + margin - m.text_width;
             }
         }
+    }
+
+    /// The farthest the view may be scrolled to the right: so far that the
+    /// widest line in sight ends with the cursor's margin after it.
+    fn max_scroll_left(&self) -> Pixels {
+        let Some(m) = &self.metrics else {
+            return px(0.);
+        };
+        let (first, last) = self.visible_lines();
+        let widest = (first..=last)
+            .filter(|&line| !self.hidden.is_hidden(line))
+            .map(|line| self.display_col(self.buf.line_end(line)))
+            .max()
+            .unwrap_or(0);
+        (m.char_width * (widest + SIDE_MARGIN) as f32 - m.text_width).max(px(0.))
     }
 
     // ---- language server features --------------------------------------
@@ -6475,6 +6501,7 @@ impl Editor {
             if self.wrap_cells.is_none() {
                 self.scroll_left = (self.scroll_left - delta.x).max(px(0.));
             }
+            self.scroll_left = self.scroll_left.min(self.max_scroll_left());
             // By whole rows, what is left over kept for the next turn.
             self.wheel_rows -= delta.y / m.line_height;
             let rows = self.wheel_rows.trunc();
@@ -6492,7 +6519,9 @@ impl Editor {
         }
         let max = self.buf.last_line() as f32;
         self.scroll_top = (self.scroll_top - delta.y / m.line_height).clamp(0., max);
-        self.scroll_left = (self.scroll_left - delta.x).max(px(0.));
+        self.scroll_left = (self.scroll_left - delta.x)
+            .min(self.max_scroll_left())
+            .max(px(0.));
         self.hover = None;
         cx.notify();
     }
@@ -6632,6 +6661,9 @@ impl Editor {
         if first_layout {
             self.ensure_cursor_visible(cx);
         }
+        // Not past the widest line in sight, so that the text cannot be
+        // scrolled out of the view.
+        self.scroll_left = self.scroll_left.min(self.max_scroll_left());
         let buf = &self.buf;
 
         let first = self.scroll_top.floor() as usize;
