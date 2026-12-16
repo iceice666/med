@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.15](https://github.com/iceice666/med/compare/v0.2.14...v0.2.15) - 2026-12-16
+
+### Added
+
+- *(med/panels)* tell what drawing each panel cost
+- *(med-lisp)* count a call's steps and time the interpreter
+
+### Fixed
+
+- *(med/editor)* stop scrolling right past the text
+- *(med/lsp)* ask only code action servers on save
+- *(med/lsp)* ask only formatting servers to format
+
+### Other
+
+- *(repo/plans)* drop the lisp plan, which is done
+- *(repo/plans)* say which Lisp the panel numbers count
+- *(med/examples)* stop walking lists from the start in loops
+- *(med-lisp)* keep an error in a box
+- *(med-lisp)* hash names cheaply and split module/name once
+- *(med-lisp)* stop copying a call's arguments
+- *(med-lisp)* pin what calls, builtins and module names do now
+
 ## [0.2.14](https://github.com/iceice666/med/compare/v0.2.13...v0.2.14) - 2026-12-16
 
 ### Added
