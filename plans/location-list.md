@@ -242,7 +242,7 @@ place_anchors: Vec<PlaceAnchor>,   // { list: u64, item: usize, offset: usize }
 
 ## 6. Milestones
 
-- [ ] **M1 清單和指令**：`places.rs`；`Workspace.places`；`EditorEvent::Locations` 的 `keep`；七個指令和 `EX` 表；`keys.mlisp` 的 `]q` `[q`。位置還不跟著文字移動。測試 1–6、8、14、15、16。做完這一步，沒有 picker 也能走完所有參照。
+- [x] **M1 清單和指令**：`places.rs`；`Workspace.places`；`EditorEvent::Locations` 的 `keep`；七個指令和 `EX` 表；`keys.mlisp` 的 `]q` `[q` `]Q` `[Q`。位置還不跟著文字移動。測試 1–6、8、14、15、16。做完這一步，沒有 picker 也能走完所有參照。和 D1 寫的不同的地方：`step` 回傳 `Option<Step>`（`Moved`、`First`、`Last`），由 `Workspace` 讀 `current()` 拿到位置；`push` 和 `replace` 回傳被丟掉的清單的 id；`PlaceItem.extra` 留到 M3；`replace` 要到 M3 才有人呼叫。沒有位置的結果不會存成清單。
 - [ ] **M2 跟著文字移動**：`place_anchors`、`after_change`、開檔關檔的交接、`reload_if_changed`、`utf16`。測試 9、10、11、17。
 - [ ] **M3 給程式的 API 和 picker**：`set-locations`、`locations`、`location-go`、`locations-changed`、hook 的 `:index`；picker 的 `picker.locations`、`picker.diagnostics`、`<C-q>`。測試 7、12、13、18、20。
 - [ ] **M4 `make.mlisp`**：D8。測試 19。
