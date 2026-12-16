@@ -15,10 +15,11 @@
 //! in the module it was written in, whoever calls it.
 
 use crate::reader;
-use crate::value::{Arity, Error, ErrorKind, Form, Native, Pair, Result, Symbol, Value};
+use crate::value::{
+    Arity, Error, ErrorKind, Form, Native, Pair, Result, Symbol, SymbolMap, SymbolSet, Value,
+};
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// A module, by where it is in [`Interp::modules`].
@@ -34,13 +35,13 @@ struct Module {
     /// The file that declared it, as the host named it; `None` for `user`
     /// and for one declared where the host named no file.
     origin: Option<Rc<str>>,
-    defs: HashMap<Symbol, Value>,
+    defs: SymbolMap<Value>,
     /// What others may reach as `name/thing`.
-    exports: HashSet<Symbol>,
+    exports: SymbolSet,
     /// Other modules by the names `import :as` gave them here.
-    aliases: HashMap<Symbol, ModuleId>,
+    aliases: SymbolMap<ModuleId>,
     /// Names `import :only` brought in, and whose they are.
-    imported: HashMap<Symbol, (ModuleId, Symbol)>,
+    imported: SymbolMap<(ModuleId, Symbol)>,
 }
 
 impl Module {
@@ -48,10 +49,10 @@ impl Module {
         Self {
             name,
             origin,
-            defs: HashMap::new(),
-            exports: HashSet::new(),
-            aliases: HashMap::new(),
-            imported: HashMap::new(),
+            defs: SymbolMap::default(),
+            exports: SymbolSet::default(),
+            aliases: SymbolMap::default(),
+            imported: SymbolMap::default(),
         }
     }
 }
@@ -278,10 +279,10 @@ enum Step {
 /// program runs.
 pub struct Interp {
     /// `core`: the language's functions and the host's.
-    globals: HashMap<Symbol, Value>,
+    globals: SymbolMap<Value>,
     /// `user` first.
     modules: Vec<Module>,
-    by_name: HashMap<Symbol, ModuleId>,
+    by_name: SymbolMap<ModuleId>,
     /// The module of the forms at the top level being evaluated, and of a
     /// function of the host while it runs: its caller's.
     current: ModuleId,
@@ -314,10 +315,12 @@ impl Interp {
     /// An interpreter with the built-in functions defined.
     pub fn new() -> Self {
         let user = Symbol::new("user");
+        let mut by_name = SymbolMap::default();
+        by_name.insert(user, USER);
         let mut interp = Self {
-            globals: HashMap::new(),
+            globals: SymbolMap::default(),
             modules: vec![Module::new(user, None)],
-            by_name: HashMap::from([(user, USER)]),
+            by_name,
             current: USER,
             step_limit: None,
             steps: 0,
@@ -604,24 +607,23 @@ impl Interp {
     /// the name it is there. `None` for a name not written so. Only what a
     /// module exports can be reached, but from the module itself.
     fn qualified(&self, name: Symbol, here: ModuleId) -> Result<Option<(Owner, Symbol)>> {
-        let text = name.name();
-        let Some((qualifier, rest)) = text.split_once('/') else {
+        let Some((qualifier, rest)) = name.qualified() else {
             return Ok(None);
         };
-        if qualifier.is_empty() || rest.is_empty() {
-            return Ok(None);
-        }
-        let (qualifier, rest) = (Symbol::new(qualifier), Symbol::new(rest));
         let module = &self.modules[here.0];
         let owner = match module.aliases.get(&qualifier) {
             Some(&owner) => owner,
             None => match self.by_name.get(&qualifier) {
                 Some(&owner) => owner,
-                None if &*qualifier.name() == "core" => return Ok(Some((Owner::Core, rest))),
+                None if qualifier == Symbol::CORE => return Ok(Some((Owner::Core, rest))),
                 None => {
                     return Err(Error::new(
                         ErrorKind::Unbound,
-                        format!("there is no module {} (for {text})", qualifier.name()),
+                        format!(
+                            "there is no module {} (for {})",
+                            qualifier.name(),
+                            name.name()
+                        ),
                     ));
                 }
             },
@@ -714,7 +716,7 @@ impl Interp {
     /// so that the host can read them without running the file.
     fn declare_module(&mut self, args: &Value, origin: Option<&str>) -> Result<Value> {
         let Header { name, exports, .. } = Header::parse(args)?;
-        let exports: HashSet<Symbol> = exports.into_iter().collect();
+        let exports: SymbolSet = exports.into_iter().collect();
         let origin: Option<Rc<str>> = origin.map(Rc::from);
         let id = match self.by_name.get(&name) {
             Some(&id) => {

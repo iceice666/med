@@ -3,8 +3,9 @@
 use crate::eval::{Call, Lambda};
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 /// A place in a source text, both counted from 1.
@@ -153,6 +154,9 @@ pub struct Symbol(u32);
 
 struct Symbols {
     names: Vec<Rc<str>>,
+    /// For a name written `module/name`, the two halves, by the same
+    /// place as in `names`.
+    halves: Vec<Option<(u32, u32)>>,
     ids: HashMap<Rc<str>, u32>,
 }
 
@@ -161,9 +165,18 @@ impl Symbols {
         if let Some(id) = self.ids.get(name) {
             return *id;
         }
+        // Split at the first slash, with a name on either side: `/`,
+        // `a/` and `/b` are no module's, and `a/b/c` is `a`'s `b/c`.
+        let halves = match name.split_once('/') {
+            Some((module, rest)) if !module.is_empty() && !rest.is_empty() => {
+                Some((self.intern(module), self.intern(rest)))
+            }
+            _ => None,
+        };
         let id = self.names.len() as u32;
         let name: Rc<str> = name.into();
         self.names.push(name.clone());
+        self.halves.push(halves);
         self.ids.insert(name, id);
         id
     }
@@ -172,11 +185,12 @@ impl Symbols {
 thread_local! {
     // Values are not `Send`, so neither do symbols need to be.
     static SYMBOLS: RefCell<Symbols> = {
-        let mut symbols = Symbols { names: Vec::new(), ids: HashMap::new() };
+        let mut symbols = Symbols { names: Vec::new(), halves: Vec::new(), ids: HashMap::new() };
         for (_, name) in FORMS {
             symbols.intern(name);
         }
         symbols.intern("&");
+        symbols.intern("core");
         RefCell::new(symbols)
     };
 }
@@ -184,6 +198,9 @@ thread_local! {
 impl Symbol {
     /// `&`, which comes before the name the rest of the arguments go by.
     pub(crate) const REST: Symbol = Symbol(FORMS.len() as u32);
+
+    /// `core`, the module of the language's functions and the host's.
+    pub(crate) const CORE: Symbol = Symbol(FORMS.len() as u32 + 1);
 
     pub fn new(name: &str) -> Self {
         Symbol(SYMBOLS.with_borrow_mut(|symbols| symbols.intern(name)))
@@ -193,11 +210,46 @@ impl Symbol {
         SYMBOLS.with_borrow(|symbols| symbols.names[self.0 as usize].clone())
     }
 
+    /// For a name written `module/name`, the module and the name in it.
+    pub(crate) fn qualified(self) -> Option<(Symbol, Symbol)> {
+        let halves = SYMBOLS.with_borrow(|symbols| symbols.halves[self.0 as usize]);
+        halves.map(|(module, name)| (Symbol(module), Symbol(name)))
+    }
+
     /// The special form this names, if any.
     pub(crate) fn form(self) -> Option<Form> {
         FORMS.get(self.0 as usize).map(|(form, _)| *form)
     }
 }
+
+/// Hashes a symbol for a table keyed by symbols: its number, multiplied
+/// so that the high bits differ too, which the table looks at first. The
+/// keys are names in programs, not data from outside, so there is no
+/// need of the default hasher's defense against keys chosen to collide.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SymbolHasher(u64);
+
+impl Hasher for SymbolHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write_u32(&mut self, id: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(id)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    /// For anything other than a symbol: a byte at a time.
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u32(u32::from(*byte));
+        }
+    }
+}
+
+/// A table keyed by symbols.
+pub(crate) type SymbolMap<V> = HashMap<Symbol, V, BuildHasherDefault<SymbolHasher>>;
+/// A set of symbols.
+pub(crate) type SymbolSet = HashSet<Symbol, BuildHasherDefault<SymbolHasher>>;
 
 impl fmt::Debug for Symbol {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
