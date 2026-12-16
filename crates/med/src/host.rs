@@ -97,7 +97,26 @@
 //!   was called in that commit, and `:previous` the commit before it, in
 //!   which the file was `:previous-path`: nil if it was not there.
 //! - `'log revision limit`: the commits from `revision` (nil for where the
-//!   repository is), each `(:hash :short :author :date :refs :subject)`.
+//!   repository is), each `(:hash :short :author :date :refs :subject
+//!   :parents)`, `:parents` the hashes of its parents.
+//! - `'log-graph options`: the commits of every branch, remote branch and
+//!   tag, and of HEAD, children before their parents, as `'log` gives
+//!   them, each with its row of the graph: `:graph` its text (`●`, `│`,
+//!   `─`, `╮` and the like) and `:lanes` which parts of it are in which
+//!   lane's color, `((start end lane) ...)` in chars. `options` is a list
+//!   of names and values, nil for none: `:branch` (only its commits),
+//!   `:author`, `:text` (in the message, as it is written, in any case),
+//!   `:path` (only those that change it), `:skip` (how many to leave out
+//!   first), `:limit` (how many, 100 if none), `:graph` (false for a `●`
+//!   in each row and no lines, as by an author or a text the commits are
+//!   mostly not each other's parents).
+//! - `'commit-files revision`: `(:message :files)`, the commit's whole
+//!   message and the files it changed from its first parent, each
+//!   `(:status :path :file :orig)`: git's letter for how, the whole path,
+//!   the path in the repository, and what it was before a rename, or nil.
+//! - `'commit-diff revision file orig`: what the commit changed in the
+//!   file, from its first parent, as a diff; `orig` as `'commit-files`
+//!   gives it.
 //! - `'stashes`: each `(:index :date :message)`.
 //! - `'diff file staged`, `'diff-all`, `'show revision`, `'stash-show
 //!   index`, `'message revision` (a commit's whole message): text. `file`
@@ -147,8 +166,8 @@ use crate::{structural, syntax};
 use anyhow::Context as _;
 use gpui::App;
 use med_git::{
-    Apply, BlameLine, Branch, Changes, Commit, FileStatus, Head, Overview, RemoteBranch, Repo,
-    Reset, Stash, Tag,
+    Apply, BlameLine, Branch, ChangedFile, Changes, Commit, FileStatus, Head, LogQuery, Overview,
+    RemoteBranch, Repo, Reset, Stash, Tag,
 };
 use med_lisp::{Arity, Error, ErrorKind, Interp, Value};
 use std::collections::HashMap;
@@ -1176,6 +1195,10 @@ enum Reply {
     Stashes(Vec<Stash>),
     Overview(PathBuf, Overview),
     Changes(Changes),
+    /// Commits, whether to draw the lines of their graph, and how many of
+    /// the first are there only for the lanes they start.
+    Graph(Vec<Commit>, bool, usize),
+    CommitFiles(PathBuf, String, Vec<ChangedFile>),
 }
 
 type Job = Box<dyn FnOnce(&Repo) -> anyhow::Result<Reply> + Send>;
@@ -1305,15 +1328,76 @@ fn blame_value(lines: Vec<BlameLine>) -> Value {
     }))
 }
 
+fn commit_value(commit: Commit) -> Value {
+    record([
+        ("hash", Value::from(commit.hash)),
+        ("short", Value::from(commit.short)),
+        ("author", Value::from(commit.author)),
+        ("date", Value::from(commit.date)),
+        ("refs", Value::from(commit.refs)),
+        ("subject", Value::from(commit.subject)),
+        (
+            "parents",
+            Value::list(commit.parents.into_iter().map(Value::from)),
+        ),
+    ])
+}
+
 fn commits_value(commits: Vec<Commit>) -> Value {
-    Value::list(commits.into_iter().map(|commit| {
+    Value::list(commits.into_iter().map(commit_value))
+}
+
+/// Each commit with its row of the graph: `:graph` the text, `:lanes`
+/// which parts of it are in which lane's color, `((start end lane) ...)`
+/// in chars. Not drawn, the row is only a `●`, with no lane. The first
+/// `skip` are drawn, for the lanes that run on from them, and left out.
+fn graph_value(commits: Vec<Commit>, drawn: bool, skip: usize) -> Value {
+    let rows = if drawn {
+        med_git::graph(
+            commits
+                .iter()
+                .map(|commit| (commit.hash.as_str(), commit.parents.as_slice())),
+        )
+    } else {
+        vec![vec![('●', None)]; commits.len()]
+    };
+    Value::list(
+        commits
+            .into_iter()
+            .zip(rows)
+            .skip(skip)
+            .map(|(commit, row)| {
+                let text: String = row.iter().map(|(char, _)| char).collect();
+                let mut lanes: Vec<(usize, usize, usize)> = Vec::new();
+                for (at, (_, lane)) in row.iter().enumerate() {
+                    let Some(lane) = *lane else { continue };
+                    match lanes.last_mut() {
+                        Some((_, end, last)) if *end == at && *last == lane => *end += 1,
+                        _ => lanes.push((at, at + 1, lane)),
+                    }
+                }
+                let lanes = lanes.into_iter().map(|(start, end, lane)| {
+                    Value::list([start, end, lane].map(|n| Value::Int(n as i64)))
+                });
+                let mut fields = commit_value(commit).to_vec().unwrap_or_default();
+                fields.extend([
+                    Value::keyword("graph"),
+                    Value::from(text),
+                    Value::keyword("lanes"),
+                    Value::list(lanes),
+                ]);
+                Value::list(fields)
+            }),
+    )
+}
+
+fn changed_files_value(root: &Path, files: Vec<ChangedFile>) -> Value {
+    Value::list(files.into_iter().map(|file| {
         record([
-            ("hash", Value::from(commit.hash)),
-            ("short", Value::from(commit.short)),
-            ("author", Value::from(commit.author)),
-            ("date", Value::from(commit.date)),
-            ("refs", Value::from(commit.refs)),
-            ("subject", Value::from(commit.subject)),
+            ("status", Value::from(file.status)),
+            ("path", path_value(&root.join(&file.path))),
+            ("file", Value::from(file.path)),
+            ("orig", text_or_nil(file.orig_path.as_deref())),
         ])
     }))
 }
@@ -1341,6 +1425,11 @@ impl Reply {
             Reply::Commits(commits) => commits_value(commits),
             Reply::Stashes(stashes) => stashes_value(stashes),
             Reply::Changes(changes) => changes_value(changes),
+            Reply::Graph(commits, drawn, skip) => graph_value(commits, drawn, skip),
+            Reply::CommitFiles(root, message, files) => record([
+                ("message", Value::from(message)),
+                ("files", changed_files_value(&root, files)),
+            ]),
             Reply::Overview(root, overview) => record([
                 ("head", head_value(&root, overview.head)),
                 ("files", files_value(&root, &overview.files)),
@@ -1455,6 +1544,61 @@ fn git_job(what: &Value, params: &[Value]) -> Result<Job, Error> {
             };
             let limit = index(limit, "a revision or nil, and a count")?;
             Box::new(move |repo| Ok(Reply::Commits(repo.log(revision.as_deref(), limit)?)))
+        }
+        ("log-graph", [options]) => {
+            let described = "(:branch :author :text :path :skip :limit :graph)";
+            let fields = match options {
+                Value::Nil => Vec::new(),
+                options => options.to_vec().map_err(|_| expects(described))?,
+            };
+            let words = |key: &str| match field(&fields, key) {
+                None => Ok(None),
+                Some(Value::Str(text)) => Ok(Some(text.to_string())),
+                Some(_) => Err(expects(described)),
+            };
+            let count = |key: &str, default: usize| match field(&fields, key) {
+                None => Ok(default),
+                Some(value) => index(value, described),
+            };
+            let query = LogQuery {
+                branch: words("branch")?,
+                author: words("author")?,
+                text: words("text")?,
+                path: words("path")?,
+                skip: count("skip", 0)?,
+                limit: count("limit", 100)?,
+            };
+            let drawn = field(&fields, "graph").is_none_or(Value::is_truthy);
+            // The lines that come into the first listed are those of the
+            // commits above it: drawn from the first of all, the rows are
+            // as they are with none left out.
+            Box::new(move |repo| {
+                if !drawn {
+                    return Ok(Reply::Graph(repo.log_query(&query)?, false, 0));
+                }
+                let all = LogQuery {
+                    skip: 0,
+                    limit: query.skip + query.limit,
+                    ..query.clone()
+                };
+                Ok(Reply::Graph(repo.log_query(&all)?, true, query.skip))
+            })
+        }
+        ("commit-files", [revision]) => {
+            let revision = text(revision, "a revision")?;
+            Box::new(move |repo| {
+                let (message, files) = repo.commit_files(&revision)?;
+                Ok(Reply::CommitFiles(repo.root.clone(), message, files))
+            })
+        }
+        ("commit-diff", [revision, file, orig]) => {
+            let described = "a revision, a file in it, and what it was called before or nil";
+            let (revision, file) = (text(revision, described)?, text(file, described)?);
+            let orig = match orig {
+                Value::Nil => None,
+                orig => Some(text(orig, described)?),
+            };
+            said(move |repo| repo.commit_file_diff(&revision, &file, orig.as_deref()))
         }
         ("stashes", []) => Box::new(|repo| Ok(Reply::Stashes(repo.stashes()?))),
         ("overview", [limit]) => {
