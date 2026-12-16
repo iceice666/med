@@ -292,7 +292,7 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | `(edit start end text)` | 以文字取代兩個位置之間的內容：一次復原即可撤銷 |
 | `(feed-keys keys)` | 如同鍵盤一般輸入按鍵：`"ciwfoo<Esc>"` |
 | `(diagnostics)` | 此檔案的診斷：`((:line :col :end-line :end-col :severity :message :source :code :href :tags :related)...)`。`:source` 與 `:code` 是來源和它在那裡的代碼（`"rustc"`、`"E0308"`），`:href` 是說明它的網頁，沒有時為 nil；`:tags` 在伺服器有標示時含有 `unnecessary` 與 `deprecated`；`:related` 是它提到的其他位置，每個是 `(:path :line :col :text)` |
-| `(all-diagnostics)` | 所有檔案的診斷，以位置表示：`((:path :file :line :col :text :severity :source :code)...)` |
+| `(all-diagnostics)` | 所有檔案的診斷，以位置表示：`((:path :file :line :col :text :severity :source :code)...)`。開在分頁裡的檔案，位置是診斷現在在文字中的位置，有還沒寫入的修改時也一樣 |
 | `(decorate group decorations)` | 以新的裝飾取代該群組在檔案上原有的裝飾 |
 | `(buffer-hunks)` | 行號旁標記所顯示、相對於 HEAD 的變更（需開啟 `git-gutter` 選項）：`((:kind :from :to :old-text)...)`，`:kind` 為 `added`、`modified` 或 `deleted`，行的範圍從 `:from` 到 `:to`（不含 `:to`；刪掉的行沒有行，它們原本在 `:from` 之前），`:old-text` 是被取代的那幾行 |
 | `(buffer-hunk [line])` | 該行所標記的那一塊變更，預設為游標所在行：該行在其範圍內的，或該行正上方、正下方被刪掉的行；沒有則為 nil |

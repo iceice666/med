@@ -542,7 +542,7 @@ the place just past it.
 | `(edit start end text)` | text in place of what is between two places: one step to undo |
 | `(feed-keys keys)` | types keys, as the keyboard would: `"ciwfoo<Esc>"` |
 | `(diagnostics)` | the file's: `((:line :col :end-line :end-col :severity :message :source :code :href :tags :related)...)`. `:source` and `:code` are where it is from and what it is called there (`"rustc"`, `"E0308"`), `:href` a page that tells of it, each nil without; `:tags` has `unnecessary` and `deprecated`, where the server says so; `:related` is the other places it is about, each `(:path :line :col :text)` |
-| `(all-diagnostics)` | every file's, as places: `((:path :file :line :col :text :severity :source :code)...)` |
+| `(all-diagnostics)` | every file's, as places: `((:path :file :line :col :text :severity :source :code)...)`. Those of a file in a tab are where they are in its text now, also after changes that are not written |
 | `(decorate group decorations)` | the group's marks on the file, in place of the ones it had |
 | `(buffer-hunks)` | the changes from HEAD that the marks beside the numbers show (with the `git-gutter` option): `((:kind :from :to :old-text)...)`, `:kind` being `added`, `modified` or `deleted`, the lines from `:from` up to but not `:to` (none for lines taken out, which were before `:from`), and `:old-text` the lines it took the place of |
 | `(buffer-hunk [line])` | the one the line is marked for, the cursor's by default: one it is among the lines of, or lines taken out just above or below it; or nil |

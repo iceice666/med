@@ -15644,3 +15644,47 @@ fn a_place_is_said_by_its_line_as_the_tab_has_it(cx: &mut TestAppContext) {
     let said = "(get (first (get (locations) :places)) :text)";
     assert_eq!(eval_in(&ws, said, cx), "\"new\"");
 }
+
+#[gpui::test]
+fn the_diagnostics_listed_are_where_the_text_went(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.rs", "one\ntwo\nthree\n"), ("b.rs", "uno\ndos\n")]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let (a, b) = (project.path("a.rs"), project.path("b.rs"));
+    // A server says something of a line of each file: the third of the
+    // one in a tab, the second of the one that is not open.
+    let said = |path: &std::path::Path, line: u32, message: &str, cx: &mut VisualTestContext| {
+        let at = lsp_types::Position::new(line, 1);
+        let diagnostic = lsp_types::Diagnostic {
+            range: lsp_types::Range::new(at, at),
+            message: message.into(),
+            ..Default::default()
+        };
+        let store = ws.read_with(cx, |ws, _| ws.lsp());
+        store.update(cx, |store, cx| {
+            store.say_diagnostics(path, vec![diagnostic], cx)
+        });
+        cx.run_until_parked();
+    };
+    said(&a, 2, "wrong", cx);
+    said(&b, 1, "mal", cx);
+    let listed = "(map (fn (d) (list (get d :file) (get d :line) (get d :col) (get d :text))) \
+                  (all-diagnostics))";
+    assert_eq!(
+        eval_in(&ws, listed, cx),
+        r#"(("a.rs" 3 2 "wrong") ("b.rs" 2 2 "mal"))"#
+    );
+
+    // Lines put in above it and not written: the server has not said
+    // anything since, and the tab's is where its text went.
+    cx.simulate_keystrokes("g g shift-o x escape shift-o y escape");
+    assert_eq!(
+        eval_in(&ws, listed, cx),
+        r#"(("a.rs" 5 2 "wrong") ("b.rs" 2 2 "mal"))"#
+    );
+    // What the server says next is as it says it.
+    said(&a, 0, "other", cx);
+    assert_eq!(
+        eval_in(&ws, listed, cx),
+        r#"(("a.rs" 1 2 "other") ("b.rs" 2 2 "mal"))"#
+    );
+}

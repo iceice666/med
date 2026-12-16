@@ -1170,6 +1170,18 @@ impl LspStore {
         }
     }
 
+    /// As if a server said this of a file.
+    #[cfg(test)]
+    pub(crate) fn say_diagnostics(
+        &mut self,
+        path: &Path,
+        diagnostics: Vec<lsp::Diagnostic>,
+        cx: &mut Context<Self>,
+    ) {
+        self.publish("test", path.to_path_buf(), diagnostics);
+        cx.emit(LspEvent::Diagnostics(path.to_path_buf()));
+    }
+
     /// What a server said of a file, in place of what it said before.
     fn publish(&mut self, server: &str, path: PathBuf, diagnostics: Vec<lsp::Diagnostic>) {
         let published = self.published.entry(path.clone()).or_default();

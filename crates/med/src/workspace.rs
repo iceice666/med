@@ -1300,34 +1300,48 @@ impl Workspace {
     /// each, files in the order of their paths.
     pub(crate) fn all_diagnostics(&self, cx: &App) -> Vec<FileDiagnostic> {
         let store = self.lsp.read(cx);
-        let mut found: Vec<FileDiagnostic> = store
-            .all_diagnostics()
-            .flat_map(|(path, diagnostics)| {
-                diagnostics.iter().map(move |diagnostic| FileDiagnostic {
-                    path: path.clone(),
-                    file: self.relative(path),
-                    line: diagnostic.range.start.line as usize,
-                    col: diagnostic.range.start.character as usize,
-                    severity: match diagnostic.severity {
+        let mut found = Vec::new();
+        for (path, diagnostics) in store.all_diagnostics() {
+            let file = self.relative(path);
+            let place = |line, col, severity, message: &str, source, code| FileDiagnostic {
+                path: path.clone(),
+                file: file.clone(),
+                line,
+                col,
+                severity,
+                message: message.lines().next().unwrap_or_default().to_string(),
+                source,
+                code,
+            };
+            // In a tab they are where they went with the text since the
+            // server said them. A tab that has not yet taken what the
+            // server said, as one just opened, has another count of them.
+            let open = (self.all_editors().map(|editor| editor.read(cx)))
+                .find(|editor| editor.path.as_ref() == Some(path))
+                .filter(|editor| editor.diagnostics().len() == diagnostics.len());
+            match open {
+                Some(editor) => found.extend(editor.diagnostics().iter().map(|d| {
+                    let at = editor.buf.offset_to_point(d.start);
+                    let (source, code) = (d.source.clone(), d.code.clone());
+                    place(at.row, at.col, d.severity, &d.message, source, code)
+                })),
+                None => found.extend(diagnostics.iter().map(|d| {
+                    let severity = match d.severity {
                         Some(lsp::DiagnosticSeverity::ERROR) | None => 1,
                         Some(lsp::DiagnosticSeverity::WARNING) => 2,
                         Some(lsp::DiagnosticSeverity::INFORMATION) => 3,
                         _ => 4,
-                    },
-                    message: diagnostic
-                        .message
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .to_string(),
-                    source: diagnostic.source.clone(),
-                    code: diagnostic.code.as_ref().map(|code| match code {
+                    };
+                    let code = d.code.as_ref().map(|code| match code {
                         lsp::NumberOrString::Number(number) => number.to_string(),
                         lsp::NumberOrString::String(name) => name.clone(),
-                    }),
-                })
-            })
-            .collect();
+                    });
+                    let at = d.range.start;
+                    let (line, col) = (at.line as usize, at.character as usize);
+                    place(line, col, severity, &d.message, d.source.clone(), code)
+                })),
+            }
+        }
         found.sort_by(|a, b| {
             (&a.path, a.severity, a.line, a.col).cmp(&(&b.path, b.severity, b.line, b.col))
         });
