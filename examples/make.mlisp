@@ -1,0 +1,128 @@
+; :make builds the project, and makes the places the build says are wrong
+; the list to go through: ]q and [q, :cn and :cp, and space x with the
+; picker.
+;
+;   (use "med:make" :config (fn () (set! make/command "cargo build")))
+;
+; :make runs `make/command` with sh, in the project's directory and its
+; environment, and :make cargo clippy runs that this once. Nothing is
+; shown while it runs. When it is done, each line of what it said that
+; names a file of the project and a line in it is a place, as the lines
+; of gcc, clang, go, tsc and rustc are; the cursor goes to the first, or
+; stays on the one it was on if that is still wrong. :make.output is
+; everything the build said, in a tab.
+;
+; To see a build as it runs, :terminal cargo build is still the way.
+
+(module make
+  :description "Build the project, and go through where the build says it is wrong"
+  :export (command patterns))
+
+; What :make runs.
+(def command "make")
+
+; How a line names a place: regular expressions, the first that finds a
+; file of the project in the line is the one. Its groups are the path,
+; the line, the column or nothing, and what the line says after them.
+(def patterns
+  (list
+    ; file:12:5: what is wrong, and rustc's  --> file:12:5
+    "([^\\s:]+):(\\d+)(?::(\\d+))?:?\\s*(.*)$"
+    ; file(12,5): what is wrong
+    "([^\\s(]+)\\((\\d+)(?:,(\\d+))?\\):?\\s*(.*)$"))
+
+(def make-running nil)   ; the projects a build is running for
+(def make-said nil)      ; what the last build of each project said: (root text ...)
+
+; "12" as a number: the digits at the start of a text.
+(defn make-number (text)
+  (let ((digits '("0" "1" "2" "3" "4" "5" "6" "7" "8" "9"))
+        (number 0)
+        (digit (regex-match "^(\\d)(.*)$" (or text ""))))
+    (while digit
+      (set! number (+ (* number 10)
+                      (find-index (fn (d) (= d (nth 1 digit))) digits)))
+      (set! digit (regex-match "^(\\d)(.*)$" (nth 2 digit))))
+    number))
+
+; The place a line names, as (whole path line column rest), or nil.
+(defn make-found (line)
+  (let ((found nil)
+        (left patterns))
+    (while (and (not found) left)
+      (let ((match (regex-match (first left) line)))
+        (when (and match (file-exists? (nth 1 match)))
+          (set! found match)))
+      (set! left (rest left)))
+    found))
+
+; The places in what a build said. A line that names a place and says
+; nothing more, as rustc's are, is about the error or warning last
+; before it.
+(defn make-places (said)
+  (let ((places nil)
+        (heading nil))
+    (map (fn (line)
+           (when (regex-match "^\\s*(error|warning)" line)
+             (set! heading (trim line)))
+           (let ((found (make-found line)))
+             (when found
+               (let ((at (make-number (nth 2 found)))
+                     (column (make-number (nth 3 found)))
+                     (after (trim (or (nth 4 found) ""))))
+                 (when (> at 0)
+                   (set! places
+                         (cons (list :path (nth 1 found)
+                                     :line at
+                                     :col (when (> column 0) column)
+                                     :text (if (= after "") heading after))
+                               places)))))))
+         (lines said))
+    (reverse places)))
+
+(defn make-forget (root)
+  (set! make-running (filter (fn (other) (not (= other root))) make-running)))
+
+(defn make-keep (root said)
+  (set! make-said
+        (cons (list root said)
+              (filter (fn (kept) (not (= (first kept) root))) make-said))))
+
+(defn make-done (root line done)
+  (let ((said (str (get done :out) (get done :err))))
+    (make-keep root said)
+    (let ((places (make-places said)))
+      (cond
+        (places
+         (set-locations places :title "errors" :replace true)
+         ; The one it was on, if the build still says it.
+         (location-go (or (get (locations) :index) 0)))
+        ((= (get done :status) 0)
+         (message "make: done"))
+        (true
+         (message (str "make: " line " failed, and names no place: :make.output")))))))
+
+(defcommand "make"
+  "Build the project, and list the places the build says are wrong; with a command after it, run that this once"
+  (fn ()
+    (let ((root (project-root))
+          (line (if (= (trim command-arg) "") command (trim command-arg))))
+      (if (member? root make-running)
+          (message "make: the build before this one is still running")
+          (do (set! make-running (cons root make-running))
+              (message (str "make: " line "…"))
+              ; What it says to either of its outputs, in the order said.
+              (spawn "sh" (list "-c" (str "(" line ") 2>&1")) nil
+                (fn (done problem)
+                  (make-forget root)
+                  (if problem
+                      (message (str "make: " problem))
+                      (make-done root line done)))))))))
+
+(defcommand "make.output" "Show everything the last build said, in a tab"
+  (fn ()
+    (let ((root (project-root)))
+      (let ((kept (first (filter (fn (kept) (= (first kept) root)) make-said))))
+        (if kept
+            (open-scratch "make output" (nth 1 kept))
+            (message "make: nothing was built yet"))))))

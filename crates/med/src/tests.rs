@@ -95,6 +95,7 @@ const RSS: &str = include_str!("../../../examples/rss.mlisp");
 const IMAGES: &str = include_str!("../../../examples/images.mlisp");
 const STRUCTURAL: &str = include_str!("../../../examples/structural.mlisp");
 const AUTO_SAVE: &str = include_str!("../../../examples/auto-save.mlisp");
+const MAKE: &str = include_str!("../../../examples/make.mlisp");
 
 /// How tall the title bar is, which the window's other bars and panels are
 /// below.
@@ -6479,7 +6480,7 @@ fn the_examples_load_together(cx: &mut TestAppContext) {
     let config = Project::new(&[(
         "init.mlisp",
         "(use \"med:tree\")\n(use \"med:dired\")\n(use \"med:rss\")\n(use \"med:images\")\n\
-         (use \"med:auto-save\")\n(use \"med:init\")\n",
+         (use \"med:auto-save\")\n(use \"med:make\")\n(use \"med:init\")\n",
     )]);
     // Each a plugin in its own module, as it is installed; the ones
     // med:init leaves out first, for its space e to be oil's.
@@ -15539,4 +15540,84 @@ fn the_picker_makes_lists_of_places(cx: &mut TestAppContext) {
         cx,
     );
     assert_eq!(listed, r#"("diagnostics" 2)"#);
+}
+
+#[gpui::test]
+fn make_lists_where_the_build_went_wrong(cx: &mut TestAppContext) {
+    // A build that says what gcc, rustc and tsc would, and of a file
+    // that is not there.
+    let said = "cc -c src/a.c
+src/a.c:2:10: error: use of undeclared identifier 'x'
+src/gone.c:1:1: error: not there
+error: expected `;`, found `}`
+ --> src/main.rs:2:14
+  |
+2 |     let x = 5
+  |              ^ help: add `;` here
+src/a.ts(3,1): error TS1: wrong
+";
+    let project = Project::new(&[
+        ("src/a.c", "int main() {\n  return x;\n}\n"),
+        ("src/main.rs", "fn main() {\n    let x = 5\n}\n"),
+        ("src/a.ts", "a\nb\nc\n"),
+        ("build.sh", &format!("cat <<'END'\n{said}END\nexit 1\n")),
+    ]);
+    let (ws, cx) = open_with(&[MAKE], &project, &["src/a.ts"], cx);
+    let built = |start: &str, cx: &mut VisualTestContext| {
+        let done = wait_for(cx, |cx| message(&ws, cx).starts_with(start));
+        assert!(done, "{}", message(&ws, cx));
+        message(&ws, cx)
+    };
+    ex_line("make.output", cx);
+    assert_eq!(message(&ws, cx), "make: nothing was built yet");
+
+    // The places the build names are a list, and the first is gone to.
+    lisp("(set! command \"sh build.sh\")", cx);
+    ex_line("make", cx);
+    assert_eq!(
+        built("1 of 3", cx),
+        "1 of 3 errors: error: use of undeclared identifier 'x'"
+    );
+    assert_eq!(active_file(&ws, cx), Some(project.path("src/a.c")));
+    assert_eq!(cursor(&ws, cx), (2, 10));
+    // A line that only names a place is about the error before it.
+    cx.simulate_keystrokes("] q");
+    assert_eq!(
+        message(&ws, cx),
+        "2 of 3 errors: error: expected `;`, found `}`"
+    );
+    assert_eq!(active_file(&ws, cx), Some(project.path("src/main.rs")));
+    // rustc points after the last char, where the cursor cannot be.
+    assert_eq!(cursor(&ws, cx), (2, 13));
+    cx.simulate_keystrokes("] q");
+    assert_eq!(message(&ws, cx), "3 of 3 errors: error TS1: wrong");
+    assert_eq!(cursor(&ws, cx), (3, 1));
+    cx.simulate_keystrokes("[ q");
+
+    // Built again, the list is the same one, and the place it was on
+    // is the one gone to if the build still names it.
+    cx.simulate_keystrokes("g g");
+    ex_line("make", cx);
+    built("2 of 3", cx);
+    assert_eq!(cursor(&ws, cx), (2, 13));
+    assert_eq!(eval_in(&ws, "(get (locations) :lists)", cx), "1");
+
+    // Everything it said is there to read.
+    ex_line("make.output", cx);
+    assert_eq!(text(&ws, cx), said);
+    ex_line("q", cx);
+
+    // A command given is run this once. One that names no place leaves
+    // the list as it is, and says how it went.
+    ex_line("make true", cx);
+    built("make: done", cx);
+    ex_line("make echo no; false", cx);
+    assert_eq!(
+        built("make: echo", cx),
+        "make: echo no; false failed, and names no place: :make.output"
+    );
+    assert_eq!(eval_in(&ws, "(get (locations) :count)", cx), "3");
+    ex_line("make.output", cx);
+    assert_eq!(text(&ws, cx), "no\n");
+    assert_eq!(lisp("command", cx), "\"sh build.sh\"");
 }
