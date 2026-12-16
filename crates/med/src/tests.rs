@@ -5851,7 +5851,7 @@ fn programs_load_files_and_hear_of_changes(cx: &mut TestAppContext) {
     assert_eq!(
         error("(add-hook 'closed (fn () 1))", cx),
         "1:1: closed is not a hook (opened files-changed locations keys-pending \
-         buffer-entered buffer-changed cursor-moved mode-changed diagnostics-changed \
+         buffer-entered buffer-changed buffer-written cursor-moved mode-changed diagnostics-changed \
          terminal-exited theme-changed panel-tab-closed window-blurred window-focused \
          git-mark-clicked)"
     );
@@ -8692,7 +8692,8 @@ fn an_empty_buffer_stands_in_for_no_file(cx: &mut TestAppContext) {
 fn programs_are_told_what_happens_in_the_editor(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "one\ntwo\n"), ("b.txt", "bee\n")]);
     let hooks = r#"
-        (def entered nil) (def moves 0) (def changes 0) (def modes nil)
+        (def entered nil) (def moves 0) (def changes 0) (def modes nil) (def written nil)
+        (add-hook 'buffer-written (fn (path) (set! written (cons (path-name path) written))))
         (add-hook 'buffer-entered (fn (path) (set! entered (cons (path-name path) entered))))
         (add-hook 'cursor-moved (fn () (set! moves (+ moves 1))))
         (add-hook 'buffer-changed (fn () (set! changes (+ changes 1))))
@@ -8723,6 +8724,14 @@ fn programs_are_told_what_happens_in_the_editor(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(lisp("modes", cx), "(normal insert normal)");
     assert_eq!(lisp("changes", cx), "2");
+
+    // Written: told once, with its path; a change alone tells nothing.
+    assert_eq!(lisp("written", cx), "nil");
+    cx.simulate_keystrokes(":");
+    cx.simulate_input("w");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(lisp("written", cx), r#"("a.txt")"#);
 
     // Another file, and back.
     cx.simulate_keystrokes(":");

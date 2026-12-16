@@ -558,6 +558,7 @@ And it is told what happens, with `add-hook`:
 | --- | --- |
 | `buffer-entered` | another file is the one being edited: its path, or `nil` |
 | `buffer-changed` | its text changed |
+| `buffer-written` | it was written: its path |
 | `cursor-moved` | the cursor is somewhere else |
 | `mode-changed` | the editor went into another mode: the mode |
 | `diagnostics-changed` | a language server has news of a file: its path |

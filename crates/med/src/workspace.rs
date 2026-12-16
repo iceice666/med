@@ -340,6 +340,7 @@ struct Seen {
     version: u64,
     cursor: usize,
     mode: Mode,
+    written: u64,
 }
 
 /// A diagnostic of any file, for a program to list.
@@ -1239,6 +1240,7 @@ impl Workspace {
                 version: read.buf.version(),
                 cursor: read.vim.cursor,
                 mode: read.vim.mode,
+                written: read.written,
             };
             (now, read.path.clone(), read.language_name().to_string())
         };
@@ -1250,16 +1252,18 @@ impl Workspace {
         let before = self.seen.replace(now);
         let now = self.seen.as_ref().expect("just set");
         let same = before.as_ref().filter(|before| before.editor == now.editor);
-        let (text, cursor, mode) = match same {
+        let (text, cursor, mode, written) = match same {
             Some(before) => (
                 before.version != now.version,
                 before.cursor != now.cursor,
                 before.mode != now.mode,
+                before.written != now.written,
             ),
             None => (
                 false,
                 true,
                 before.as_ref().is_none_or(|before| before.mode != now.mode),
+                false,
             ),
         };
         let mode_now = med_lisp::Value::symbol(crate::buffer_api::mode_name(now.mode));
@@ -1272,6 +1276,10 @@ impl Workspace {
         }
         if text {
             script::run_hook("buffer-changed", Vec::new(), window, cx);
+        }
+        if written && let Some(path) = &path {
+            let value = med_lisp::Value::from(path.display().to_string());
+            script::run_hook("buffer-written", vec![value], window, cx);
         }
         if mode {
             script::run_hook("mode-changed", vec![mode_now], window, cx);

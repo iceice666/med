@@ -128,6 +128,8 @@ const DRAW_STEP_LIMIT: u64 = 200_000;
 /// - `buffer-entered`: another file is the one being edited; the
 ///   function is called with its path, or nil if it has no name yet.
 /// - `buffer-changed`: the text of the file being edited changed.
+/// - `buffer-written`: the file being edited was written; the function
+///   is called with its path.
 /// - `cursor-moved`: the cursor is somewhere else.
 /// - `mode-changed`: the editor went into another mode; the function is
 ///   called with it, as `(mode)` gives it.
@@ -148,6 +150,7 @@ const HOOKS: &[&str] = &[
     KEYS_PENDING,
     "buffer-entered",
     "buffer-changed",
+    "buffer-written",
     "cursor-moved",
     "mode-changed",
     "diagnostics-changed",

@@ -311,6 +311,7 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | --- | --- |
 | `buffer-entered` | 換成編輯另一個檔案：它的路徑，或 `nil` |
 | `buffer-changed` | 它的文字改變了 |
+| `buffer-written` | 它寫入了：它的路徑 |
 | `cursor-moved` | 游標移到了別處 |
 | `mode-changed` | 編輯器進入另一個模式：該模式 |
 | `diagnostics-changed` | 語言伺服器有某個檔案的新消息：該檔案的路徑 |

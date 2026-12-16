@@ -801,6 +801,8 @@ pub struct Editor {
     /// When the file on disk was last changed, as of when it was read or
     /// written: `:w` writes over no change made since by anyone else.
     mtime: Option<SystemTime>,
+    /// How many times the file was written, for the `buffer-written` hook.
+    pub(crate) written: u64,
     /// A change on disk to a file with unsaved changes here, already told
     /// of: its time.
     conflict_said: Option<SystemTime>,
@@ -1535,6 +1537,7 @@ impl Editor {
             signature_said: None,
             drag_anchor: None,
             mtime: None,
+            written: 0,
             conflict_said: None,
             unsaved: Unsaved::default(),
             git_base: GitBase::Unread,
@@ -2160,6 +2163,7 @@ impl Editor {
             .with_context(|| format!("Cannot write {}", path.display()))?;
         self.buf.mark_saved();
         self.mtime = mtime(&path);
+        self.written += 1;
         self.conflict_said = None;
         self.drop_unsaved(cx);
         self.note_base(cx);
