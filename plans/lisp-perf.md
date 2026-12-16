@@ -1,8 +1,8 @@
 # Lisp core 效能規劃
 
-> 狀態：草案（2026-12-16）。各 milestone 在 §6 的清單中，完成一個勾一個。
-> §7 有幾個還沒確認的問題（Q1–Q4）；其他決定見 §3。
-> §2 的數字是微型 benchmark 量出來的，不是真實面板的負載：M0 補上這一塊。
+> 狀態：進行中（2026-12-16）。各 milestone 在 §6 的清單中，完成一個勾一個。
+> §7 的 Q1–Q3 已經決定，Q4 等 M4；其他決定見 §3。
+> M0 量了真實的面板（§2 最後一段）：瓶頸不在求值器。照 M0 說的，這份規劃已經依那些數字改過（§6、§7）。
 
 ## 1. 目標與不做的事
 
@@ -20,7 +20,8 @@
 - 把 plist 換成雜湊表：`get` 在 6 個鍵和 20 個鍵之間幾乎沒差（§2）。
 - 把 `Pair` 的 `span` 搬出去。一個 cons 會從 80 bytes 降到 64，但省下的是記憶體，速度上的收益不清楚。
 - Macro。D7 是它日後自然的位置，但這份規劃不加語言功能。
-- 重用面板上次畫出來的節點樹。這在編輯器那一邊，要先有 M0 的數字才知道值不值得，值得的話另寫一份規劃（Q3）。
+- 重用面板上次畫出來的節點樹（Q3：M0 量過，不值得）。
+- `render-view` 在 host 那一邊的成本（把版面排成文字、放進 buffer、上色）。M0 量到它是 git 分頁重畫時間的七到八成，比 Lisp 大，但不在這份規劃的範圍：要做的話另寫一份。
 
 ## 2. 現況
 
@@ -35,8 +36,8 @@
 - 名稱查找（`eval.rs:537` 的 `lookup`）：區域的 scope 一層一層線性比對；找不到就查模組的 `defs`、`imported`，再查 `globals`。三個都是預設雜湊（SipHash）的 `HashMap<Symbol, _>`，所以每次用到 `+` 這種 builtin 要算三次 SipHash。
 - 寫成 `mod/name` 的名字（`eval.rs:585` 的 `qualified`）每次求值都取出字串、`split_once('/')`、把兩段各 intern 一次、查 alias、查 exports。
 - 型別大小：`Value` 24 bytes（`Rc<str>` 和 `Rc<dyn Any>` 是兩個字寬的指標）、`Pair` 64、`Error` 64，所以 `Result<Value>` 也是 64。
-- 編輯器那一邊：layout 的函式每次畫面板都重跑（`script.rs:516` 的 `call_to_draw`，上限 `DRAW_STEP_LIMIT` 20 萬步）。以下面每步約 40 ns 估，頂到上限大約 8 ms，是 60 fps 一幀的一半。真實的面板一次用幾步，還沒有人量過。
-- repo 裡沒有 benchmark。`Interp` 的 `steps` 是私有的，host 看不到。
+- 編輯器那一邊：layout 的函式每次畫面板都重跑（`script.rs` 的 `call_to_draw`，上限 `DRAW_STEP_LIMIT` 20 萬步）。以下面每步約 40 ns 估，頂到上限大約 8 ms，是 60 fps 一幀的一半。真實的面板一次用幾步，見本節最後的表（M0）。
+- ~~repo 裡沒有 benchmark。`Interp` 的 `steps` 是私有的，host 看不到。~~ M0 加了 `examples/bench.rs` 和 `Interp::steps()`。
 
 **量到的數字**（2026-12-16，release，一台機器；工具是暫時寫的，M0 把它收進 repo）
 
@@ -64,6 +65,34 @@
 
 配置占一半，所以 D2–D4 全做完的上限大約是兩倍；實際多少要量。
 
+**真實的面板**（M0，2026-12-16，release，同一台機器）
+
+量法：`crates/med/src/tests.rs` 的 `measure_example_panels`（`#[ignore]`，要自己跑：`cargo test -p med --release --lib -- --ignored --nocapture measure_example_panels`）。它 clone 這個 repo（310 個 commit，改一個檔案），載入 git、tree、dired、which-key、statusline、titlebar 六個範例，打開各個面板和分頁，印出 `:lisp-stats` 的表和下面的時間。
+
+每次繪製時跑的 layout（`call_to_draw`）：
+
+| 面板 | layout 的步數 | 時間 | 列（`rows`） | 列的步數 | 列的時間 |
+|---|---|---|---|---|---|
+| statusline | 70 | 0.008 ms | 0 | 0 | 0 |
+| titlebar | 25 | 0.004 ms | 0 | 0 | 0 |
+| tree（repo 的根目錄） | 29 | 0.004 ms | 21 | 551 | 0.040 ms |
+| which-key（按 `g` 之後） | 628 | 0.055 ms | 0 | 0 | 0 |
+
+git 和 dired 的分頁不是每幀重跑的 layout：它們是在資料變了時由程式呼叫 `render-view`（git）或 `open-scratch`（dired）畫一次。
+
+| 項目 | 全部 | 其中 Lisp 的部分 |
+|---|---|---|
+| `git-render`，列 100 個 commit | 3.9 ms | `git-layout` 1.1 ms（29%） |
+| `git-render`，列 310 個 commit | 10.2 ms | `git-layout` 2.2 ms（22%） |
+| `dired-render`，`crates/med/src`（44 項） | 1.8 ms | `dired-text` 0.5 ms（28%） |
+| 六個範例整個再跑一次（讀加執行，像啟動時） | 4.4 ms | 幾乎全是 |
+
+結論：
+
+- 每幀的 layout 離上限很遠：最多 628 步、0.06 ms，是一幀的 0.3%。§2 開頭擔心的「頂到上限 8 ms」在現在的範例裡不會發生。
+- 會讓人感覺到的是 git 分頁的重畫：commit 一多就是 10 ms，但 Lisp 只占兩到三成，其餘在 host 的 `render-view`（§1 不做）。
+- 所以瓶頸不在求值器。M1–M3 照樣做：它們不改行為、測試已經先寫好、每一步都小，而且 Lisp 的部分快兩倍，git 分頁的重畫就能少一到一成半，啟動也會快一點。但期待的收益是這個量級，不是「每幀省下幾 ms」。D7 和 Q3 不做（§7）。
+
 ## 3. 設計決定
 
 ### D1. 量測：`examples/bench.rs` 和 `Interp::steps`
@@ -77,6 +106,8 @@ direnv exec . cargo run -p med-lisp --release --example bench
 每個項目先跑一次暖身，再跑幾次取平均，印出一行名字和毫秒。項目就是 §2 那張表，加上 M0 從真實面板找到的片段。它不是測試，不設門檻：數字是給人在每個 milestone 前後比的，寫進 commit 訊息。
 
 `Interp` 加一個公開的 `steps()`，回傳這次執行到目前為止的步數。`call_to_draw` 在呼叫前後各讀一次，連同花掉的時間，記成那個面板最近一次的繪製成本。怎麼讓人看到這些數字見 Q1。
+
+（做了：`begin()` 在 host 開始一次呼叫時就把步數歸零，所以呼叫完讀一次就是這次的成本。layout 和 `rows` 的列分開記：列是 `uniform_list` 在畫的時候才一批一批呼叫的，不在 layout 的呼叫裡。一個面板記「layout」一份，「這次 layout 之後畫的列」加總一份。按鍵時決定按鍵表的 `:contexts` 函式也走 `call_to_draw`，但不是繪製，不記。）
 
 ### D2. 引數的 `Vec` 重用，`apply` 收 slice
 
@@ -199,16 +230,20 @@ list 是唯一的容器。`examples/` 裡 `nth` 有 109 處、`append` 有 37 �
 
 ## 6. Milestones
 
-- [ ] **M0 量測**：`examples/bench.rs`（D1），項目是 §2 的表；`Interp::steps()`；`call_to_draw` 記每個面板最近一次繪製的步數和時間（給人看的方式照 Q1）。用它實際開 git、dired、tree、which-key 幾個面板，把一次繪製的步數和時間記進 §2。如果真實的數字顯示瓶頸不在求值器（例如大部分時間在 host 的函式裡），在這裡停下來改這份規劃。
+- [x] **M0 量測**：`examples/bench.rs`（D1），項目是 §2 的表；`Interp::steps()`；`call_to_draw` 記每個面板最近一次繪製的步數和時間（給人看的方式照 Q1）。用它實際開 git、dired、tree、which-key 幾個面板，把一次繪製的步數和時間記進 §2。如果真實的數字顯示瓶頸不在求值器（例如大部分時間在 host 的函式裡），在這裡停下來改這份規劃。
+  - 結果（2026-12-16）：瓶頸不在求值器（§2 最後一段）。改了這份規劃：M1–M4 照做，理由改成「腳本整體快一些、啟動和 git 分頁的重畫少一到一成半」；D7、Q3 現在就決定不做；M5 只剩再量一次、把數字記下來。
 - [ ] **M1 呼叫時的配置**：D2、D3、D4。測試 1–6、9。bench 的 `fib`、`while`、`map`、`str` 前後對照。
 - [ ] **M2 名稱查找**：D5。測試 7、8。bench 的 `while`、`core/` 那一項、6 層 `let` 那一項前後對照。
 - [ ] **M3 `Error` 放進 `Box`**：D6。有 3% 就留，沒有就退回並記下來。
 - [ ] **M4 調查 list 的用法**：D8。產出是 §3 D8 底下的一張清單，和（有的話）Q4 的提案；順手改掉 `examples/` 裡明顯 O(n²) 的寫法。
-- [ ] **M5 回頭看**：用 M0 的方法再量一次真實的面板。決定 D7 和 Q3 要不要各開一份規劃。
+- [ ] **M5 回頭看**：用 M0 的方法再量一次真實的面板，把前後的數字記進 §2。D7 和 Q3 已經在 M0 之後決定不做（§7）；如果 M1–M3 之後 Lisp 在 git 分頁裡的比例反而變大，再回頭看。
 
 ## 7. 待確認
 
 - **Q1** 一次繪製的步數和時間怎麼給人看？建議：一個 `:lisp-stats` 指令，列出每個面板最近一次繪製的步數和毫秒，不加 Lisp 的函式，平常不顯示。另一個做法是超過某個時間就在訊息裡說一聲，但那會打擾正常使用。
+  - **決定**：照建議，M0 做了 `:lisp-stats`（`workspace.lisp_stats`），在一個叫 `lisp stats` 的分頁裡列出表格。
 - **Q2** D7 要不要做？建議：M5 再決定。M1–M2 之後如果真實面板一次繪製在 1 ms 以下，就不值得冒那些風險。
+  - **決定：不做。** 這個門檻在 M1 之前就已經達到：每幀的 layout 最多 0.06 ms。git 分頁的重畫雖然到 10 ms，Lisp 只占兩成多，D7 再快也省不到 host 那一塊。
 - **Q3** 面板的輸入沒變時，要不要重用上次的節點樹，不重跑 layout 的函式？這要先弄清楚 layout 讀了哪些東西（選項、buffer、git 的狀態），才知道什麼時候算「沒變」。建議：等 M0 的數字，值得的話另寫規劃。
+  - **決定：不做。** 每幀的 layout 加起來不到 0.1 ms，省下來的不值得「什麼時候算沒變」的風險。真正花時間的 git 分頁本來就只在資料變了時才重畫。
 - **Q4** 語言要不要加 vector，或是加一個累加用的 builtin？建議：等 M4 的清單。只有幾處的話改外掛就好。
