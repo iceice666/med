@@ -2464,7 +2464,12 @@ impl LspStore {
         tab_size: u32,
         insert_spaces: bool,
     ) -> Option<impl Future<Output = anyhow::Result<Option<Vec<lsp::TextEdit>>>> + use<>> {
-        let server = self.ready_server(path, |c| offers(&c.document_formatting_provider))?;
+        // Only a server that says it formats: `:w` waits for the answer,
+        // and a server asked what it does not do may never give one
+        // (slang-server does not).
+        let server = self
+            .ready_servers(path)
+            .find(|server| offers(&server.caps.document_formatting_provider))?;
         Some(
             server
                 .client

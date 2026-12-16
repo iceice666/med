@@ -45,9 +45,10 @@ to be, it has a file made beside it, named after itself, with the two
 names in it; told that one was, it tells which.
 
 Asked to format a part of a file, it writes before it which part:
-"fmt(LINE:CHARACTER-LINE:CHARACTER)". Around a place it sees three parts,
-each in the next: the character there, the first three of its line, and
-the first five. The type at a place is "T-of-NAME", made from the
+"fmt(LINE:CHARACTER-LINE:CHARACTER)". It does not say it formats a whole
+file, and asked to anyway, it never answers, as slang-server does not.
+Around a place it sees three parts, each in the next: the character
+there, the first three of its line, and the first five. The type at a place is "T-of-NAME", made from the
 interface "Super-of-NAME" on the second line, and the class "Sub-of-NAME"
 is made from it; each has more tags than one. The first three characters
 of the first line lead somewhere: to the second line of the file, which it
@@ -472,6 +473,8 @@ while True:
     elif method == "textDocument/switchSourceHeader":
         send({"jsonrpc": "2.0", "id": message["id"],
               "result": params["uri"].rsplit(".", 1)[0] + ".header"})
+    elif method == "textDocument/formatting":
+        pass
     elif method == "shutdown":
         send({"jsonrpc": "2.0", "id": message["id"], "result": None})
     elif method == "exit":

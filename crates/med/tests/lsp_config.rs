@@ -659,6 +659,27 @@ async fn scenario(
     })?;
     println!("ok  a part of the file formatted");
 
+    // 15b. Neither server says it formats a whole file, and one asked to
+    //      anyway never answers, as slang-server does not. So none is
+    //      asked, and `:w` with format-on-save does not wait for one.
+    let path = editor.read_with(cx, |e, _| e.path.clone().unwrap());
+    if store.read_with(cx, |store, _| store.formatting(&path, 4, true).is_some()) {
+        return Err("a server that does not format a file was asked to".into());
+    }
+    let started = std::time::Instant::now();
+    editor
+        .update(cx, |editor, cx| {
+            editor.options.format_on_save = Some(true);
+            let saved = editor.save(true, cx);
+            editor.options.format_on_save = None;
+            saved
+        })
+        .map_err(|error| format!("saved: {error:#}"))?;
+    if started.elapsed() >= Duration::from_millis(500) {
+        return Err(format!("the save waited {:?}", started.elapsed()));
+    }
+    println!("ok  no server that does not format is waited for");
+
     // 16. What is around the cursor is selected part by part, as the
     //     server sees it, and gone back through. It is asked once.
     editor.update(cx, |editor, cx| {
