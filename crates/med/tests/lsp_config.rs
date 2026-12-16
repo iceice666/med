@@ -680,6 +680,28 @@ async fn scenario(
     }
     println!("ok  no server that does not format is waited for");
 
+    // 15c. Nor one that says it has no code actions, and asked for them
+    //      anyway never answers: with code actions made before the file
+    //      is written, `:w` does not wait for it.
+    let quiet_file = dir.join("main.quiet");
+    std::fs::write(&quiet_file, "one\n").map_err(|e| e.to_string())?;
+    let quiet = cx.new(|cx| Editor::new(Some(quiet_file), "one\n", Some(store.clone()), cx));
+    wait_for("fake-quiet to have the file", &quiet, cx, |e| {
+        !e.diagnostics().is_empty()
+    })
+    .await?;
+    let started = std::time::Instant::now();
+    quiet
+        .update(cx, |editor, cx| {
+            editor.options.code_actions_on_save = Some(vec!["source.organizeImports".into()]);
+            editor.save(false, cx)
+        })
+        .map_err(|error| format!("saved: {error:#}"))?;
+    if started.elapsed() >= Duration::from_millis(500) {
+        return Err(format!("the save waited {:?}", started.elapsed()));
+    }
+    println!("ok  no server without code actions is waited for");
+
     // 16. What is around the cursor is selected part by part, as the
     //     server sees it, and gone back through. It is asked once.
     editor.update(cx, |editor, cx| {
@@ -1080,6 +1102,9 @@ fn main() {
               :settings '(:fake (:sub (:level 3)) :other true))
             (lsp-server "fake-b" :command "python3" :args '({script:?} "fake-b")
               :languages '("fake"))
+            (deflanguage "quiet" :extensions '("quiet"))
+            (lsp-server "fake-quiet" :command "python3" :args '({script:?} "fake-quiet")
+              :languages '("quiet"))
             "#
         );
         med::script::eval(&program, cx).unwrap();

@@ -243,6 +243,12 @@ fn offers<T>(capability: &Option<lsp::OneOf<bool, T>>) -> bool {
     !matches!(capability, None | Some(lsp::OneOf::Left(false)))
 }
 
+fn has_code_actions(caps: &lsp::ServerCapabilities) -> bool {
+    caps.code_action_provider
+        .as_ref()
+        .is_some_and(|c| !matches!(c, lsp::CodeActionProviderCapability::Simple(false)))
+}
+
 impl EventEmitter<LspEvent> for LspStore {}
 
 /// Commands servers ask the client to run, which med runs itself.
@@ -2023,6 +2029,15 @@ impl LspStore {
         )
     }
 
+    /// Whether a ready server of `path` says it has code actions. Only
+    /// then are they asked for before the file is written, which waits
+    /// for the answer: a server asked what it does not do may never give
+    /// one.
+    pub fn has_code_actions(&self, path: &Path) -> bool {
+        self.ready_servers(path)
+            .any(|server| has_code_actions(&server.caps))
+    }
+
     /// What can be done about `range`: fixes for the diagnostics in it,
     /// and refactorings, from every server of the file that has any, each
     /// with the server it came from. With `only`, the actions of those
@@ -2034,11 +2049,7 @@ impl LspStore {
         only: Option<Vec<lsp::CodeActionKind>>,
     ) -> Option<impl Future<Output = Vec<(ServerName, lsp::CodeActionOrCommand)>> + use<>> {
         let uri = path_to_uri(path)?;
-        let servers = self.offering_servers(path, |c| {
-            c.code_action_provider
-                .as_ref()
-                .is_some_and(|c| !matches!(c, lsp::CodeActionProviderCapability::Simple(false)))
-        });
+        let servers = self.offering_servers(path, has_code_actions);
         if servers.is_empty() {
             return None;
         }

@@ -64,6 +64,9 @@ as long as they are letters. After a ";" or a new line is typed it writes
 It tells the tokens of a part of a file, not of all of one: the first three
 characters of the first line of the part are a keyword.
 
+"fake-quiet" says it can do nothing but keep the text, and asked for
+code actions anyway, it never answers, as slang-server does not.
+
 "fake-a" says it is rust-analyzer, and every other says it is clangd; each
 answers what is asked of that server alone. As rust-analyzer: the macro at
 a place is "m-of-NAME" and comes to "fn made_by_NAME() {}"; the page that
@@ -157,7 +160,7 @@ while True:
         seen["init"] = params.get("initializationOptions")
         send({"jsonrpc": "2.0", "id": message["id"], "result": {"serverInfo": {
             "name": "rust-analyzer" if NAME == "fake-a" else "clangd version 1",
-        }, "capabilities": {
+        }, "capabilities": {"textDocumentSync": 1} if NAME == "fake-quiet" else {
             "textDocumentSync": 1,
             "codeActionProvider": {"resolveProvider": True},
             "diagnosticProvider": {"identifier": NAME + "-id",
@@ -372,6 +375,8 @@ while True:
                 signatures, context.get("triggerKind"), context.get("triggerCharacter"),
                 context.get("isRetrigger"), last)}],
             "activeSignature": 0}})
+    elif method == "textDocument/codeAction" and NAME == "fake-quiet":
+        pass
     elif method == "textDocument/codeAction":
         only = params["context"].get("only")
         actions = [{

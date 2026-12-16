@@ -5328,6 +5328,11 @@ impl Editor {
         let (Some(lsp), Some(path)) = (self.lsp.clone(), self.path.clone()) else {
             return false;
         };
+        // Not of a server that never said it has any, which `code_actions`
+        // would ask, once all are ready: this waits for its answer.
+        if !lsp.read(cx).has_code_actions(&path) {
+            return false;
+        }
         let end = self.lsp_position(self.buf.max_offset());
         let range = lsp::Range::new(lsp::Position::new(0, 0), end);
         let only = vec![lsp::CodeActionKind::from(kind.to_string())];
