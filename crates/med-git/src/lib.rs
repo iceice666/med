@@ -7,12 +7,14 @@ use std::process::{Command, Stdio};
 
 mod blame;
 mod changes;
+mod conflicts;
 mod graph;
 mod hunks;
 mod patch;
 
 pub use blame::BlameLine;
 pub use changes::{ChangeHunk, Changes, Place, Staged};
+pub use conflicts::{Conflict, conflict_lines, conflict_places, conflicts};
 pub use graph::{GraphRow, graph};
 pub use hunks::{Hunk, HunkKind, committed_text, line_hunks, word_changes};
 pub use patch::{Chosen, partial as partial_patch};
@@ -1183,6 +1185,14 @@ impl Repo {
     }
 
     /// The text of `path` as it is in commit `sha`.
+    /// A file with conflicts as a side of the merge has it: `1` the
+    /// common ancestor, `2` ours, `3` theirs; `None` where that side has
+    /// no such file (deleted it, or both added it and there is no
+    /// ancestor).
+    pub fn stage_text(&self, stage: u8, path: &str) -> Option<String> {
+        self.unattended(&["show", &format!(":{stage}:{path}")]).ok()
+    }
+
     pub fn file_at(&self, sha: &str, path: &str) -> Result<String> {
         self.unattended(&["show", &format!("{sha}:{path}")])
     }
@@ -1789,6 +1799,21 @@ mod tests {
         assert_eq!(repo.head().unwrap().progress, merging);
         let status = repo.status().unwrap();
         assert!(status[0].is_conflicted() && !status[0].has_staged());
+        // Each side's file, and the ancestor's; where the blocks are.
+        assert_eq!(repo.stage_text(1, "a.txt").as_deref(), Some("one\n"));
+        assert_eq!(repo.stage_text(2, "a.txt").as_deref(), Some("ours\n"));
+        assert_eq!(repo.stage_text(3, "a.txt").as_deref(), Some("theirs\n"));
+        assert_eq!(repo.stage_text(2, "b.txt"), None);
+        let text = fs::read_to_string(repo.root.join("a.txt")).unwrap();
+        let found = conflict_places(&text, "ours\n", "theirs\n");
+        assert_eq!(
+            (found[0].ours.clone(), found[0].theirs.clone()),
+            (Some(0..1), Some(0..1))
+        );
+        assert_eq!(
+            (found[0].ours_label.as_str(), found[0].theirs_label.as_str()),
+            ("HEAD", "feature")
+        );
         assert!(repo.skip().is_err());
         // Given up, all is as it was.
         repo.abort().unwrap();
