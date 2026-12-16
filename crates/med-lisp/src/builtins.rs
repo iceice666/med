@@ -101,13 +101,28 @@ fn extreme(args: &[Value], holds: fn(Ordering) -> bool) -> Result<Value> {
     Ok(best.value())
 }
 
-/// Whether every number stands in `holds` to the next.
+/// Whether every number stands in `holds` to the next. Every argument
+/// must be a number, even past two that already decide it.
 fn ordered(args: &[Value], holds: fn(Ordering) -> bool) -> Result<Value> {
-    let numbers: Vec<Number> = args.iter().map(Number::of).collect::<Result<_>>()?;
-    let ordered = numbers
-        .windows(2)
-        .all(|pair| pair[0].compare(pair[1]).is_some_and(holds));
+    let mut ordered = true;
+    let mut previous = None;
+    for value in args {
+        let number = Number::of(value)?;
+        if let Some(previous) = previous {
+            ordered &= Number::compare(previous, number).is_some_and(holds);
+        }
+        previous = Some(number);
+    }
     Ok(Value::Bool(ordered))
+}
+
+/// The arguments as `str` shows them, one after the other.
+fn display_all(args: &[Value]) -> String {
+    let mut text = String::new();
+    for value in args {
+        value.display_into(&mut text);
+    }
+    text
 }
 
 fn first(_: &mut Call<'_>, args: &[Value]) -> Result<Value> {
@@ -214,7 +229,7 @@ pub(crate) fn install(interp: &mut Interp) {
     interp.define_native("length", 1, |_, args| {
         let length = match &args[0] {
             Value::Str(text) => text.chars().count(),
-            list => list.to_vec()?.len(),
+            list => list.list_iter()?.count(),
         };
         Ok(Value::Int(length as i64))
     });
@@ -232,19 +247,19 @@ pub(crate) fn install(interp: &mut Interp) {
     });
     interp.define_native("map", 2, |call, args| {
         let mut items = Vec::new();
-        for item in args[1].to_vec()? {
-            items.push(call.apply(&args[0], &[item])?);
+        for item in args[1].list_iter()? {
+            items.push(call.apply(&args[0], std::slice::from_ref(item))?);
         }
         Ok(Value::list(items))
     });
     interp.define_native("filter", 2, |call, args| {
         let mut items = Vec::new();
-        for item in args[1].to_vec()? {
+        for item in args[1].list_iter()? {
             if call
-                .apply(&args[0], std::slice::from_ref(&item))?
+                .apply(&args[0], std::slice::from_ref(item))?
                 .is_truthy()
             {
-                items.push(item);
+                items.push(item.clone());
             }
         }
         Ok(Value::list(items))
@@ -253,8 +268,8 @@ pub(crate) fn install(interp: &mut Interp) {
     // far and the next value.
     interp.define_native("reduce", 3, |call, args| {
         let mut result = args[1].clone();
-        for item in args[2].to_vec()? {
-            result = call.apply(&args[0], &[result, item])?;
+        for item in args[2].list_iter()? {
+            result = call.apply(&args[0], &[result, item.clone()])?;
         }
         Ok(result)
     });
@@ -268,8 +283,11 @@ pub(crate) fn install(interp: &mut Interp) {
     // (find-index function list): where the first value the function holds
     // for is, counting from 0, or nil.
     interp.define_native("find-index", 2, |call, args| {
-        for (index, item) in args[1].to_vec()?.into_iter().enumerate() {
-            if call.apply(&args[0], &[item])?.is_truthy() {
+        for (index, item) in args[1].list_iter()?.enumerate() {
+            if call
+                .apply(&args[0], std::slice::from_ref(item))?
+                .is_truthy()
+            {
                 return Ok(Value::Int(index as i64));
             }
         }
@@ -322,11 +340,7 @@ pub(crate) fn install(interp: &mut Interp) {
 
     // ---- text
     // Every argument as text, one after the other.
-    interp.define_native("str", any, |_, args| {
-        Ok(Value::from(
-            args.iter().map(Value::display).collect::<String>(),
-        ))
-    });
+    interp.define_native("str", any, |_, args| Ok(Value::from(display_all(args))));
     interp.define_native("lowercase", 1, |_, args| {
         Ok(Value::from(args[0].as_str()?.to_lowercase()))
     });
@@ -365,12 +379,19 @@ pub(crate) fn install(interp: &mut Interp) {
     });
     // (join list separator): the values as text, the separator between.
     interp.define_native("join", 2, |_, args| {
-        let parts: Vec<String> = args[0].to_vec()?.iter().map(Value::display).collect();
-        Ok(Value::from(parts.join(args[1].as_str()?)))
+        let parts = args[0].list_iter()?;
+        let separator = args[1].as_str()?;
+        let mut text = String::new();
+        for (index, part) in parts.enumerate() {
+            if index > 0 {
+                text.push_str(separator);
+            }
+            part.display_into(&mut text);
+        }
+        Ok(Value::from(text))
     });
     // Stop the program, with the arguments as the message.
     interp.define_native("error", some, |_, args| {
-        let message: String = args.iter().map(Value::display).collect();
-        Err(Error::new(ErrorKind::Raised, message))
+        Err(Error::new(ErrorKind::Raised, display_all(args)))
     });
 }

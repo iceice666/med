@@ -215,14 +215,23 @@ impl Lambda {
         }
     }
 
-    /// A scope with the parameters bound to `args`.
-    fn bind(&self, args: Vec<Value>, module: ModuleId) -> Result<Rc<Scope>> {
+    /// A scope with the parameters bound to `args`, of which there are
+    /// `count`.
+    fn bind(
+        &self,
+        mut args: impl Iterator<Item = Value>,
+        count: usize,
+        module: ModuleId,
+    ) -> Result<Rc<Scope>> {
         let arity = self.arity();
-        let name = self.name.map(Symbol::name);
-        arity.check(name.as_deref().unwrap_or("fn"), args.len())?;
+        if !arity.allows(count) {
+            // Only now the name: it is looked up in the symbol table.
+            let name = self.name.map(Symbol::name);
+            return Err(arity.mismatch(name.as_deref().unwrap_or("fn"), count));
+        }
 
-        let mut args = args.into_iter();
-        let mut vars: Vec<(Symbol, Value)> = self.params.iter().copied().zip(&mut args).collect();
+        let mut vars = Vec::with_capacity(self.params.len() + usize::from(self.rest.is_some()));
+        vars.extend(self.params.iter().copied().zip(&mut args));
         if let Some(rest) = self.rest {
             vars.push((rest, Value::list(args)));
         }
@@ -254,7 +263,7 @@ impl Call<'_> {
 
     /// Call a function the program passed in.
     pub fn apply(&mut self, function: &Value, args: &[Value]) -> Result<Value> {
-        self.interp.apply(function, args.to_vec(), self.host)
+        self.interp.apply(function, args, self.host)
     }
 }
 
@@ -283,6 +292,10 @@ pub struct Interp {
     /// What the host does when `import`, or a function made by another
     /// interpreter, names a module there is not yet.
     module_loader: Option<ModuleLoader>,
+    /// Emptied lists of arguments, to fill again: one is taken for each
+    /// call being evaluated, and given back after, so there are never
+    /// more than calls nest.
+    spare: Vec<Vec<Value>>,
 }
 
 /// A function of the host that may load the module `import` names, or a
@@ -311,6 +324,7 @@ impl Interp {
             max_depth: 400,
             depth: 0,
             module_loader: None,
+            spare: Vec::new(),
         };
         crate::builtins::install(&mut interp);
         interp
@@ -466,7 +480,7 @@ impl Interp {
     /// handler.
     pub fn call(&mut self, function: &Value, args: &[Value], host: &mut dyn Any) -> Result<Value> {
         self.begin();
-        self.apply(function, args.to_vec(), host)
+        self.apply(function, args, host)
     }
 
     /// The host is starting a program: it gets a full count of steps.
@@ -803,15 +817,25 @@ impl Interp {
         }
 
         let function = self.eval_in(&pair.car, env, host)?;
-        let mut args = Vec::new();
+        // A list that is lost to an error is not given back: another is
+        // made when one is wanted.
+        let mut args = self.spare.pop().unwrap_or_default();
         for arg in pair.cdr.iter() {
             args.push(self.eval_in(arg, env, host)?);
         }
         match &function {
-            Value::Native(native) => Ok(Step::Done(self.run_native(native, &args, env, host)?)),
+            Value::Native(native) => {
+                let value = self.run_native(native, &args, env, host);
+                args.clear();
+                self.spare.push(args);
+                Ok(Step::Done(value?))
+            }
             Value::Fn(lambda) => {
-                let scope = Some(lambda.bind(args, self.module_to_call(lambda, host)?)?);
-                self.body(&lambda.body, &scope, host)
+                let module = self.module_to_call(lambda, host)?;
+                let count = args.len();
+                let scope = lambda.bind(args.drain(..), count, module);
+                self.spare.push(args);
+                self.body(&lambda.body, &Some(scope?), host)
             }
             other => Err(Error::new(
                 ErrorKind::Type,
@@ -824,17 +848,18 @@ impl Interp {
     pub(crate) fn apply(
         &mut self,
         function: &Value,
-        args: Vec<Value>,
+        args: &[Value],
         host: &mut dyn Any,
     ) -> Result<Value> {
         match function {
             Value::Native(native) => {
                 native.arity.check(&native.name, args.len())?;
                 let mut call = Call { interp: self, host };
-                (native.run)(&mut call, &args)
+                (native.run)(&mut call, args)
             }
             Value::Fn(lambda) => {
-                let scope = Some(lambda.bind(args, self.module_to_call(lambda, host)?)?);
+                let module = self.module_to_call(lambda, host)?;
+                let scope = Some(lambda.bind(args.iter().cloned(), args.len(), module)?);
                 let mut value = Value::Nil;
                 for form in lambda.body.iter() {
                     value = self.eval_in(form, &scope, host)?;

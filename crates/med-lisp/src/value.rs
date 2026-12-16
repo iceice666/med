@@ -282,9 +282,16 @@ impl Arity {
     }
 
     pub(crate) fn check(self, name: &str, got: usize) -> Result<()> {
-        if got >= self.min && self.max.is_none_or(|max| got <= max) {
+        if self.allows(got) {
             return Ok(());
         }
+        Err(self.mismatch(name, got))
+    }
+
+    /// The error of a call with `got` arguments, which this does not
+    /// allow, to the function `name`.
+    #[cold]
+    pub(crate) fn mismatch(self, name: &str, got: usize) -> Error {
         let expected = match self.max {
             Some(max) if max == self.min => format!("{max}"),
             Some(max) => format!("{} to {max}", self.min),
@@ -296,10 +303,10 @@ impl Arity {
         } else {
             "s"
         };
-        Err(Error::new(
+        Error::new(
             ErrorKind::Arity,
             format!("{name}: expected {expected} argument{plural}, got {got}"),
-        ))
+        )
     }
 }
 
@@ -421,9 +428,31 @@ impl Value {
 
     /// The value as `str` shows it: a string is its text, without quotes.
     pub fn display(&self) -> String {
+        let mut text = String::new();
+        self.display_into(&mut text);
+        text
+    }
+
+    /// [`Value::display`], added to the end of `text`.
+    pub(crate) fn display_into(&self, text: &mut String) {
+        use std::fmt::Write;
         match self {
-            Value::Str(text) => text.to_string(),
-            other => other.to_string(),
+            Value::Str(own) => text.push_str(own),
+            // Writing to a String does not fail.
+            other => {
+                let _ = write!(text, "{other}");
+            }
+        }
+    }
+
+    /// The values of a list, refusing anything else before any is
+    /// looked at, as [`Value::to_vec`] does, but without copying them.
+    pub(crate) fn list_iter(&self) -> Result<ListIter<'_>> {
+        let mut items = self.iter();
+        for _ in items.by_ref() {}
+        match items.rest() {
+            Value::Nil => Ok(self.iter()),
+            _ => Err(Error::wrong_type("a list", self)),
         }
     }
 }
