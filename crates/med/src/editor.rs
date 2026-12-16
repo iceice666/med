@@ -14,7 +14,7 @@ use gpui::component::text::{RangeHighlight, TextView, TextViewState, TextViewSty
 use gpui::prelude::*;
 use gpui::*;
 use lsp_types as lsp;
-use med_core::Buffer;
+use med_core::{Bias, Buffer};
 use med_git::{Hunk, HunkKind};
 pub(crate) use med_vim::wrap_breaks;
 use med_vim::{
@@ -241,24 +241,11 @@ fn hint_text(hint: &lsp::InlayHint) -> String {
     text
 }
 
-/// A fold's ends through an edit: after what it took out, moved by it;
-/// in it, to the end of what it put in, so that a fold taken out whole
-/// comes to nothing.
-fn shift_fold(fold: &mut Range<usize>, edit: &med_core::Edit) {
-    let shift = |offset: usize| {
-        if offset >= edit.old_end_char {
-            offset + edit.new_end_char - edit.old_end_char
-        } else if offset <= edit.start_char {
-            offset
-        } else {
-            edit.new_end_char
-        }
-    };
-    *fold = shift(fold.start)..shift(fold.end);
-}
-
+/// A range through an edit: after what the edit took out, moved by it.
+/// Unlike [`med_core::Edit::map`], an end inside what the edit took out
+/// stays at the offset it had.
 fn shift_range(start: &mut usize, end: &mut usize, edit: &med_core::Edit) {
-    let delta = edit.new_end_char as isize - edit.old_end_char as isize;
+    let delta = edit.delta();
     let shift = |offset: usize| (offset as isize + delta).max(0) as usize;
     if *start >= edit.old_end_char {
         *start = shift(*start);
@@ -451,29 +438,13 @@ impl SnippetSession {
 /// being filled in (`active`) takes in what is typed at either end of it;
 /// another moves on from what is typed at its start.
 fn shift_place(range: &mut Range<usize>, edit: &med_core::Edit, active: bool) {
-    let (start, old_end, new_end) = (edit.start_char, edit.old_end_char, edit.new_end_char);
-    let moved =
-        |offset: usize| (offset as isize + new_end as isize - old_end as isize).max(0) as usize;
-    if active && start >= range.start && old_end <= range.end {
-        range.end = moved(range.end);
-        return;
-    }
-    let follow = |offset: usize| {
-        if offset < start || (offset == start && start != old_end) {
-            offset
-        } else if offset >= old_end {
-            moved(offset)
-        } else {
-            new_end
-        }
+    let inside = edit.start_char >= range.start && edit.old_end_char <= range.end;
+    // What is typed at the start of another goes before it.
+    let start = match active && inside {
+        true => Bias::Before,
+        false => Bias::After,
     };
-    // What is typed at its start goes before it.
-    let at_start = start == old_end && start == range.start;
-    let (from, to) = match at_start {
-        true => (moved(range.start), moved(range.end)),
-        false => (follow(range.start), follow(range.end)),
-    };
-    *range = from..to.max(from);
+    *range = edit.map_range(range.clone(), start, Bias::After);
 }
 
 impl Offer {
@@ -4158,17 +4129,9 @@ impl Editor {
                 }
                 // A color the edit touches is no longer known; those
                 // after it move with the text.
-                let moved = edit.new_end_char as isize - edit.old_end_char as isize;
                 self.doc_colors.retain_mut(|(range, _)| {
-                    if range.end <= edit.start_char {
-                        true
-                    } else if range.start >= edit.old_end_char {
-                        range.start = (range.start as isize + moved) as usize;
-                        range.end = (range.end as isize + moved) as usize;
-                        true
-                    } else {
-                        false
-                    }
+                    let moved = edit.untouched(range);
+                    moved.map(|moved| *range = moved).is_some()
                 });
                 if let Some(linked) = &mut self.linked {
                     let typed = &linked.ranges[0];
@@ -4183,8 +4146,9 @@ impl Editor {
                         shift_range(&mut d.start, &mut d.end, edit);
                     }
                 }
+                // A fold taken out whole comes to nothing.
                 for fold in &mut self.folds {
-                    shift_fold(fold, edit);
+                    *fold = edit.map(fold.start, Bias::After)..edit.map(fold.end, Bias::After);
                 }
                 // What a server says goes before the completion put in
                 // is for the text that was before it then.
@@ -4193,17 +4157,9 @@ impl Editor {
                 }
                 // A token the edit touches is no longer known; those
                 // after it move with the text.
-                let delta = edit.new_end_char as isize - edit.old_end_char as isize;
                 self.semantic_spans.retain_mut(|(range, _)| {
-                    if range.end <= edit.start_char {
-                        true
-                    } else if range.start >= edit.old_end_char {
-                        range.start = (range.start as isize + delta) as usize;
-                        range.end = (range.end as isize + delta) as usize;
-                        true
-                    } else {
-                        false
-                    }
+                    let moved = edit.untouched(range);
+                    moved.map(|moved| *range = moved).is_some()
                 });
             }
             if let (Some(lsp), Some(path)) = (&self.lsp, &self.path) {
