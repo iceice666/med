@@ -7,15 +7,39 @@ use std::process::{Command, Stdio};
 
 mod blame;
 mod changes;
+mod graph;
 mod hunks;
 mod patch;
 
 pub use blame::BlameLine;
 pub use changes::{ChangeHunk, Changes, Place, Staged};
+pub use graph::{GraphRow, graph};
 pub use hunks::{Hunk, HunkKind, committed_text, line_hunks, word_changes};
 pub use patch::{Chosen, partial as partial_patch};
 
 const SEP: char = '\x1f';
+/// What a log prints of each commit, its fields as [`commits`] reads them.
+const LOG_FORMAT: &str = "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%D%x1f%P%x1f%s";
+/// The tree of nothing: what a commit with no parent is compared with.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// The commits of a log printed with [`LOG_FORMAT`].
+fn commits(out: &str) -> Vec<Commit> {
+    out.lines()
+        .filter_map(|line| {
+            let mut f = line.split(SEP);
+            Some(Commit {
+                hash: f.next()?.to_string(),
+                short: f.next()?.to_string(),
+                author: f.next()?.to_string(),
+                date: f.next()?.to_string(),
+                refs: f.next()?.to_string(),
+                parents: f.next()?.split_whitespace().map(str::to_string).collect(),
+                subject: f.next().unwrap_or_default().to_string(),
+            })
+        })
+        .collect()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repo {
@@ -175,6 +199,31 @@ pub struct Commit {
     pub date: String,
     pub refs: String,
     pub subject: String,
+    /// The hashes of its parents, the first first.
+    pub parents: Vec<String>,
+}
+
+/// Which commits a log lists: those of `branch` (every branch, remote
+/// branch and tag, and HEAD, if none), and of those only the ones by
+/// `author`, whose message has `text` in it, or that change `path`;
+/// `skip` of them left out first, then `limit`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogQuery {
+    pub branch: Option<String>,
+    pub author: Option<String>,
+    pub text: Option<String>,
+    pub path: Option<String>,
+    pub skip: usize,
+    pub limit: usize,
+}
+
+/// A file a commit changed: git's letter for how, and what it was called
+/// before, if the commit renamed or copied it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub status: String,
+    pub path: String,
+    pub orig_path: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -530,31 +579,109 @@ impl Repo {
             return Ok(Vec::new());
         }
         let n = limit.to_string();
-        let mut args = vec![
-            "log",
-            "-n",
-            &n,
-            "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%D%x1f%s",
-        ];
+        let mut args = vec!["log", "-n", &n, LOG_FORMAT];
         if let Some(rev) = rev {
             args.push(rev);
         }
         args.push("--");
-        let out = self.git(&args)?;
-        Ok(out
+        Ok(commits(&self.git(&args)?))
+    }
+
+    /// The commits `query` asks for, children before their parents (git's
+    /// `--topo-order`), as [`graph`] takes them. Under a path the parents
+    /// are the nearest commits listed (git's `--parents`); under an author
+    /// or a text they are as they are, mostly not listed.
+    pub fn log_query(&self, query: &LogQuery) -> Result<Vec<Commit>> {
+        if !self.has_head() {
+            return Ok(Vec::new());
+        }
+        let (skip, limit) = (query.skip.to_string(), query.limit.to_string());
+        let mut args = vec![
+            "log".to_string(),
+            "--topo-order".to_string(),
+            "--parents".to_string(),
+            "--skip".to_string(),
+            skip,
+            "-n".to_string(),
+            limit,
+            LOG_FORMAT.to_string(),
+        ];
+        if let Some(author) = &query.author {
+            args.push(format!("--author={author}"));
+        }
+        if let Some(text) = &query.text {
+            args.extend([
+                format!("--grep={text}"),
+                "--fixed-strings".into(),
+                "--regexp-ignore-case".into(),
+            ]);
+        }
+        match &query.branch {
+            Some(branch) => args.push(branch.clone()),
+            None => args.extend(["--branches", "--remotes", "--tags", "HEAD"].map(String::from)),
+        }
+        args.push("--".into());
+        args.extend(query.path.clone());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Ok(commits(&self.git(&args)?))
+    }
+
+    /// A commit's whole message, and the files it changed from its first
+    /// parent (from nothing, if it has none).
+    pub fn commit_files(&self, rev: &str) -> Result<(String, Vec<ChangedFile>)> {
+        let message = self.message(rev)?;
+        let base = self.first_parent(rev)?;
+        let out = self.git(&[
+            "diff",
+            "--no-ext-diff",
+            "-M",
+            "-z",
+            "--name-status",
+            &base,
+            rev,
+            "--",
+        ])?;
+        let mut parts = out.split('\0').filter(|part| !part.is_empty());
+        let mut files = Vec::new();
+        while let Some(status) = parts.next() {
+            let letter = status.chars().next().unwrap_or('M');
+            let Some(first) = parts.next() else { break };
+            let file = if matches!(letter, 'R' | 'C') {
+                let Some(path) = parts.next() else { break };
+                ChangedFile {
+                    status: letter.to_string(),
+                    path: path.to_string(),
+                    orig_path: Some(first.to_string()),
+                }
+            } else {
+                ChangedFile {
+                    status: letter.to_string(),
+                    path: first.to_string(),
+                    orig_path: None,
+                }
+            };
+            files.push(file);
+        }
+        Ok((message, files))
+    }
+
+    /// What a commit changed in a file, from its first parent: a diff.
+    pub fn commit_file_diff(&self, rev: &str, path: &str, orig: Option<&str>) -> Result<String> {
+        let base = self.first_parent(rev)?;
+        let mut args = vec!["diff", "--no-ext-diff", "-M", &base, rev, "--", path];
+        args.extend(orig);
+        self.git(&args)
+    }
+
+    /// The commit before `rev` on its own branch, or the tree of nothing.
+    fn first_parent(&self, rev: &str) -> Result<String> {
+        let parent = format!("{rev}^1");
+        Ok(self
+            .run(&["rev-parse", "--verify", "--quiet", &parent], &[0, 1])?
             .lines()
-            .filter_map(|line| {
-                let mut f = line.split(SEP);
-                Some(Commit {
-                    hash: f.next()?.to_string(),
-                    short: f.next()?.to_string(),
-                    author: f.next()?.to_string(),
-                    date: f.next()?.to_string(),
-                    refs: f.next()?.to_string(),
-                    subject: f.next().unwrap_or_default().to_string(),
-                })
-            })
-            .collect())
+            .next()
+            .map(str::to_string)
+            .unwrap_or_else(|| EMPTY_TREE.to_string()))
     }
 
     pub fn stashes(&self) -> Result<Vec<Stash>> {
@@ -604,7 +731,6 @@ impl Repo {
         }
         let staged = self.diff_file(file, true)?;
         // With no commit yet, from the tree of nothing.
-        const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         let base = if self.has_head() { "HEAD" } else { EMPTY_TREE };
         let mut args = vec!["diff", "--no-ext-diff", base, "--", &file.path];
         if let Some(orig) = &file.orig_path {
@@ -1282,6 +1408,152 @@ mod tests {
         repo.stash_pop(0).unwrap();
         assert_eq!(repo.status().unwrap().len(), 1);
         assert!(repo.stashes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn lists_the_commits_of_every_branch_with_their_parents() {
+        let t = TempRepo::new();
+        let repo = &t.repo;
+        let commit = |name: &str, text: &str, message: &str| {
+            t.write(name, text);
+            repo.stage_all().unwrap();
+            repo.commit(message, false).unwrap();
+        };
+        commit("a.txt", "one\n", "first");
+        repo.create_branch("feature").unwrap();
+        commit("說明.md", "中文\n", "feature work");
+        repo.checkout("main").unwrap();
+        commit("c.txt", "c\n", "main work");
+        repo.merge("feature").unwrap();
+        repo.create_branch("side").unwrap();
+        commit("a.txt", "two\n", "side work");
+        repo.checkout("main").unwrap();
+        // A stash is not a commit of the log.
+        t.write("a.txt", "wip\n");
+        repo.stash_push(Some("wip")).unwrap();
+
+        let all = |query: LogQuery| {
+            let limit = if query.limit == 0 { 100 } else { query.limit };
+            let query = LogQuery { limit, ..query };
+            repo.log_query(&query)
+                .unwrap()
+                .into_iter()
+                .map(|commit| commit.subject)
+                .collect::<Vec<_>>()
+        };
+        let subjects = all(LogQuery::default());
+        assert_eq!(subjects.len(), 5, "{subjects:?}");
+        assert_eq!(subjects[0], "side work");
+        assert_eq!(subjects[4], "first");
+        let commits = repo
+            .log_query(&LogQuery {
+                limit: 100,
+                ..Default::default()
+            })
+            .unwrap();
+        let merge = &commits[1];
+        assert!(merge.subject.starts_with("Merge"));
+        assert_eq!(merge.parents.len(), 2);
+        assert_eq!(commits[4].parents, Vec::<String>::new());
+        let rows = graph(
+            commits
+                .iter()
+                .map(|commit| (commit.hash.as_str(), commit.parents.as_slice())),
+        );
+        assert_eq!(rows.len(), 5);
+
+        // A page of them, and the filters.
+        let page = all(LogQuery {
+            skip: 1,
+            limit: 2,
+            ..Default::default()
+        });
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0], subjects[1]);
+        assert_eq!(
+            all(LogQuery {
+                text: Some("WORK".into()),
+                ..Default::default()
+            })
+            .len(),
+            3
+        );
+        assert_eq!(
+            all(LogQuery {
+                author: Some("nobody".into()),
+                ..Default::default()
+            })
+            .len(),
+            0
+        );
+        assert_eq!(
+            all(LogQuery {
+                branch: Some("feature".into()),
+                ..Default::default()
+            }),
+            ["feature work", "first"]
+        );
+        // Under a path, the parents are the nearest commits that are listed.
+        let path = LogQuery {
+            path: Some("a.txt".into()),
+            limit: 100,
+            ..Default::default()
+        };
+        let commits = repo.log_query(&path).unwrap();
+        assert_eq!(
+            commits
+                .iter()
+                .map(|c| c.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["side work", "first"]
+        );
+        assert_eq!(commits[0].parents, [commits[1].hash.clone()]);
+
+        // What each changed: a merge from its first parent, the first
+        // from nothing.
+        let (message, files) = repo.commit_files(&merge.hash).unwrap();
+        assert!(message.starts_with("Merge"));
+        assert_eq!(
+            files,
+            [ChangedFile {
+                status: "A".into(),
+                path: "說明.md".into(),
+                orig_path: None
+            }]
+        );
+        let (_, files) = repo.commit_files(&commits[1].hash).unwrap();
+        assert_eq!(
+            files,
+            [ChangedFile {
+                status: "A".into(),
+                path: "a.txt".into(),
+                orig_path: None
+            }]
+        );
+        assert!(
+            repo.commit_file_diff(&merge.hash, "說明.md", None)
+                .unwrap()
+                .contains("+中文")
+        );
+
+        // A rename tells what the file was.
+        let moved = Command::new("git")
+            .arg("-C")
+            .arg(&t.dir)
+            .args(["mv", "c.txt", "d.txt"])
+            .status()
+            .unwrap();
+        assert!(moved.success());
+        repo.commit("moved", false).unwrap();
+        let (_, files) = repo.commit_files("HEAD").unwrap();
+        assert_eq!(
+            files,
+            [ChangedFile {
+                status: "R".into(),
+                path: "d.txt".into(),
+                orig_path: Some("c.txt".into())
+            }]
+        );
     }
 
     #[test]
