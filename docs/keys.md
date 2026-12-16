@@ -101,6 +101,7 @@ the example `auto-save.mlisp`.
 | `ctrl-o` / `ctrl-i` | jump back / forward |
 | `gt` / `gT`, `⌘⇧]` / `⌘⇧[` | next / previous tab |
 | `ctrl-^` (`ctrl-6`), `:b#` | back to the tab the pane showed before this one |
+| `space ,` | with `picker.mlisp`: the tabs of the window, the one used last first, to go to one |
 | `⌘N`, `:tabnew` / `:enew` | a new, empty tab, which the next file opened takes the place of; `:tabnew file` opens the file |
 | `⌘⌥T`, `:tabonly` | close the other tabs of the pane; those with unsaved changes stay, unless it is `:tabonly!` |
 | `ctrl-w v` / `ctrl-w s`, `:vs` / `:sp` | split the pane: a new one, with an empty tab, to the right / below |
@@ -372,7 +373,10 @@ tabs', the panels' and `app`. Nothing in it is written by hand: the
 page is made when it is asked for, so it has the keys and the commands of
 the init file as they are then. `:help` alone lists every command, and
 the vim engine's with their keys in normal mode. The pages come up in a
-tab of their own, called `help`, which each `:help` reuses.
+tab of their own, called `help`, which each `:help` reuses. With
+`picker.mlisp`, `space :` (`⌘⇧P`) lists the commands in the picker, to
+run one chosen by a few letters of its name or of what it does (see
+[The example programs](examples.md)).
 
 When a loaded file defined the command or bound a key, the page says
 which file, and its module if it has one: "Defined in" under the

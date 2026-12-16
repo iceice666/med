@@ -28,6 +28,9 @@
 | | `space /` / `⌘⇧F` | 在專案中搜尋 |
 | | `space S` / `⌘T` | 搜尋專案中的符號（由執行中的語言伺服器提供） |
 | | `space p` / `⌘⌥O` | 在新視窗中開啟以前開過的專案 |
+| | `space :` / `⌘⇧P` | 列出所有命令，附上它的說明、在命令列上的名稱和按鍵，選一個來執行 |
+| | `space ,` | 列出視窗的分頁，上一個用的排最前面，選一個前往 |
+| | `space '` | 再次開啟 picker，和收起時一樣 |
 | | `space x` | 列出 `]q` 走的那份清單的位置，選一個前往 |
 | | `space X` | 把語言伺服器對所有檔案的診斷變成那份清單，錯誤排在前面 |
 | | `ctrl-q` | 在 picker 中：把畫面上的列變成那份清單，並前往選著的那一列 |
@@ -49,13 +52,76 @@
 | | `+` `-` / `0` / `1` | 在圖片的分頁中：縮放 / 縮到放得下 / 原本的大小；`t` 用文字開啟檔案，`q` 關閉；`:e` 圖片檔也會開在這裡 |
 | `statusline.mlisp` | | 以可修改版面呈現的狀態列：就是沒有它時視窗所畫的那一個 |
 | `titlebar.mlisp` | | 標題列：正在編輯的內容、專案目錄（點擊可切換專案）及其分支 |
-| | 點擊分支 | 切換分支（也可用 `:titlebar.branches`） |
+| | 點擊分支 | 切換分支（也可用 `:titlebar.branches`）：有載入 picker 時列在 picker 裡，否則列在彈出視窗裡 |
 | `auto-save.mlisp` | | `init.mlisp` 不會載入：離開視窗時把有修改的檔案照原樣存檔，不排版；`:auto-save.toggle` 關掉或再打開 |
 | `make.mlisp` | `:make` | `init.mlisp` 不會載入：建置專案，並把建置指出的位置變成 `]q` 走的那份清單；`:make.output` 顯示建置的完整輸出（見下文） |
 
 有了 `which-key.mlisp`，輸入到一半的命令（`g`、`space`、`d g`）在 300 毫秒（`which-key-delay`）內沒有新輸入時，會在視窗底部列出接下來可以按的鍵，在編輯器和面板中都一樣，按 escape 則放棄該命令。只作為較長綁定開頭的按鍵，會顯示以它開頭的綁定數量，或顯示一個名稱：`(which-key/which-key-name "<Space>g" "git")`。它會把 `key-timeout` 設為 `nil`：`space` 不會在一秒後自行向右移動，而是等待下一個按鍵。`(which-key/which-key-help-key 'tree "?")` 讓 `?` 在某個按鍵表中立即列出其中所有按鍵，接著按下的鍵就照它在那裡的綁定執行；`init.mlisp` 在 oil 清單的按鍵都綁好之後，以 `g ?` 替它這樣設定，因為之後才綁的鍵不會出現在清單上。
 
 有了 `picker.mlisp`，`gr` 會列出參照讓你選擇，`space s` 會列出檔案中的符號，`space c i` 和 `space c o` 會列出呼叫函式的地方和它呼叫的函式，`gd`、`gy` 和 `gi` 找到不只一個位置時也會列出來；沒有它時，它們都會直接跳到第一個。參照，以及其他會留成清單的位置（見[按鍵](keys.zh-TW.md)），在 picker 裡就是那份清單：選了其中一個之後，`]q` 從它接著走。`space x` 重新列出清單的位置，選在上次去的那一個。`space X` 把所有檔案的診斷變成那份清單，錯誤排在前面。在 picker 裡按 `ctrl-q`，會把畫面上的列變成那份清單，並前往選著的那一列；每一列都必須是一個位置，像 `space /` 找到的行那樣。
+
+在 picker 裡打的字會篩選列。一列的名稱或它後面的灰色文字裡，只要依序含有打的那些字母，就會留下，最符合的排在前面；但名稱裡原樣含有打的字的列，排在其他列之前。用空白分開的每個字都要找得到。打大寫字母時，列裡也必須是大寫；小寫字母則大小寫都符合。`space /` 和 `space S` 不是用字母篩選：每次打的字變了，它們就重新問搜尋或語言伺服器。還沒打字時，`space f` 先列出其他分頁的檔案，上一個用的在最上面。
+
+`space :`（`⌘⇧P`）列出所有命令，但不含 vim 引擎自己的（那些列在 `:help`）。每一列有命令的名稱、它的自我描述、命令列認得它的最短名稱，以及它的按鍵。打的字母會在名稱和自我描述裡找。`enter` 執行該命令。命令列會替它補完引數的命令（例如 `:e` 的檔案），則改成放到命令列上，讓你接著打引數。
+
+`space ,` 列出視窗的每個分頁，所有窗格的都有。上一個用的分頁排第一，正在編輯的分頁排最後，所以打開後直接按 `enter` 就和 `ctrl-^` 一樣，而且可以跨窗格。有未寫入變更的分頁，名稱前面有 `●`。
+
+`space '` 把 picker 開成收起時的樣子：同一個來源、打過的字和選著的列。每個專案各有一份。檔案、命令和分頁會重新讀取；搜尋找到的結果照原樣顯示，再打字時才重新找。專案的清單不會被回去。
+
+同時載入 `titlebar.mlisp` 時，分支也列在 picker 裡（`:titlebar.branches`、`:picker.branches`，或點擊分支）：最近有 commit 的分支排第一，目前所在的分支排最後，前面有 `●`。
+
+picker 從中挑選的東西，這裡稱為來源：檔案、命令和分頁各是一個來源。程式可以用 `picker-source` 加入自己的來源：
+
+```lisp
+(import picker :only (picker-source))
+
+(picker-source 'notes
+  :description "Open one of my notes"
+  :placeholder "Open note…"
+  :load (fn (give)
+          (give (map (fn (entry)
+                       (list :label (get entry :name) :detail "notes"
+                             :path (get entry :path)))
+                     (list-dir (path-join (project-root) "notes"))))))
+```
+
+這會定義命令 `picker.notes`，可以綁到按鍵上。一列是 `(:label :detail ...)`：名稱，和它後面的灰色文字。來源可以在列裡放其他的值，`:confirm` 收到的列會帶著它們。和既有來源同名的來源會取代它。
+
+| 選項 | 說明 |
+| --- | --- |
+| `:load` | `(fn (give) ...)`，picker 開啟時呼叫。它以所有的列呼叫 `(give rows)`，可以馬上，也可以晚一點，picker 再依打的字篩選。`(give rows true)` 是先交出一批列來顯示，其餘的還在找。`:selected` 為 true 的列，在還沒打字前是選著的 |
+| `:search` | `(fn (query give) ...)`，每次打的字改變時呼叫：它交出符合那段文字的列。一個來源只能有 `:load` 或 `:search` 其中之一 |
+| `:min-query` | 至少要打幾個字元才會呼叫 `:search`（0） |
+| `:match` | `(fn (query given limit) ...)`，給想自己把 `:load` 交出的東西變成列的來源。這時 `:load` 交出的不一定要是列：檔案的來源交的是路徑，只把最符合的做成列 |
+| `:confirm` | `(fn (row) ...)`：在一列上按 `enter` 時做的事，在 picker 收起之後呼叫。沒有它時，有 `:index` 的列會前往位置清單的那個位置，有 `:project` 的列會開啟那個專案，有 `:path` 的列會開啟那個檔案並移到它的 `:line` 和 `:col` |
+| `:description` | 命令 `picker.<名稱>` 的自我描述 |
+| `:placeholder` | 輸入框為空時顯示的文字 |
+| `:order` | `'place-first` 把灰色文字放在名稱前面，像搜尋那樣 |
+| `:keep` | 設為 `false` 時，`space '` 不會回到這個來源 |
+
+picker 收起之後，或開在別的來源上之後才交出的列，會被丟掉。這個 module 也匯出這些名稱：
+
+| 名稱 | 說明 |
+| --- | --- |
+| `(picker-open name)` | 把 picker 開在某個來源上，和 `picker.<名稱>` 一樣 |
+| `(picker-close)` | 收起 picker |
+| `(picker-item)` | 選著的那一列 |
+| `(picker-items)` | 畫面上的列 |
+| `(picker-query)` | 打的字 |
+| `(picker-source-name)` | picker 目前所在來源的名稱 |
+| `picker-limit` | picker 篩選之後最多顯示幾列（500） |
+
+來源自己的按鍵綁在 picker 的表上，而它的命令要先看 `(picker-source-name)`，因為這個按鍵在每個來源都有效：
+
+```lisp
+(defcommand "user.note-delete" "Delete the note selected"
+  (fn ()
+    (when (= (picker/picker-source-name) 'notes)
+      (delete-file (get (picker/picker-item) :path)))))
+(bind 'picker "<C-d>" "user.note-delete")
+```
+
+在 macOS 上，picker 的輸入框自己會用掉 `ctrl-a` 和 `ctrl-e`（移到文字的開頭和結尾），所以來源的按鍵要用別的。
 
 有了 `make.mlisp`，`:make` 會用 `sh` 在專案的目錄和環境裡執行 `make/command`（一開始是 `"make"`）。`:make cargo clippy` 只在這一次改跑後面的指令。建置執行時不會顯示任何東西。建置結束後，輸出中每一行只要寫了專案裡的一個檔案和行號，就是一個位置：`路徑:行` 或 `路徑:行:欄`（gcc、clang、go、rustc 的寫法），以及 `路徑(行,欄)`（tsc 的寫法）。這些位置是名為 `errors` 的清單，游標會去第一個。下一次建置之後，如果建置還是指出游標原本所在的位置，游標就留在那裡。`:make.output` 在分頁中顯示完整的輸出。`make/patterns` 是一串正規表示式，用來在一行裡找出位置：工具用別的寫法時，可以加一個自己的。設定指令的方式：
 

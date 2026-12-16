@@ -97,7 +97,7 @@
 
 `rows` 只繪製可見範圍內的列，而這些列必須等高。它的函式會以清單中的一個值被呼叫；若函式接受第二個引數，還會傳入該值在清單中的位置。`:reveal` 指定要保持在可見範圍內的列，`:top` 指定要位於頂端的列：兩者任一改變時，清單就會捲動。
 
-`input` 自行保存它的文字。`:placeholder` 在內容為空時顯示，`:on-change` 在每次輸入時以文字被呼叫，`:on-submit` 則在按下 enter 時被呼叫。`(input-text panel name)` 讀取文字，`(set-input panel name text)` 寫入文字。
+`input` 自行保存它的文字。`:placeholder` 在內容為空時顯示，`:on-change` 在每次輸入時以文字被呼叫，`:on-submit` 則在按下 enter 時被呼叫。`(input-text panel name)` 讀取文字，`(set-input panel name text)` 寫入文字。`set-input` 不會呼叫 `:on-change`。這兩個函式都是在按鍵之後稍晚才被呼叫，拿到的是那時輸入框裡的文字：如果程式在這之間設定了文字，它們拿到的就是程式設定的文字。
 
 `markdown` 的高度與它顯示的內容相同，除非給它 `:scroll true`：此時它的高度由樣式決定（`:grow true` 或 `height`），放不下的部分可以捲動。
 
@@ -114,7 +114,7 @@
 (bind 'notes "q" "user.close-notes")
 ```
 
-`:contexts` 指定其他的表，最具體的放在最前面：可以是一個清單，或回傳清單的函式，適用於按鍵依顯示內容而定的面板。插件畫面的是 `(fn () (list (str "plugins." plugins-tab) "plugins"))`。查完這些表之後，除了彈出視窗以外的面板都會再查 `panel`，這是所有面板共用的表：範例按鍵在那裡把 `:` 綁到 `workspace.command_line`，它會開啟正在編輯的窗格的命令列。面板的輸入框持有鍵盤時，會打出字元的按鍵不查 `panel`，所以在輸入框中打的 `:` 會留在輸入框裡。沒有任何表認得的按鍵會交給面板的輸入框。開著輸入法（例如中文或日文）時，輸入框持有鍵盤期間打的字母，macOS 會先交給輸入框，任何表都看不到：有輸入框的面板，按鍵最好用 ctrl 鍵，或不會打出字的鍵（`<Up>`）。像 `<C-w>h` 這種以 ctrl 鍵開頭、要再等下一個鍵的組合仍然會送到表：在它按完之前，面板會把鍵盤從輸入框拿回來。輸入法正在組字時（文字有底線），所有按鍵都歸輸入法，ctrl 鍵也是。
+`:contexts` 指定其他的表，最具體的放在最前面：可以是一個清單，或回傳清單的函式，適用於按鍵依顯示內容而定的面板。插件畫面的是 `(fn () (list (str "plugins." plugins-tab) "plugins"))`。查完這些表之後，除了彈出視窗以外的面板都會再查 `panel`，這是所有面板共用的表：範例按鍵在那裡把 `:` 綁到 `workspace.command_line`，它會開啟正在編輯的窗格的命令列（`(run "workspace.command_line" "e ")` 開啟時命令列上已經有 `e `）。面板的輸入框持有鍵盤時，會打出字元的按鍵不查 `panel`，所以在輸入框中打的 `:` 會留在輸入框裡。沒有任何表認得的按鍵會交給面板的輸入框。開著輸入法（例如中文或日文）時，輸入框持有鍵盤期間打的字母，macOS 會先交給輸入框，任何表都看不到：有輸入框的面板，按鍵最好用 ctrl 鍵，或不會打出字的鍵（`<Up>`）。像 `<C-w>h` 這種以 ctrl 鍵開頭、要再等下一個鍵的組合仍然會送到表：在它按完之前，面板會把鍵盤從輸入框拿回來。輸入法正在組字時（文字有底線），所有按鍵都歸輸入法，ctrl 鍵也是。
 
 ### 分頁中的面板
 
@@ -201,7 +201,7 @@
 | `(regex-replace pattern text replacement)` | 取代每個符合項，`$1` 與 `${name}` 代表群組 |
 | `(spawn program arguments dir function)` | 在 `dir`（`nil` 表示專案目錄）中、以專案環境執行程式；函式會收到 `(:status :out :err)` 和 `nil`，或 `nil` 和無法執行的原因 |
 | `(walk-files function)` | 專案的每個檔案，以相對於根目錄的路徑表示 |
-| `(fuzzy query list limit)` | 幾個字母所能代表的文字，最佳者優先 |
+| `(fuzzy query list limit [fields])` | 幾個字母所能代表的文字，最佳者優先，以路徑的方式比對。給了 `fields`（一個名稱或一串名稱）時，`list` 是像 `(:label "a" :detail "b")` 這樣的列，回傳的是在那些名稱後面的值裡依序含有這些字母的列。最符合的排在前面，一樣符合的維持原本的順序。query 裡用空白分開的每個字都要找得到，大寫字母只符合大寫字母。沒有 query 時，照原樣回傳前 `limit` 個 |
 | `(grep query limit function)` | 符合的行：`((:path :file :line :col :text)...)` |
 | `(workspace-symbols query limit function)` | 執行中的語言伺服器找到的專案符號，格式同 `grep` 的位置，`:text` 是種類和名稱 |
 | `(structural-search pattern language limit [replacement] function)` | 結構符合 pattern 的程式碼，格式同 `grep` 的位置，另有 `:end-line :end-col :match :captures`，給了 replacement 時還有 `:replacement`：見[依結構找程式碼](#依結構找程式碼) |
@@ -209,6 +209,9 @@
 | `(structural-replace pattern replacement language [places] function)` | 把每個符合處換成 replacement，或只換 `places` 中的那些，在分頁裡和磁碟上：`(:changes :files :skipped)` |
 | `(git what arguments... function)` | 存放庫：見 `crates/med/src/host.rs` |
 | `(bindings table [keys])` | 在模式或面板的表中，可接在 `keys` 之後的按鍵 |
+| `(commands)` | 每個命令：`((:name :description :ex :keys :argument :engine)...)`，見[正在輸入的按鍵](#正在輸入的按鍵) |
+| `(tabs)` | 視窗的每個分頁：`((:pane :tab :shown :focused :path :file :scratch :terminal :panel :title :modified :used)...)`，見[正在編輯的檔案](#正在編輯的檔案) |
+| `(show-tab pane tab)` | 讓窗格顯示它的某個分頁，並把鍵盤焦點給它；回傳有沒有這個分頁 |
 | `(after milliseconds function)` | 在那麼多毫秒後呼叫，並回傳一個計時器，可用 `(cancel timer)` 取消 |
 | `(add-hook name function)` | 某事發生時呼叫 |
 
@@ -265,6 +268,8 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | `:awaiting` | 當下一個按鍵不經查找而照原樣取用時（在 `"`、`f` 或 `r`、`di`、`m`、`s` 之後），為 `'register`、`'char`、`'text-object`、`'mark` 或 `'flash` |
 
 `(bindings table keys)` 依按鍵記法的順序列出可以接續的內容，每項為 `(:key :keys :command :description :to :prefix)`：該按鍵（`"f"`）與包含它的完整按鍵（`"<Space>f"`）、它們綁定的命令及其自我描述（vim 引擎自己的命令只有名稱，所以為 `nil`），或者它們所代表的按鍵（`:to`），以及是否有更長的綁定從那裡繼續。不給 keys 時，會列出每個綁定的第一個按鍵。`app` 表無法列出。
+
+`(commands)` 則是反過來，從命令查它的按鍵。它列出每個命令：先是 `run` 和命令列可以執行的，依名稱排序，然後是 vim 引擎自己的。每項為 `(:name :description :ex :keys :argument :engine)`。`:ex` 是命令列認得它的各個名稱，最短的在前（`("w" "write")`）。`:keys` 是綁定到它的每個按鍵，每個是 `(:table "normal" :keys "<Space>w")`，涵蓋各模式的表、分頁的表、面板的表與 `app`。命令列會替它補完引數時（例如 `:e` 之後的檔案），`:argument` 是 `'file` 或 `'command`，否則為 `nil`。vim 引擎自己的命令 `:engine` 為 true：它們只能由按鍵執行，也沒有描述。這和 `:help` 顯示的是同一份資料，`picker.mlisp` 用它列出命令，讓人打幾個字母選一個來執行。
 
 ```lisp
 (def timer nil)
@@ -334,12 +339,16 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 (forget-undo)                                ; 清除顯示中分頁的復原紀錄，例如它改顯示別的內容時
 (panes)                                      ; ((:focused true :scratch "notes" :path nil :terminal nil :panel nil)...)
 (scratch-tabs)                               ; 每個這樣的分頁，不論是否顯示：((:name "notes" :modified false :text "one\ntwo\n")...)
+(tabs)                                       ; 每個分頁，不論種類：((:pane 0 :tab 0 :shown true :focused true :scratch "notes" :title "notes" :used 0 ...)...)
+(show-tab 1 0)                               ; 第二個窗格顯示它的第一個分頁，鍵盤焦點也過去
 (with-pane 1 (fn () (scratch-name)))         ; 在第二個窗格中，按鍵焦點不動
 ```
 
 給了函式時，`:w` 會以該分頁的文字呼叫它，如同一個命令（`:w!` 時可用 `command-bang`），而文字會維持未儲存，直到程式再次給分頁設定文字。沒給函式時，分頁中沒有會遺失的東西，也沒有可寫入的地方。在那裡 `(current-file)` 為 `nil`，而 `:w name` 會把分頁變成檔案，同時不再使用該分頁自己的按鍵。[`examples/dired.mlisp`](../examples/dired.mlisp) 在這樣的分頁中列出目錄，對檔案做 Emacs 的 dired 會做的事，並依照寫入的內容重新命名檔案。
 
 一個分頁只存在於一個窗格中，所以一個檔案只有一個緩衝區：開啟另一個窗格已有的分頁（`open-scratch`、`open-file`、`:e`）會把它移過來，原本的窗格則顯示它之前的那個分頁。`(panes)` 從左上角開始說明每個窗格顯示什麼，`(with-pane n f)` 則把第 `n` 個窗格（從 0 開始）當作正在編輯的窗格來呼叫 `f`，而按鍵焦點維持原處：dired 用它重新讀取每個顯示中的清單。`f` 在那裡做的改變不會通知 hook：`cursor-moved` 的 hook 可以在另一個窗格畫東西，而不會再觸發自己。
+
+`(tabs)` 列出視窗的每個分頁，從左上角的窗格開始，一個窗格接一個窗格，每項為 `(:pane :tab :shown :focused :path :file :scratch :terminal :panel :title :modified :used)`。`:pane` 是它所在窗格的編號（和 `with-pane` 的算法相同），`:tab` 是它在那個窗格裡的編號，都從 0 開始。`:shown` 是它的窗格是否正顯示它，`:focused` 是它是否為正在編輯的分頁。`:path` 是檔案的完整路徑，`:file` 是從專案根目錄算起的路徑；`:scratch`、`:terminal` 和 `:panel` 與 `(panes)` 的相同。`:title` 是分頁上顯示的名稱。`:used` 是分頁依上次取得鍵盤焦點的先後排出的順序：正在編輯的分頁是 0，前一個是 1，依此類推。從來沒有取得過鍵盤焦點的分頁排在其他分頁之後，依分頁的順序。程式在 `with-pane` 裡顯示的分頁不算用過。這個順序不會存進 session。`(show-tab pane tab)` 用同樣的編號讓那個窗格顯示那個分頁，並把鍵盤焦點給它；沒有這個分頁時回傳 `false`。
 
 ### 以文字呈現的版面
 

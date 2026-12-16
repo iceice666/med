@@ -95,7 +95,7 @@ med 寫檔案時要嘛整份寫完、要嘛完全不寫，檔案不會只寫到�
 | `vim.mlisp` | 各模式的 vim 按鍵，以及 nvim-surround 風格的 `ys` / `ds` / `cs` |
 | `keys.mlisp` | LSP 按鍵（`gd`、`gr`、`K`）、位置清單（`]q`、`[q`）、分頁、窗格、flash 風格跳躍、`space` leader 鍵、`⌘` 快捷鍵 |
 | `oil.mlisp` | 把目錄當成緩衝區來編輯，如同 oil.nvim（`space e`、`space -`） |
-| `picker.mlisp` | 模糊檔案搜尋、專案搜尋、專案符號、最近的專案與位置清單（`space f`、`space /`、`space S`、`space p`、`space x`） |
+| `picker.mlisp` | 模糊檔案搜尋、專案搜尋、專案符號、最近的專案、位置清單、所有命令與分頁（`space f`、`space /`、`space S`、`space p`、`space x`、`space :`、`space ,`）；其他程式可以加入自己的來源 |
 | `structural.mlisp` | 像 IntelliJ IDEA 那樣的 structural search and replace：依結構找程式碼（`space R`） |
 | `git.mlisp` | 把 repository 呈現為一個文字分頁，每個動作一個按鍵（`space g`） |
 | `plugins.mlisp` | 查看、更新與尋找插件的畫面（`space P`） |

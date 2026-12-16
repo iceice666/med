@@ -194,7 +194,9 @@ changes.
 An `input` keeps its own text. `:placeholder` is shown while it is empty,
 `:on-change` is called with the text whenever something is typed, and
 `:on-submit` on enter. `(input-text panel name)` reads it and `(set-input
-panel name text)` writes it.
+panel name text)` writes it. `set-input` does not call `:on-change`. Both
+functions are called a moment after the key, with the text the input has
+then: if a program has set the text since, they get the text it set.
 
 `markdown` is as tall as what it shows, unless it is given `:scroll true`:
 then it is as tall as its styles make it (`:grow true`, or a `height`) and
@@ -230,7 +232,8 @@ that gives one, for a panel whose keys depend on what it is showing. The
 plugins screen's is `(fn () (list (str "plugins." plugins-tab) "plugins"))`. After
 them every panel but a popup looks in `panel`, a table they all share: the
 example keys bind `:` there to `workspace.command_line`, which opens the
-command line of the pane being edited. A key that types a character skips
+command line of the pane being edited (`(run "workspace.command_line"
+"e ")` opens it with `e ` on the line to start with). A key that types a character skips
 `panel` while the panel's input has the keyboard, so an input keeps the `:`
 typed in it. A key that no table knows goes on to the panel's input. With
 an input method on (for Chinese or Japanese, say), macOS gives a letter typed while the input has
@@ -383,7 +386,7 @@ at once.
 | `(regex-replace pattern text replacement)` | every match replaced, `$1` and `${name}` being a group's |
 | `(spawn program arguments dir function)` | runs a program, in `dir` or the project for `nil`, in the project's environment; the function gets `(:status :out :err)` and `nil`, or `nil` and why it could not be run |
 | `(walk-files function)` | every file of the project, as paths from its root |
-| `(fuzzy query list limit)` | the texts a few letters mean, best first |
+| `(fuzzy query list limit [fields])` | the texts a few letters mean, best first, matched as paths. With `fields`, a name or a list of names, `list` is rows such as `(:label "a" :detail "b")`, and the rows are given that have the letters, in that order, in the values after those names. The best are first, and rows that fit as well keep their order. Each word of the query must be found, and a capital letter fits only a capital letter. With no query, the first `limit` are given as they are |
 | `(grep query limit function)` | matching lines: `((:path :file :line :col :text)...)` |
 | `(workspace-symbols query limit function)` | the symbols of the project the language servers running find, as `grep`'s places with the kind and name as `:text` |
 | `(structural-search pattern language limit [replacement] function)` | code that has the pattern's shape, as `grep`'s places with `:end-line :end-col :match :captures`, and `:replacement` given one: see [Code by its shape](#code-by-its-shape) |
@@ -391,6 +394,9 @@ at once.
 | `(structural-replace pattern replacement language [places] function)` | every match made the replacement, or the ones of `places`, in the tabs and on disk: `(:changes :files :skipped)` |
 | `(git what arguments... function)` | the repository: see `crates/med/src/host.rs` |
 | `(bindings table [keys])` | the keys that can come after `keys` in a mode's table or a panel's |
+| `(commands)` | every command: `((:name :description :ex :keys :argument :engine)...)`, see [The keys being typed](#the-keys-being-typed) |
+| `(tabs)` | every tab of the window: `((:pane :tab :shown :focused :path :file :scratch :terminal :panel :title :modified :used)...)`, see [The file being edited](#the-file-being-edited) |
+| `(show-tab pane tab)` | makes a pane show one of its tabs, and gives it the keys; whether there is such a tab |
 | `(after milliseconds function)` | a call that long from now, and a timer for `(cancel timer)` to call it off |
 | `(add-hook name function)` | a call when something happens |
 
@@ -514,6 +520,19 @@ commands, which have only their names), or else the keys they stand for
 (`:to`), and whether longer bindings go on from there. With no keys it
 lists the first key of every binding. The `app` table cannot be listed.
 
+`(commands)` goes the other way, from the commands to their keys. It
+lists every command: first those that `run` and the command line can
+run, in the order of their names, then the vim engine's own. Each is
+`(:name :description :ex :keys :argument :engine)`. `:ex` is the names
+the command line knows the command by, the shortest first (`("w"
+"write")`). `:keys` is every key bound to it, each `(:table "normal"
+:keys "<Space>w")`, in the modes' tables, the tabs', the panels' and
+`app`. `:argument` is `'file` or `'command` if the command line
+completes an argument after it, as a file after `:e`, or else `nil`.
+`:engine` is true for the vim engine's own commands, which only keys
+run and which have no description. This is what `:help` shows, and
+`picker.mlisp` lists it to run a command chosen by a few letters.
+
 ```lisp
 (def timer nil)
 (add-hook 'keys-pending
@@ -593,6 +612,8 @@ own:
 (forget-undo)                                ; nothing in the tab up to undo, as for another text
 (panes)                                      ; ((:focused true :scratch "notes" :path nil :terminal nil :panel nil)...)
 (scratch-tabs)                               ; every such tab, shown or not: ((:name "notes" :modified false :text "one\ntwo\n")...)
+(tabs)                                       ; every tab of any kind: ((:pane 0 :tab 0 :shown true :focused true :scratch "notes" :title "notes" :used 0 ...)...)
+(show-tab 1 0)                               ; the second pane shows its first tab, and has the keys
 (with-pane 1 (fn () (scratch-name)))         ; in the second pane, the keys staying
 ```
 
@@ -612,6 +633,22 @@ from the top left, and `(with-pane n f)` calls `f` with the `n`th of them
 reads every listing up again with it. What `f` changes there is not
 told to the hooks: a `cursor-moved` hook can draw in another pane
 without setting itself off again.
+
+`(tabs)` lists every tab of the window, pane by pane from the top left,
+each `(:pane :tab :shown :focused :path :file :scratch :terminal :panel
+:title :modified :used)`. `:pane` is the number of its pane, as
+`with-pane` counts them, and `:tab` its number in that pane, both from 0.
+`:shown` is whether its pane shows it, and `:focused` whether it is the
+tab being edited. `:path` is the whole path of its file and `:file` the
+path from the project's root; `:scratch`, `:terminal` and `:panel` are as
+in `(panes)`. `:title` is what the tab is called. `:used` puts the tabs
+in the order they last had the keys: 0 for the tab being edited, 1 for
+the tab before it, and so on. The tabs that never had the keys come
+after the others, in the order of the tabs. A tab that a program shows
+inside `with-pane` is not counted as used. The order is not kept in the
+session. `(show-tab pane tab)` makes that pane show that tab, by the
+same numbers, and gives it the keys; it gives `false` if there is no
+such tab.
 
 ### A layout as text
 

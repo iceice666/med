@@ -157,7 +157,7 @@ from a checkout as they are, not installed.
 | `vim.mlisp` | vim keys in every mode, plus nvim-surround-style `ys` / `ds` / `cs` |
 | `keys.mlisp` | LSP keys (`gd`, `gr`, `K`), the list of places (`]q`, `[q`), tabs, panes, flash-style jumps, `space` leader keys, `⌘` shortcuts |
 | `oil.mlisp` | directories as buffers to edit, as oil.nvim (`space e`, `space -`) |
-| `picker.mlisp` | fuzzy file finder, project search, project symbols, recent projects and the list of places (`space f`, `space /`, `space S`, `space p`, `space x`) |
+| `picker.mlisp` | fuzzy file finder, project search, project symbols, recent projects, the list of places, every command and the tabs (`space f`, `space /`, `space S`, `space p`, `space x`, `space :`, `space ,`); other programs add what it picks from |
 | `structural.mlisp` | structural search and replace, as IntelliJ IDEA has it: code found by its shape (`space R`) |
 | `git.mlisp` | the repository as a tab of text, a key for each thing to do (`space g`) |
 | `plugins.mlisp` | a screen to see, update and find plugins (`space P`) |

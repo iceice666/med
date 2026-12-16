@@ -36,6 +36,9 @@ commands and its keys:
 | | `space /` / `⌘⇧F` | search in project |
 | | `space S` / `⌘T` | find a symbol of the project, as the language servers running know them |
 | | `space p` / `⌘⌥O` | open a project opened before, in a window of its own |
+| | `space :` / `⌘⇧P` | every command, with what it does, its name on the command line and its keys, to run one |
+| | `space ,` | the tabs of the window, the one used last first, to go to one |
+| | `space '` | the picker again, as it was when it was put away |
 | | `space x` | the places of the list that `]q` goes through, to choose one |
 | | `space X` | what the language servers say of every file, as that list, the errors first |
 | | `ctrl-q` | in the picker: make the rows on show that list, and go to the selected row |
@@ -57,7 +60,7 @@ commands and its keys:
 | | `+` `-` / `0` / `1` | in a picture's tab: zoom / fit to the tab / as large as it is; `h` `j` `k` `l`, the arrows, the trackpad or a drag move a zoomed picture; `t` opens the file as text, `q` closes; `:e` of a picture opens it there too |
 | `statusline.mlisp` | | the status bar, as a layout to change: the one the window draws without it |
 | `titlebar.mlisp` | | the title bar: what is being edited, the project's directory (a click switches project) and its branch |
-| | click the branch | switch branch (also `:titlebar.branches`) |
+| | click the branch | switch branch (also `:titlebar.branches`): in the picker if it is loaded, or else in a popup |
 | `auto-save.mlisp` | | not loaded by `init.mlisp`: saves the files with changes on leaving the window, as they are, not formatted; `:auto-save.toggle` turns it off and on |
 | `make.mlisp` | `:make` | not loaded by `init.mlisp`: builds the project, and makes the places the build names the list that `]q` goes through; `:make.output` shows all the build said (below) |
 
@@ -84,6 +87,103 @@ again, with the place gone to last selected. `space X` makes the list
 the diagnostics of every file, the errors first. `ctrl-q` in the picker
 makes the rows on show the list, and goes to the selected row; each row
 must be a place, as the lines that `space /` finds are.
+
+What is typed in the picker narrows the rows. A row stays if it has the
+letters typed, in that order, in its name or in the grey text after it,
+and the rows that fit best come first; but the rows with what is typed,
+as it is, in the name come before the others. Each word typed must be
+found. A capital letter typed must be a capital letter in the row; a
+small letter fits both. `space /` and `space S` do not narrow by
+letters: they ask the
+search, or the language servers, again each time what is typed changes.
+Before anything is typed, `space f` lists the files of the other tabs
+first, the one used last at the top.
+
+`space :` (`⌘⇧P`) lists every command but the vim engine's own, which
+`:help` lists. A row has the command's name, what the command says of
+itself, the shortest name the command line knows it by, and its keys.
+The letters typed are looked for in the name and in what the command
+says of itself. `enter` runs the command. A command whose argument the
+command line completes, as the file of `:e`, is put on the command line
+instead, for the argument to be typed.
+
+`space ,` lists every tab of the window, in every pane. The tab used
+before this one is first and the tab being edited is last, so `enter`
+at once does what `ctrl-^` does, and across panes. A tab with changes
+that are not written has `●` before its name.
+
+`space '` opens the picker as it was when it was put away: what it
+picked from, the text typed and the row selected. Each project has its
+own. The files, the commands and the tabs are read again; what a search
+found is shown as it was, and looked for again once something is typed.
+The list of projects is never gone back to.
+
+With `titlebar.mlisp` loaded as well, the branches are in the picker
+(`:titlebar.branches`, `:picker.branches`, or a click on the branch):
+the branch committed to last is first, and the branch checked out is
+last, after `●`.
+
+What the picker picks from is called a source here: the files, the
+commands and the tabs are each a source. A program adds its own with
+`picker-source`:
+
+```lisp
+(import picker :only (picker-source))
+
+(picker-source 'notes
+  :description "Open one of my notes"
+  :placeholder "Open note…"
+  :load (fn (give)
+          (give (map (fn (entry)
+                       (list :label (get entry :name) :detail "notes"
+                             :path (get entry :path)))
+                     (list-dir (path-join (project-root) "notes"))))))
+```
+
+This makes the command `picker.notes`, to bind a key to. A row is
+`(:label :detail ...)`: the name, and the grey text after it. A source
+can put other values in a row, and `:confirm` gets the row with them. A
+source with the name of another takes its place.
+
+| Option | Is |
+| --- | --- |
+| `:load` | `(fn (give) ...)`, called when the picker opens. It calls `(give rows)`, at once or later, with every row there is, and the picker narrows them by what is typed. `(give rows true)` gives rows to show while the rest are still looked for. A row with `:selected` true is the row selected until something is typed |
+| `:search` | `(fn (query give) ...)`, called each time what is typed changes: it gives the rows for that text. A source has `:load` or `:search`, and not both |
+| `:min-query` | how many characters must be typed before `:search` is called (0) |
+| `:match` | `(fn (query given limit) ...)`, for a source that makes the rows from what `:load` gave itself. `:load` can then give something that is not rows: the files give paths, and only the best are made into rows |
+| `:confirm` | `(fn (row) ...)`: what `enter` on a row does, after the picker is put away. Without it, a row with `:index` goes to that place of the list of places, a row with `:project` opens that project, and a row with `:path` opens that file at its `:line` and `:col` |
+| `:description` | what the command `picker.<name>` says of itself |
+| `:placeholder` | the text in the input while it is empty |
+| `:order` | `'place-first` puts the grey text before the name, as the search has it |
+| `:keep` | `false` for a source that `space '` does not go back to |
+
+Rows given after the picker was put away, or after it opened on another
+source, are dropped. The module exports these too:
+
+| Name | Is |
+| --- | --- |
+| `(picker-open name)` | opens the picker on a source, as `picker.<name>` does |
+| `(picker-close)` | puts the picker away |
+| `(picker-item)` | the row selected |
+| `(picker-items)` | the rows on show |
+| `(picker-query)` | the text typed |
+| `(picker-source-name)` | the name of the source the picker is on |
+| `picker-limit` | the most rows the picker shows after it narrows them (500) |
+
+A source's own key is bound in the picker's table, and its command looks
+at `(picker-source-name)`, as the key is there for every source:
+
+```lisp
+(defcommand "user.note-delete" "Delete the note selected"
+  (fn ()
+    (when (= (picker/picker-source-name) 'notes)
+      (delete-file (get (picker/picker-item) :path)))))
+(bind 'picker "<C-d>" "user.note-delete")
+```
+
+On macOS the picker's input takes `ctrl-a` and `ctrl-e` itself, to go
+to the start and the end of the text, so a key of a source must be
+another one.
 
 With `make.mlisp`, `:make` runs `make/command` (`"make"` at the start)
 with `sh`, in the project's directory and its environment. `:make cargo
