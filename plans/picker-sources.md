@@ -37,7 +37,7 @@
 - 所有視窗共用一個直譯器，所以 picker 記的東西要照 `(project-root)` 分開；現在 `picker-files-root` 和 `picker-root` 是這樣做的。
 - 面板的按鍵有兩個已知的限制（之前在 GUI 裡看到的，M1 要再確認一次）：有輸入欄的面板收不到 `ctrl-a` `c` `e` `f` `h` `v` `x` `y` `z`，輸入欄自己用掉了；開著輸入法時，字母先給輸入法。所以 picker 的新按鍵只能用這幾個以外的 ctrl 鍵。
 - 已經用掉的 leader 鍵：`space f` `/` `S` `p` `space`（picker），`a` `b` `d` `e` `g` `i` `l` `m` `q` `r` `s` `t` `w` `-` `.` `=` `P` `R`，以及 `c` 和 `h` 開頭的。`location-list.md` 訂了 `x` 和 `X`。`,` `:` `'` 還沒有人用。
-- `tests.rs` 裡沒有專門測 picker 的測試，只有 `the_examples_load_together`（`tests.rs:6474`）。
+- `tests.rs` 裡 `finds_files_and_searches_the_project` 測了檔案、搜尋、符號和 `locations` hook 的清單，`a_click_on_the_title_switches_project` 測了專案的清單；它們直接讀 picker 內部的名稱（`picker-items`、`picker-query`、`picker-mode`）。草案原本寫「沒有測試」，是錯的。
 
 ## 3. 設計決定
 
@@ -66,7 +66,8 @@
 | --- | --- |
 | `:description` | 指令 `picker.<名稱>` 的說明。登記時就用 `defcommand` 定義這個指令 |
 | `:placeholder` | 輸入欄空的時候顯示的字 |
-| `:load` | `(fn (give) ...)`：開的時候呼叫一次，用 `(give items)` 交出全部的列，可以晚一點才交（`walk-files`、`git`）。之後 picker 自己照打的字比對（D2） |
+| `:load` | `(fn (give) ...)`：開的時候呼叫一次，用 `(give items)` 交出全部的列，可以晚一點才交（`walk-files`、`git`）。之後 picker 自己照打的字比對（D2）。`(give items true)` 是先交一批、後面還有（檔案的來源先交上一次的清單），這時還是顯示「searching…」 |
+| `:match` | `(fn (query given limit) ...)`：來源自己把 `:load` 交的東西照打的字變成列。給了它，`:load` 交的就不一定要是列。檔案的來源用它：交的是一串路徑，用比對路徑的 `fuzzy` 挑出最好的幾個之後才做成列，不用把每個檔案都先做成列 |
 | `:search` | `(fn (query give) ...)`：每次打的字變了就呼叫，來源自己找（`grep`、`workspace-symbols`）。跟 `:load` 只能有一個 |
 | `:min-query` | 打的字比這個短就不找，預設 0；搜尋是 2 |
 | `:confirm` | `(fn (item) ...)`：選了之後做什麼。沒有的話照列的欄位：有 `:index` 就 `(location-go index)`，有 `:project` 就 `open-project`，有 `:path` 就 `open-file` |
@@ -87,6 +88,7 @@
 | `(picker-items)` | 畫面上的列 |
 | `(picker-query)` | 打的字 |
 | `(picker-close)` | 關掉 |
+| `(picker-source-name)` | 現在的來源的名稱 |
 | `picker-limit` | 照舊 |
 
 來源自己的鍵用 `(bind 'picker "<C-q>" "user.something")` 綁在 picker 的表上，指令裡用 `(picker-source-name)` 看現在是不是自己的來源。
@@ -190,7 +192,7 @@
 
 ## 6. Milestones
 
-- [ ] **M1 來源的登記**：先寫測試 3，再做 D1，把五個現有的來源改寫。行為不變。測試 3、4、5、6、15。
+- [x] **M1 來源的登記**：先寫測試 3，再做 D1，把五個現有的來源改寫。行為不變。測試 3、4、5、6、15。做的時候多了這幾件事：測試 3 原本就有（見 §2），只把它們讀的內部名稱換成 `(picker-items)`、`(picker-query)`、`(picker-source-name)`；D1 多了 `:match` 和 `(give items true)`；`locations` hook 的清單現在是名稱為 `locations` 的來源，所以已經有 `picker.locations` 這個指令（重新打開上一次列出的位置），`location-list.md` 的 M3 只要換它的 `:load`；沒有 `:description` 的來源，指令的說明是「Pick from 名稱」；`:load` 和 `:search` 都沒有或都有是錯誤。`:load` 的來源在 M2 之前還是照舊看 `:label` 或 `:detail` 裡有沒有那段字，測試 4 的「模糊比對」到 M2 才成立。`:keep` 還沒用到（M2）。
 - [ ] **M2 模糊比對和回到上一次**：D2、D4。測試 1、2、13。
 - [ ] **M3 命令面板**：`(commands)` 和 `picker.commands`。測試 7、8。
 - [ ] **M4 分頁**：「最近用過」、`(tabs)`、`(show-tab)`、`picker.tabs`、檔案的最近用過。測試 9、10、11、12。
