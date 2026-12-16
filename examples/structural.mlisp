@@ -104,8 +104,8 @@
 (defn structural-toggle-all ()
   (if structural-off
       (set! structural-off nil)
-      (let ((index 0) (all nil))
-        (while (< index (length structural-items))
+      (let ((index 0) (count (length structural-items)) (all nil))
+        (while (< index count)
           (set! all (cons index all))
           (set! index (+ index 1)))
         (set! structural-off all))))
@@ -126,10 +126,11 @@
 
 (defn structural-replace-checked ()
   (let ((index 0) (checked nil))
-    (while (< index (length structural-items))
-      (when (structural-checked? index)
-        (set! checked (cons (nth index structural-items) checked)))
-      (set! index (+ index 1)))
+    (map (fn (item)
+           (when (structural-checked? index)
+             (set! checked (cons item checked)))
+           (set! index (+ index 1)))
+         structural-items)
     (cond
       ((not (structural-replacing?))
        (message "Type a replacement first: tab goes to it"))

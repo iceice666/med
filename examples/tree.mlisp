@@ -67,13 +67,18 @@
 ; The rows for a directory: what is in it, and under each unfolded
 ; directory what is in that.
 (defn tree-rows (dir depth)
+  (reverse (tree-rows-onto nil dir depth)))
+
+; The rows for `dir` in front of `rows`, the last first: each is put on
+; in front, not copied onto the end.
+(defn tree-rows-onto (rows dir depth)
   (reduce
     (fn (rows entry)
-      (append rows
-              (list (append entry (list :depth depth)))
-              (when (and (get entry :dir) (member? (get entry :path) tree-open))
-                (tree-rows (get entry :path) (+ depth 1)))))
-    nil
+      (let ((rows (cons (append entry (list :depth depth)) rows)))
+        (if (and (get entry :dir) (member? (get entry :path) tree-open))
+            (tree-rows-onto rows (get entry :path) (+ depth 1))
+            rows)))
+    rows
     (list-dir dir)))
 
 (defn tree-entry ()

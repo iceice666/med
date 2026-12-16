@@ -503,9 +503,11 @@
     (map (fn (entry)
            (if (> (length (first entry)) 1)
                (let ((name (first (first entry))))
-                 (unless (member? name dirs) (set! dirs (append dirs (list name)))))
-               (set! files (append files (list entry)))))
+                 (unless (member? name dirs) (set! dirs (cons name dirs))))
+               (set! files (cons entry files))))
          entries)
+    (set! dirs (reverse dirs))
+    (set! files (reverse files))
     (append
       (apply append
         (map (fn (name)
@@ -794,7 +796,11 @@
         (new 0)
         (at 0)
         (from nil)
+        ; The lines taken out and put in since the last pair, gathered
+        ; the last first.
         (pair (fn ()
+                (set! removed (reverse removed))
+                (set! added (reverse added))
                 (while (or removed added)
                   (let ((o (first removed))
                         (n (first added)))
@@ -821,10 +827,10 @@
               (set! hunk (cons (list :kind 'hunk :text line) hunk)))
              ((or (nil? from) (= line "") (starts-with? line "\\")) nil)
              ((starts-with? line "-")
-              (set! removed (append removed (list (list old (git-unmarked line) at))))
+              (set! removed (cons (list old (git-unmarked line) at) removed))
               (set! old (+ old 1)))
              ((starts-with? line "+")
-              (set! added (append added (list (list new (git-unmarked line) at))))
+              (set! added (cons (list new (git-unmarked line) at) added))
               (set! new (+ new 1)))
              (true
               (pair)
@@ -869,8 +875,9 @@
         (old-colors (colors olds))
         (new-colors (colors news))
         (width (length (str (reduce max 1 (map first (append olds news))))))
-        (o -1)
-        (n -1))
+        ; The colors of the lines not yet in a row.
+        (old-left old-colors)
+        (new-left new-colors))
     (grid :columns (list width '(grow 1) 1 width '(grow 1)) :gap 1
       (map (fn (row)
              (let ((kind (get row :kind))
@@ -878,19 +885,21 @@
                    (new (get row :new))
                    (item (item-of row))
                    (key (when item (git-item-key item)))
-                   (words (when (= kind 'changed) (diff-words (nth 1 old) (nth 1 new)))))
-               (when old (set! o (+ o 1)))
-               (when new (set! n (+ n 1)))
+                   (words (when (= kind 'changed) (diff-words (nth 1 old) (nth 1 new))))
+                   (old-color (when old (first old-left)))
+                   (new-color (when new (first new-left))))
+               (when old (set! old-left (rest old-left)))
+               (when new (set! new-left (rest new-left)))
                (if (= kind 'hunk)
                    (grid-row :item item :key key
                      (text "") (text (get row :text) :color 'info :clip true)
                      (text "") (text "") (text ""))
                    (grid-row :item item :key key
                      (git-split-number old width)
-                     (git-split-side old kind 'old (when old (nth o old-colors)) (first words))
+                     (git-split-side old kind 'old old-color (first words))
                      (text "│" :color 'border)
                      (git-split-number new width)
-                     (git-split-side new kind 'new (when new (nth n new-colors)) (nth 1 words))))))
+                     (git-split-side new kind 'new new-color (nth 1 words))))))
            rows))))
 
 ; A file's diff side by side, its lines things s u x act on as they do

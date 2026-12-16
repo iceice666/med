@@ -10648,6 +10648,44 @@ fn a_listing_goes_down_and_up_in_its_own_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_listing_goes_between_directories_and_marks_a_count(cx: &mut TestAppContext) {
+    let project = Project::new(&[
+        ("a.txt", "a\n"),
+        ("d1/x", "x\n"),
+        ("d2/x", "x\n"),
+        ("d3/x", "x\n"),
+    ]);
+    let (ws, cx) = open_with(&[DIRED], &project, &["a.txt"], cx);
+    let dir = format!("\"{}\"", project.0.display());
+    cx.simulate_keystrokes("space -");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "d1/\nd2/\nd3/\na.txt\n");
+    assert_eq!(cursor(&ws, cx), (4, 1));
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        eval_here(&ws, &format!("(run \"dired.{command}\")"), cx);
+        cursor(&ws, cx).0
+    };
+
+    // The directory before, and after; none past the last or the first.
+    assert_eq!(run("prev_dir", cx), 3);
+    assert_eq!(run("prev_dir", cx), 2);
+    assert_eq!(run("next_dir", cx), 3);
+    assert_eq!(run("next_dir", cx), 3);
+    assert_eq!(message(&ws, cx), "No more directories");
+    cx.simulate_keystrokes("g g");
+    assert_eq!(run("prev_dir", cx), 1);
+
+    // A count marks as many lines, and stops at the last.
+    cx.simulate_keystrokes("j 2 m");
+    let marked = format!("(dired-names (dired-marked {dir} \"*\"))");
+    assert_eq!(lisp(&marked, cx), r#"("d2" "d3")"#);
+    assert_eq!(cursor(&ws, cx), (4, 1));
+    cx.simulate_keystrokes("g g 9 m");
+    assert_eq!(lisp(&marked, cx), r#"("d1" "d2" "d3" "a.txt")"#);
+    assert_eq!(cursor(&ws, cx), (4, 1));
+}
+
+#[gpui::test]
 fn a_listing_marks_files_and_does_things_to_them(cx: &mut TestAppContext) {
     let project = Project::new(&[
         ("a.txt", "a\n"),
