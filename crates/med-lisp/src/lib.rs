@@ -43,5 +43,6 @@ mod tests;
 pub use eval::{Call, Header, Interp, Lambda, ModuleLoader};
 pub use reader::read;
 pub use value::{
-    Arity, Error, ErrorKind, ListIter, Native, NativeFn, Pair, Result, Span, Symbol, Value,
+    Arity, Error, ErrorData, ErrorKind, ListIter, Native, NativeFn, Pair, Result, Span, Symbol,
+    Value,
 };

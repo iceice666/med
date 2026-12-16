@@ -491,7 +491,7 @@ fn file(lisp: &mut Interp, origin: &str, source: &str) -> Value {
 fn run(lisp: &mut Interp, source: &str) -> String {
     match lisp.eval_str(source, &mut ()) {
         Ok(value) => value.to_string(),
-        Err(error) => error.message,
+        Err(error) => error.into_data().message,
     }
 }
 

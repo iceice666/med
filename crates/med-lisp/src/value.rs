@@ -34,8 +34,13 @@ pub enum ErrorKind {
     Raised,
 }
 
+/// What went wrong, kept in a box: a result is passed up every level of
+/// the evaluator, and is only as large as the larger of its two sides.
+#[derive(Clone, PartialEq)]
+pub struct Error(Box<ErrorData>);
+
 #[derive(Clone, Debug, PartialEq)]
-pub struct Error {
+pub struct ErrorData {
     pub kind: ErrorKind,
     pub message: String,
     /// The innermost form the error happened in, when that is known.
@@ -51,14 +56,40 @@ const MAX_TRACE: usize = 16;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+impl std::ops::Deref for Error {
+    type Target = ErrorData;
+
+    fn deref(&self) -> &ErrorData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Error {
+    fn deref_mut(&mut self) -> &mut ErrorData {
+        &mut self.0
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 impl Error {
+    /// What is in the box, to take parts of.
+    pub fn into_data(self) -> ErrorData {
+        *self.0
+    }
+
+    #[cold]
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(ErrorData {
             kind,
             message: message.into(),
             span: None,
             trace: Vec::new(),
-        }
+        }))
     }
 
     /// The error came up through the form at `span`: it happened there, if

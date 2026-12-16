@@ -501,7 +501,7 @@ fn rollback_jobs(name: &str, cx: &App) -> Result<(Vec<Job>, Vec<String>), String
             notes.push(format!("{} has no commit to go back to", entry.name));
             continue;
         };
-        let kind = spec::kind(&entry.source).map_err(|error| error.message)?;
+        let kind = spec::kind(&entry.source).map_err(|error| error.into_data().message)?;
         let (Some(url), Some(repo_dir)) =
             (store::url(&kind, &github), store::repo_dir(&store, &kind))
         else {

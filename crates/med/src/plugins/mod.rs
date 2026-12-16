@@ -448,7 +448,7 @@ fn require(call: &mut Call<'_>, needed: &str, by: &Spec) -> Result<(), String> {
         if let Some(git_ref) = required_ref(needed, by, cx) {
             args.extend([Value::keyword("ref"), Value::from(git_ref.as_str())]);
         }
-        use_plugin(call, &args).map_err(|error| error.message)?;
+        use_plugin(call, &args).map_err(|error| error.into_data().message)?;
         let cx = app(call).map_err(|error| error.to_string())?;
         if let Some(at) = used(cx) {
             cx.global_mut::<Script>().plugins[at].implicit = true;
@@ -462,7 +462,7 @@ fn require(call: &mut Call<'_>, needed: &str, by: &Spec) -> Result<(), String> {
     let plugin = &cx.global::<Script>().plugins[at];
     if plugin.put_off.is_some() {
         let name = plugin.name.clone();
-        load_put_off(call, &name).map_err(|error| error.message)?;
+        load_put_off(call, &name).map_err(|error| error.into_data().message)?;
         let cx = app(call).map_err(|error| error.to_string())?;
         at = used(cx).ok_or("which is not there")?;
     }
