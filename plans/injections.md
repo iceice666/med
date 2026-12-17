@@ -239,7 +239,28 @@ pub fn language_at(&self, byte: usize) -> Option<&'static LangInfo>;
     - 兩個 pattern 找到同一段文字時，留下開頭在前面的那一個。
   - 還沒做：在 GUI 裡看（M5）。沒有正式量速度（M2）；debug 版粗略看了一下，`docs/keys.md` 每打一個字多大約 1ms，大部分是對整棵樹跑 injections query。
   - 發現的事：med 自己的文件有 73 個 ` ```lisp ` 區塊，但 med 沒有叫 `lisp` 的語言（只有 `mlisp`），所以這些區塊現在還是沒有顏色。要不要把 `lisp` 當成 `mlisp` 還沒決定。
-- [ ] **M2 增量和上限**：D4、D5，以及 D5 說的量測，把數字記在這份文件裡。測試 7、9。
+- [x] **M2 增量和上限**：D4、D5，以及 D5 說的量測，把數字記在這份文件裡。測試 7、9。（2026-12-17 完成）
+  - 量測（`cargo test -p med --lib measure_layers -- --ignored --nocapture`，dev profile：med 是 `opt-level = 1`，tree-sitter 和文法是 2；M 系列的 Mac）。每個位置連打 200 個字，取 `update` 的中位數；「沒有」是同一個檔案不找內嵌：
+
+    | 檔案 | layer | 在段落裡打字 | 沒有 | 在程式碼裡打字 | 沒有 |
+    | --- | --- | --- | --- | --- | --- |
+    | `README.md`（262 行） | 6 | 82µs | 77µs | 85µs | 78µs |
+    | `CHANGELOG.md`（362 行） | 0 | 40µs | 35µs | | |
+    | `docs/lisp.md`（868 行） | 1 | 277µs | 269µs | 262µs | 252µs |
+    | 一萬行、500 個 Rust 區塊 | 500 | 437µs | 308µs | 422µs | 307µs |
+    | 12052 行、600 個區塊（超過上限） | 512 | 463µs | 357µs | 492µs | 351µs |
+
+    多出來的時間：med 自己的檔案 10µs 以內，一萬行的 0.13ms，都在 1ms 的目標裡。
+  - 跟上面寫的不一樣的地方：
+    - **D4 第 2 步只對有變的地方跑 query**，不是整棵樹。先照計畫做了整棵樹的版本來量：一萬行的檔案每個字多 17ms，`CHANGELOG.md`（沒有任何 layer）也多 0.3ms，所以直接做了。「有變的地方」是 `old.changed_ranges(new)` 加上每個 edit 的範圍，前後各多一個 byte。新的樹和舊的樹（已經 `tree.edit` 過）都對這些地方跑一次 query：舊的樹找到的 match 的 layer 不留，新的樹找到的是新的 layer，其他的 layer 原封不動。這樣不用知道一個 match 的根節點在哪裡。
+    - **沒被編輯碰到、範圍也沒變的 layer 不重新解析**，直接用 `tree.edit` 移過的樹。被碰到的用舊的樹增量解析。「碰到」是 edit 在 layer 的內容節點裡面或貼著它。
+    - **`Layer` 多了 `pattern`、`content`、`touched`**：哪個 pattern 找到的、內容節點的範圍（用來認出舊的樹裡的同一個 match）、有沒有被編輯碰到。
+    - **兩個例外要對整棵樹重跑**，各用一個旗標記著：`whole` 是兩個 pattern 找到同一段文字的時候（留哪一個要看全部的 match）；`cut` 是超過 512 個的時候（最後一個 layer 之後還有什麼不知道）。`cut` 的時候，如果有變的地方加上留下來的還是有 512 個、而且都不比原本最後一個 layer 後面，就不用重跑；所以超過上限的檔案平常打字也是快的（上表最後一列），只有 layer 變少時才重跑一次。
+    - **上限裡的「層數 3」還沒有**：M1、M2 只有一層，M3 做多層時加。「一個 layer 的大小」算的是內容節點的大小。
+  - 發現的事：
+    - 在 Rust 裡把一個關鍵字打壞（`fn` 變成 `fxn`），13 行的程式碼每個字要 1.1ms。一個單獨的 13 行 `.rs` 檔案也是 1.1ms，所以這是 Rust 文法錯誤復原的時間，不是 layer 多出來的。
+    - 上表的「最多」（沒有列出來）在一萬行的檔案是 33ms，有沒有 layer 都一樣：是建好之後第一次增量解析主要的樹。
+  - 測試：`layers_follow_edits`（測試 7，每一步都跟從頭建的比）、`layers_are_as_new_after_many_edits`（300 次隨機的小編輯，Markdown 和 HTML 各一次，每一步都比）、`one_text_has_one_layer`（`whole`）、`layers_have_their_limits`（測試 9，加上超過上限時的編輯）。
 - [ ] **M3 combined 和多層**：Markdown 的 inline、開頭的 YAML/TOML、HTML 區塊再往下。開 svelte、astro、php。測試 3、4、5。
 - [ ] **M4 其他用途**：D6 全部。測試 11–15、18、19、20、22。
 - [ ] **M5 其他語言、選項、文件**：D7 剩下的語言一個一個決定（Q2）；`injections` 選項；`docs/` 和 README 的兩個語言版本；§5 最後一段的 GUI 實測。測試 16、21。
