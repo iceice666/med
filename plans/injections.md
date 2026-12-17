@@ -228,7 +228,17 @@ pub fn language_at(&self, byte: usize) -> Option<&'static LangInfo>;
 
 ## 6. Milestones
 
-- [ ] **M1 找出內嵌並上色**：`Grammar.injections`、`Layer`、D2（不含 combined 和多層）、D3。只開 markdown 和 html。編輯之後先整個重做 layer（不增量）。測試 1、2、6、8、10、17。做完這一步，Markdown 的程式碼區塊和 HTML 的 script、style 就有顏色了。
+- [x] **M1 找出內嵌並上色**：`Grammar.injections`、`Layer`、D2（不含 combined 和多層）、D3。只開 markdown 和 html。編輯之後先整個重做 layer（不增量）。測試 1、2、6、8、10、17。做完這一步，Markdown 的程式碼區塊和 HTML 的 script、style 就有顏色了。（2026-12-17 完成）
+  - 跟上面寫的不一樣的地方：
+    - **挖掉的只有有名稱的子節點**（D2 的 `include-children`）。Markdown 的文法把程式碼內容裡的每個標點都當成一個沒有名稱的子節點，全部挖掉的話 Rust 會被切成碎片、解析不出來。有名稱的子節點是引言和清單裡每一行開頭的 `block_continuation`，這個才要挖掉。Neovim 也是這樣做。挖完之後相鄰的範圍接成一段。
+    - **`Grammar` 不放在 `Arc` 裡**，載入一次就一直留著（`&'static Grammar`）。`Layer` 沒有自己的 `parser`，`Syntax` 有一個給所有 layer 共用的；`Layer` 也還沒有 `parent`（多層是 M3）。`Layer.lang` 和 `language_at` 給的都不是 `Option`：M1 的 layer 一定是 med 認得的語言，M3 加 `markdown_inline` 時再改。
+    - **`names` 的編號**：`Layer.base` 記這個文法的名稱在 `names` 裡從哪裡開始。一個文法用過之後，它的名稱就一直留在 `names` 裡（區塊刪掉也不拿掉），所以編號不會變。
+    - **測試 6**：程式碼區塊裡沒有 Rust capture 的地方，最上面的是 Markdown 自己的 `@none`（蓋在 `text.literal` 上面），所以編輯器裡是一般文字的顏色，跟以前一樣。測試確認的是順序：`text.literal`、`none`、`keyword`。
+    - **語言名稱**：`deflanguage` 定義的語言還找不到。它們存在 `lsp_config` 的 global 裡，`Syntax` 拿不到；之後要有人把查名稱的函式傳進來。D2 的第 5 步（直接問 `LanguageRegistry`）留到 M3。語言名稱的 64 byte 上限已經有了（讀 `@injection.language` 的文字時）。
+    - **順便就有的**：Markdown 開頭的 YAML（`---`）、TOML（`+++`）和 HTML 區塊不是 combined，所以現在就有 layer 和顏色（用暫時的測試看過），但還沒有留下來的測試（測試 4、5 在 M3）。HTML 區塊裡的 `<script>` 還沒有（多層）。
+    - 兩個 pattern 找到同一段文字時，留下開頭在前面的那一個。
+  - 還沒做：在 GUI 裡看（M5）。沒有正式量速度（M2）；debug 版粗略看了一下，`docs/keys.md` 每打一個字多大約 1ms，大部分是對整棵樹跑 injections query。
+  - 發現的事：med 自己的文件有 73 個 ` ```lisp ` 區塊，但 med 沒有叫 `lisp` 的語言（只有 `mlisp`），所以這些區塊現在還是沒有顏色。要不要把 `lisp` 當成 `mlisp` 還沒決定。
 - [ ] **M2 增量和上限**：D4、D5，以及 D5 說的量測，把數字記在這份文件裡。測試 7、9。
 - [ ] **M3 combined 和多層**：Markdown 的 inline、開頭的 YAML/TOML、HTML 區塊再往下。開 svelte、astro、php。測試 3、4、5。
 - [ ] **M4 其他用途**：D6 全部。測試 11–15、18、19、20、22。
