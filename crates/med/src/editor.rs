@@ -543,6 +543,14 @@ enum Offer {
 /// What the answer that is none of those a server offered is called.
 const NO_ANSWER: &str = "None of these";
 
+/// A title as one row of the [`ActionMenu`] shows it: on one line, with
+/// each run of whitespace, line breaks too, made one space. A title may
+/// have line breaks in it, as rust-analyzer's do for what rustc says to
+/// put in, which ends in one.
+fn one_line(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The signature of what is being called, with the argument the cursor
 /// is at.
 /// Why the signature of what is called is asked for.
@@ -7995,7 +8003,7 @@ impl Editor {
                         .text_color(theme.muted_foreground)
                         .child(number),
                 )
-                .child(div().whitespace_nowrap().child(title))
+                .child(div().whitespace_nowrap().child(one_line(&title)))
         });
         Some(
             deferred(
@@ -8835,7 +8843,8 @@ pub(crate) fn register(commands: &mut Commands) {
 mod tests {
     use super::{
         Buffer, Diag, Fold, Related, apply_edits, completion_deprecated, completion_doc,
-        expand_tabs, hovers_markdown, insert_labels, insert_texts, on_cells, whitespace_columns,
+        expand_tabs, hovers_markdown, insert_labels, insert_texts, on_cells, one_line,
+        whitespace_columns,
     };
     use gpui::{point, px};
     use lsp_types as lsp;
@@ -8858,6 +8867,20 @@ mod tests {
         let both = [edit(1, 1, "-"), edit(1, 1, "-")];
         assert_eq!(apply_edits(&mut buf, &both, 0).0, 2);
         assert_eq!(buf.text(), "a--b\n");
+    }
+
+    #[test]
+    fn a_menu_row_shows_its_title_on_one_line() {
+        // As rust-analyzer puts what rustc says to put in.
+        let title = "consider importing this enum: `use crate::ast::Expr;\n\n`";
+        assert_eq!(
+            one_line(title),
+            "consider importing this enum: `use crate::ast::Expr; `"
+        );
+        assert_eq!(
+            one_line("Change visibility to pub(crate)"),
+            "Change visibility to pub(crate)"
+        );
     }
 
     #[test]
