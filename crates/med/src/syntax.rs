@@ -10,7 +10,7 @@ use ropey::Rope;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 pub struct LangInfo {
@@ -284,34 +284,204 @@ pub fn lang_for_path(path: &Path) -> Option<&'static LangInfo> {
 struct Grammar {
     language: tree_sitter::Language,
     query: Query,
+    /// Where text of this language has code of another language in it.
+    injections: Option<Injections>,
+}
+
+/// The grammars whose injection queries are used: the code in a Markdown
+/// file's fenced blocks, the scripts and styles of an HTML file.
+const INJECTING: &[&str] = &["markdown", "html"];
+
+/// A grammar's injection query, as tree-sitter's own highlighter reads
+/// one: a pattern captures the text that is of another language as
+/// `@injection.content`, and names the language with a capture,
+/// `@injection.language`, or a property, `(#set! injection.language "x")`.
+struct Injections {
+    query: Query,
+    /// The capture that is the text of the other language.
+    content: u32,
+    /// The capture whose text names the language.
+    language: Option<u32>,
+    patterns: Vec<Pattern>,
+}
+
+/// What a pattern of an injection query sets with `#set!`.
+struct Pattern {
+    language: Option<String>,
+    /// Everything the pattern finds is parsed as one text. Not done yet:
+    /// such a pattern is passed over.
+    combined: bool,
+    /// The children of the content are of the other language too.
+    include_children: bool,
+}
+
+impl Injections {
+    fn new(language: &tree_sitter::Language, source: &str) -> Option<Self> {
+        if source.trim().is_empty() {
+            return None;
+        }
+        let query = Query::new(language, source).ok()?;
+        let content = query.capture_index_for_name("injection.content")?;
+        let patterns = (0..query.pattern_count())
+            .map(|pattern| {
+                let set = |key: &str| {
+                    (query.property_settings(pattern).iter()).find(|property| &*property.key == key)
+                };
+                Pattern {
+                    language: set("injection.language")
+                        .and_then(|property| property.value.as_deref())
+                        .map(str::to_string),
+                    combined: set("injection.combined").is_some(),
+                    include_children: set("injection.include-children").is_some(),
+                }
+            })
+            .collect();
+        Some(Self {
+            content,
+            language: query.capture_index_for_name("injection.language"),
+            patterns,
+            query,
+        })
+    }
 }
 
 fn load_grammar(name: &str) -> Option<Grammar> {
-    let (language, highlights) = match own_grammar(name) {
-        Some((language, highlights)) => (language, highlights.to_string()),
+    let (language, highlights, injections) = match own_grammar(name) {
+        Some((language, highlights)) => (language, highlights.to_string(), String::new()),
         None => {
             let config = LanguageRegistry::singleton().language(name)?;
-            (config.language?, config.highlights.to_string())
+            let (highlights, injections) = (&config.highlights, &config.injections);
+            (
+                config.language?,
+                highlights.to_string(),
+                injections.to_string(),
+            )
         }
     };
     let query = Query::new(&language, &highlights).ok()?;
-    Some(Grammar { language, query })
+    let injections = (INJECTING.contains(&name))
+        .then(|| Injections::new(&language, &injections))
+        .flatten();
+    Some(Grammar {
+        language,
+        query,
+        injections,
+    })
 }
 
-/// Compiled grammars are shared between every buffer of a language.
-fn grammar(name: &'static str) -> Option<Arc<Grammar>> {
-    type Cache = Mutex<HashMap<&'static str, Option<Arc<Grammar>>>>;
+/// Compiled grammars are shared between every buffer of a language, and
+/// kept for as long as med runs.
+fn grammar(name: &'static str) -> Option<&'static Grammar> {
+    type Cache = Mutex<HashMap<&'static str, Option<&'static Grammar>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    cache
-        .entry(name)
-        .or_insert_with(|| load_grammar(name).map(Arc::new))
-        .clone()
+    *cache.entry(name).or_insert_with(|| {
+        let grammar = load_grammar(name)?;
+        Some(&*Box::leak(Box::new(grammar)))
+    })
+}
+
+/// The language a name in the text means, as the word after the fence of
+/// a Markdown code block: a language's name, an extension of its files,
+/// or another name it goes by. `None` for one med has no grammar for.
+fn injected_lang(name: &str) -> Option<&'static LangInfo> {
+    const OTHER_NAMES: &[(&str, &str)] = &[
+        ("shell", "bash"),
+        ("zsh", "bash"),
+        ("console", "bash"),
+        ("c++", "cpp"),
+        ("jsonc", "json"),
+        ("golang", "go"),
+    ];
+    let name = name
+        .trim()
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .next()?
+        .to_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    let other = OTHER_NAMES.iter().find(|(other, _)| *other == name);
+    lang_named(&name)
+        .or_else(|| lang_for_path(Path::new(&format!("x.{name}"))))
+        .or_else(|| lang_named(other?.1))
+}
+
+/// The parts of `node` that are the text of an injected language: all of
+/// it, or what is between its named children. Markdown's grammar has a
+/// child with no name for each punctuation mark in a code block, and
+/// those are code; its named children are what starts a line of a block
+/// in a quote or a list.
+fn content_ranges(node: Node, include_children: bool) -> Vec<tree_sitter::Range> {
+    let mut ranges: Vec<tree_sitter::Range> = Vec::new();
+    let mut start = (node.start_byte(), node.start_position());
+    let mut part = |start: (usize, Point), end: (usize, Point)| {
+        if end.0 <= start.0 {
+            return;
+        }
+        // A child with no text in it parts nothing.
+        match ranges.last_mut() {
+            Some(last) if last.end_byte == start.0 => {
+                last.end_byte = end.0;
+                last.end_point = end.1;
+            }
+            _ => ranges.push(tree_sitter::Range {
+                start_byte: start.0,
+                end_byte: end.0,
+                start_point: start.1,
+                end_point: end.1,
+            }),
+        }
+    };
+    if !include_children {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            part(start, (child.start_byte(), child.start_position()));
+            start = (child.end_byte(), child.end_position());
+        }
+    }
+    part(start, (node.end_byte(), node.end_position()));
+    ranges
+}
+
+/// Text of another language inside a buffer's, with a tree of its own.
+struct Layer {
+    grammar: &'static Grammar,
+    lang: &'static LangInfo,
+    tree: Tree,
+    /// The parts of the buffer it is, in order.
+    ranges: Vec<tree_sitter::Range>,
+    /// How many layers it is inside: 0 for one in the buffer's language.
+    depth: u8,
+    /// Where the names of its grammar's captures start in
+    /// [`Syntax::capture_names`].
+    base: u32,
+}
+
+impl Layer {
+    fn start(&self) -> usize {
+        self.ranges.first().map_or(0, |range| range.start_byte)
+    }
+
+    fn end(&self) -> usize {
+        self.ranges.last().map_or(0, |range| range.end_byte)
+    }
+
+    fn contains(&self, byte: usize) -> bool {
+        (self.ranges.iter()).any(|range| (range.start_byte..range.end_byte).contains(&byte))
+    }
 }
 
 /// The grammar of one of med's languages, to parse with.
 pub(crate) fn language(lang: &'static LangInfo) -> Option<tree_sitter::Language> {
     grammar(lang.grammar).map(|grammar| grammar.language.clone())
+}
+
+/// The text of `range`, if it is no longer than a language's name can be.
+fn short_text(rope: &Rope, range: Range<usize>) -> Option<String> {
+    let len = rope.len_bytes();
+    let range = range.start.min(len)..range.end.min(len);
+    (range.len() <= 64).then(|| rope.byte_slice(range).to_string())
 }
 
 struct RopeProvider<'a>(&'a Rope);
@@ -358,7 +528,8 @@ pub struct Capture {
 
 /// A buffer's syntax tree, kept in sync edit by edit.
 pub struct Syntax {
-    grammar: Arc<Grammar>,
+    lang: &'static LangInfo,
+    grammar: &'static Grammar,
     parser: Parser,
     tree: Option<Tree>,
     /// The buffer version the tree is of.
@@ -366,6 +537,16 @@ pub struct Syntax {
     /// The tree was parsed anew since the last [`Syntax::update`], so the
     /// edits that one is given are no longer edits to this tree.
     reparsed: bool,
+    /// The code of other languages in the text, in the order of where
+    /// each starts.
+    layers: Vec<Layer>,
+    /// Parses the layers.
+    layer_parser: Parser,
+    /// The names of the captures of every grammar in use, one grammar
+    /// after another: the buffer's own first.
+    names: Vec<&'static str>,
+    /// Where each grammar's names start in `names`.
+    bases: Vec<(&'static Grammar, u32)>,
 }
 
 /// What a text object or a motion can ask the tree for.
@@ -500,13 +681,114 @@ impl Syntax {
         let mut parser = Parser::new();
         parser.set_language(&grammar.language).ok()?;
         let tree = parse(&mut parser, buf.rope(), None);
-        Some(Self {
+        let mut syntax = Self {
+            lang,
             grammar,
             parser,
             tree,
             version: buf.version(),
             reparsed: false,
-        })
+            layers: Vec::new(),
+            layer_parser: Parser::new(),
+            names: grammar.query.capture_names().to_vec(),
+            bases: vec![(grammar, 0)],
+        };
+        syntax.find_layers(buf);
+        Some(syntax)
+    }
+
+    /// Where the names of `grammar`'s captures start in `names`: at its
+    /// end, the first time a grammar is used.
+    fn base_of(&mut self, grammar: &'static Grammar) -> u32 {
+        let known = (self.bases.iter()).find(|(known, _)| std::ptr::eq(*known, grammar));
+        if let Some((_, base)) = known {
+            return *base;
+        }
+        let base = self.names.len() as u32;
+        self.names.extend(grammar.query.capture_names());
+        self.bases.push((grammar, base));
+        base
+    }
+
+    /// Find the code of other languages in the tree as it is now, and
+    /// parse each: the layers, anew.
+    fn find_layers(&mut self, buf: &Buffer) {
+        self.layers.clear();
+        let (Some(tree), Some(injections)) = (&self.tree, &self.grammar.injections) else {
+            return;
+        };
+        let rope = buf.rope();
+        let mut found: Vec<(&'static LangInfo, Vec<tree_sitter::Range>)> = Vec::new();
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&injections.query, tree.root_node(), RopeProvider(rope));
+        while let Some(m) = matches.next() {
+            let pattern = &injections.patterns[m.pattern_index];
+            if pattern.combined {
+                continue;
+            }
+            let mut content = None;
+            let mut name = pattern.language.clone();
+            for capture in m.captures {
+                if capture.index == injections.content {
+                    content = Some(capture.node);
+                } else if Some(capture.index) == injections.language {
+                    name = short_text(rope, capture.node.byte_range());
+                }
+            }
+            let (Some(content), Some(name)) = (content, name) else {
+                continue;
+            };
+            let Some(lang) = injected_lang(&name) else {
+                continue;
+            };
+            let ranges = content_ranges(content, pattern.include_children);
+            if !ranges.is_empty() {
+                found.push((lang, ranges));
+            }
+        }
+        drop(matches);
+        // Two patterns can find the same text: the first found has it.
+        found.sort_by_key(|(_, ranges)| ranges[0].start_byte);
+        let mut end = 0;
+        found.retain(|(_, ranges)| {
+            let apart = ranges[0].start_byte >= end;
+            if apart {
+                end = ranges[ranges.len() - 1].end_byte;
+            }
+            apart
+        });
+        for (lang, ranges) in found {
+            let Some(grammar) = grammar(lang.grammar) else {
+                continue;
+            };
+            let parser = &mut self.layer_parser;
+            if parser.set_language(&grammar.language).is_err()
+                || parser.set_included_ranges(&ranges).is_err()
+            {
+                continue;
+            }
+            let Some(tree) = parse(parser, rope, None) else {
+                continue;
+            };
+            let base = self.base_of(grammar);
+            self.layers.push(Layer {
+                grammar,
+                lang,
+                tree,
+                ranges,
+                depth: 0,
+                base,
+            });
+        }
+    }
+
+    /// The language of the text at `byte`: that of the code it is in, if
+    /// it is in code of another language than the buffer's.
+    pub fn language_at(&self, byte: usize) -> &'static LangInfo {
+        (self.layers.iter().rev())
+            .filter(|layer| layer.contains(byte))
+            .max_by_key(|layer| layer.depth)
+            .map_or(self.lang, |layer| layer.lang)
     }
 
     /// Have the tree be of the text as it is now. Between two
@@ -517,6 +799,7 @@ impl Syntax {
             self.tree = parse(&mut self.parser, buf.rope(), None);
             self.version = buf.version();
             self.reparsed = true;
+            self.find_layers(buf);
         }
     }
 
@@ -542,43 +825,91 @@ impl Syntax {
             }
         }
         self.tree = parse(&mut self.parser, buf.rope(), self.tree.as_ref());
+        self.find_layers(buf);
     }
 
-    /// Names of the query's captures, indexed by [`Capture::index`].
+    /// Names of the captures, indexed by [`Capture::index`]: those of the
+    /// buffer's grammar, then those of each grammar that code in the
+    /// text has been of.
     pub fn capture_names(&self) -> &[&str] {
-        self.grammar.query.capture_names()
+        &self.names
     }
 
     /// Captures intersecting `range` (bytes), in paint order: a later capture
-    /// overrides an earlier one where they overlap.
+    /// overrides an earlier one where they overlap. Those of code in
+    /// another language come after those of the text the code is in.
     pub fn captures(&self, buf: &Buffer, range: Range<usize>) -> Vec<Capture> {
         let Some(tree) = &self.tree else {
             return Vec::new();
         };
-        let query = &self.grammar.query;
+        /// A capture and what it is sorted by: how deep its tree is, and
+        /// the pattern that found it.
+        struct Found {
+            depth: u8,
+            range: Range<usize>,
+            pattern: usize,
+            index: u32,
+        }
+        let rope = buf.rope();
+        let mut found: Vec<Found> = Vec::new();
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(range.clone());
-        let mut found: Vec<(Range<usize>, usize, u32)> = Vec::new();
-        let mut matches = cursor.matches(query, tree.root_node(), RopeProvider(buf.rope()));
+        let within = |r: &Range<usize>| r.start < range.end && r.end > range.start && !r.is_empty();
+        let query = &self.grammar.query;
+        let mut matches = cursor.matches(query, tree.root_node(), RopeProvider(rope));
         while let Some(m) = matches.next() {
             for capture in m.captures {
                 let r = capture.node.byte_range();
-                if r.start < range.end && r.end > range.start && !r.is_empty() {
-                    found.push((r, m.pattern_index, capture.index));
+                if within(&r) {
+                    found.push(Found {
+                        depth: 0,
+                        range: r,
+                        pattern: m.pattern_index,
+                        index: capture.index,
+                    });
+                }
+            }
+        }
+        drop(matches);
+        for layer in &self.layers {
+            if layer.start() >= range.end || layer.end() <= range.start {
+                continue;
+            }
+            let query = &layer.grammar.query;
+            let mut matches = cursor.matches(query, layer.tree.root_node(), RopeProvider(rope));
+            while let Some(m) = matches.next() {
+                for capture in m.captures {
+                    let node = capture.node.byte_range();
+                    // A node that goes over text between two parts of
+                    // the layer is the layer's only in those parts.
+                    for part in &layer.ranges {
+                        let r = node.start.max(part.start_byte)..node.end.min(part.end_byte);
+                        if r.start < r.end && within(&r) {
+                            found.push(Found {
+                                depth: layer.depth + 1,
+                                range: r,
+                                pattern: m.pattern_index,
+                                index: layer.base + capture.index,
+                            });
+                        }
+                    }
                 }
             }
         }
         // Outer nodes first so inner ones paint over them; for the very same
         // node the earliest pattern in the query wins, so it goes last.
         found.sort_by(|a, b| {
-            a.0.start
-                .cmp(&b.0.start)
-                .then(b.0.end.cmp(&a.0.end))
-                .then(b.1.cmp(&a.1))
+            (a.depth.cmp(&b.depth))
+                .then(a.range.start.cmp(&b.range.start))
+                .then(b.range.end.cmp(&a.range.end))
+                .then(b.pattern.cmp(&a.pattern))
         });
         found
             .into_iter()
-            .map(|(range, _, index)| Capture { range, index })
+            .map(|found| Capture {
+                range: found.range,
+                index: found.index,
+            })
             .collect()
     }
 
@@ -1101,6 +1432,173 @@ mod tests {
         syntax.update(&buf, &edits);
         assert_eq!(names_at(&syntax, &buf, "// 好註解"), ["comment"]);
         assert_eq!(names_at(&syntax, &buf, "\"字串\""), ["string"]);
+    }
+
+    fn syntax_of(file: &str, text: &str) -> (Buffer, Syntax) {
+        let lang = lang_for_path(Path::new(file)).unwrap();
+        let buf = Buffer::new(text);
+        let syntax = Syntax::new(lang, &buf).unwrap();
+        (buf, syntax)
+    }
+
+    /// The names of the captures over `needle`, whatever their ranges,
+    /// in the order they are painted.
+    fn names_over(syntax: &Syntax, buf: &Buffer, needle: &str) -> Vec<String> {
+        let start = buf.text().find(needle).unwrap();
+        syntax
+            .captures(buf, 0..buf.len_bytes())
+            .into_iter()
+            .filter(|c| c.range.start <= start && c.range.end >= start + needle.len())
+            .map(|c| syntax.capture_names()[c.index as usize].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn code_in_markdown_is_highlighted_as_its_language() {
+        // The word after the fence: a name, an extension, any case, and
+        // only the first word of it.
+        for info in ["rust", "rs", "Rust", "rust,ignore", "rust ignore"] {
+            let text = format!("# Title\n\n```{info}\nfn main() {{}}\n```\n\nafter\n");
+            let (buf, syntax) = syntax_of("a.md", &text);
+            assert_eq!(painted(&syntax, &buf, "fn"), "keyword", "{info}");
+            assert_eq!(syntax.layers.len(), 1, "{info}");
+        }
+        for (info, lang) in [("python", "python"), ("sh", "bash"), ("c++", "cpp")] {
+            let text = format!("```{info}\nx = 1\n```\n");
+            let (buf, syntax) = syntax_of("a.md", &text);
+            let at = buf.text().find("x = 1").unwrap();
+            assert_eq!(syntax.language_at(at).name, lang, "{info}");
+        }
+        // A language there is no grammar for, and none named: as before.
+        for info in ["nope", ""] {
+            let text = format!("```{info}\nfn main() {{}}\n```\n");
+            let (buf, syntax) = syntax_of("a.md", &text);
+            assert!(names_at(&syntax, &buf, "fn").is_empty(), "{info}");
+            assert!(syntax.layers.is_empty(), "{info}");
+        }
+
+        // What Markdown says of the block is under the code's colors: it
+        // shows where the code's grammar says nothing.
+        let text = "# Title\n\n```rust\nfn main() { 1 }\n```\n\nafter\n";
+        let (buf, syntax) = syntax_of("a.md", text);
+        assert_eq!(
+            names_over(&syntax, &buf, "fn"),
+            ["text.literal", "none", "keyword"]
+        );
+        assert_eq!(
+            names_over(&syntax, &buf, " 1 }")[..2],
+            ["text.literal", "none"]
+        );
+        assert_eq!(painted(&syntax, &buf, "```"), "punctuation.delimiter");
+        assert_eq!(painted(&syntax, &buf, "Title"), "title");
+
+        // The language of a place: the code's in the block, the file's on
+        // the fence and outside.
+        let at = |needle: &str| syntax.language_at(text.find(needle).unwrap()).name;
+        assert_eq!(at("fn main"), "rust");
+        assert_eq!(at("1 }"), "rust");
+        assert_eq!(at("```rust"), "markdown");
+        assert_eq!(at("rust\n"), "markdown");
+        assert_eq!(at("```\n\nafter"), "markdown");
+        assert_eq!(at("Title"), "markdown");
+        assert_eq!(at("after"), "markdown");
+
+        // Two blocks, each its own language.
+        let text = "```rust\nlet a = 1;\n```\n\n```python\ndef f(): pass\n```\n";
+        let (buf, syntax) = syntax_of("a.md", text);
+        assert_eq!(painted(&syntax, &buf, "let"), "keyword");
+        assert_eq!(painted(&syntax, &buf, "def"), "keyword");
+        let langs: Vec<&str> = syntax.layers.iter().map(|layer| layer.lang.name).collect();
+        assert_eq!(langs, ["rust", "python"]);
+
+        // In a quote, what starts each line is not the code's.
+        let text = "> ```rust\n> let s = \"a\n> b\";\n> ```\n";
+        let (buf, syntax) = syntax_of("a.md", text);
+        assert_eq!(painted(&syntax, &buf, "let"), "keyword");
+        assert_eq!(painted(&syntax, &buf, "b\";"), "");
+        assert_eq!(names_over(&syntax, &buf, "b\"").pop().unwrap(), "string");
+        let marker = text.find("> b").unwrap();
+        let over_marker = (syntax.captures(&buf, 0..buf.len_bytes()).into_iter())
+            .filter(|c| c.range.start <= marker && c.range.end > marker)
+            .map(|c| syntax.capture_names()[c.index as usize])
+            .any(|name| name == "string");
+        assert!(!over_marker);
+    }
+
+    #[test]
+    fn scripts_and_styles_in_html_are_highlighted() {
+        let text = "<html>\n<script>\nconst a = 1;\n</script>\n\
+                    <style>\np { color: red; }\n</style>\n<p class=\"x\">hi</p>\n</html>\n";
+        let (buf, syntax) = syntax_of("a.html", text);
+        assert_eq!(painted(&syntax, &buf, "const"), "keyword");
+        assert_eq!(painted(&syntax, &buf, "color"), "property");
+        assert_eq!(painted(&syntax, &buf, "class"), "attribute");
+        let at = |needle: &str| syntax.language_at(text.find(needle).unwrap()).name;
+        assert_eq!(at("const"), "javascript");
+        assert_eq!(at("color"), "css");
+        assert_eq!(at("class"), "html");
+        assert_eq!(at("<script>"), "html");
+    }
+
+    #[test]
+    fn injected_code_follows_edits_and_multibyte_text() {
+        let text = "# 標題\n\n中文的段落。\n\n```rust\nlet s = \"字串\"; // 註解\nfn a() {}\n```\n";
+        let lang = lang_for_path(Path::new("a.md")).unwrap();
+        let mut buf = Buffer::new(text);
+        let mut syntax = Syntax::new(lang, &buf).unwrap();
+        assert_eq!(names_at(&syntax, &buf, "\"字串\"").pop().unwrap(), "string");
+        assert_eq!(painted(&syntax, &buf, "// 註解"), "comment");
+        assert_eq!(painted(&syntax, &buf, "fn"), "keyword");
+
+        // Text before the block, and in it.
+        let edit = |buf: &mut Buffer, syntax: &mut Syntax, at: usize, text: &str| {
+            buf.take_edits();
+            buf.insert(at, text);
+            let edits = buf.take_edits();
+            syntax.update(buf, &edits);
+        };
+        edit(&mut buf, &mut syntax, 2, "大");
+        assert_eq!(painted(&syntax, &buf, "fn"), "keyword");
+        let at = buf.byte_to_char(buf.text().find("fn a").unwrap());
+        edit(&mut buf, &mut syntax, at, "pub ");
+        assert_eq!(painted(&syntax, &buf, "pub"), "keyword");
+        assert_eq!(painted(&syntax, &buf, "fn"), "keyword");
+        // Another language named: the block is of it.
+        let at = buf.byte_to_char(buf.text().find("rust").unwrap());
+        buf.take_edits();
+        buf.edit(at..at + 4, "python");
+        let edits = buf.take_edits();
+        syntax.update(&buf, &edits);
+        let code = buf.text().find("pub fn").unwrap();
+        assert_eq!(syntax.language_at(code).name, "python");
+        // A change with no `update` between: asked, it is as the text is.
+        buf.edit(at..at + 6, "rust");
+        let found = med_vim::SyntaxTree::enclosing(&mut syntax, &buf, 0, 1);
+        assert!(found.is_some());
+        assert_eq!(
+            syntax.language_at(buf.text().find("pub fn").unwrap()).name,
+            "rust"
+        );
+    }
+
+    #[test]
+    fn a_language_with_no_injections_has_no_layers() {
+        let (buf, syntax) = syntax_of("a.rs", "fn main() {\n    println!(\"{}\", 1);\n}\n");
+        assert!(syntax.layers.is_empty());
+        assert_eq!(syntax.capture_names(), syntax.grammar.query.capture_names());
+        assert_eq!(names_at(&syntax, &buf, "fn"), ["keyword"]);
+        // Only the grammars named use their injection queries.
+        for lang in LANGS {
+            let Some(grammar) = grammar(lang.grammar) else {
+                continue;
+            };
+            assert_eq!(
+                grammar.injections.is_some(),
+                INJECTING.contains(&lang.grammar),
+                "{}",
+                lang.name
+            );
+        }
     }
 
     const RUST: &str = "\
