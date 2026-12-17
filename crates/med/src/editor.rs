@@ -265,8 +265,21 @@ pub struct PlaceAnchor {
 }
 
 pub enum EditorEvent {
-    /// An ex command for the workspace (`w`, `q`, `e foo`…).
-    Ex(String),
+    /// An ex command for the workspace (`w`, `q`, `e foo`…): the line
+    /// without its range, and the lines the range names, from 0.
+    Ex {
+        range: Option<(usize, usize)>,
+        line: String,
+    },
+    /// A key bound to an operator of a program's got its target: the
+    /// text from `start` up to `end`, each a line and a column from 0;
+    /// with `linewise`, whole lines.
+    Operate {
+        name: String,
+        start: (usize, usize),
+        end: (usize, usize),
+        linewise: bool,
+    },
     /// A key bound to a command that is not the editor's to run.
     Command {
         name: String,
@@ -3799,7 +3812,31 @@ impl Editor {
     fn apply_effects(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
         for effect in effects {
             match effect {
-                Effect::Ex(command) => cx.emit(EditorEvent::Ex(command)),
+                Effect::Ex { range, line } => cx.emit(EditorEvent::Ex { range, line }),
+                Effect::Operate {
+                    name,
+                    start,
+                    end,
+                    linewise,
+                } => {
+                    if name == "operator.format" {
+                        // Whole lines, the last line's break too, as a
+                        // selection of lines is.
+                        let end = end + usize::from(linewise);
+                        self.format(Some((start, end)), cx);
+                        continue;
+                    }
+                    let point = |offset: usize| {
+                        let point = self.buf.offset_to_point(offset);
+                        (point.row, point.col)
+                    };
+                    cx.emit(EditorEvent::Operate {
+                        name,
+                        start: point(start),
+                        end: point(end),
+                        linewise,
+                    });
+                }
                 Effect::Scroll(scroll) => self.scroll(scroll, cx),
                 Effect::Jump { from } => cx.emit(EditorEvent::PushJump(from)),
                 Effect::Command { name, count } => {
@@ -5009,6 +5046,47 @@ impl Editor {
         self.after_change(cx);
     }
 
+    /// Put `text` in place of the lines `first..=last`, as one step to
+    /// undo, and the cursor on the first of them. With no text, the
+    /// lines go.
+    pub fn replace_lines(&mut self, first: usize, last: usize, text: &str, cx: &mut Context<Self>) {
+        let buf = &mut self.buf;
+        let last = last.min(buf.last_line());
+        let first = first.min(last);
+        let mut text = text.to_string();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let (start, end) = (buf.line_start(first), buf.line_end(last) + 1);
+        // The file keeps a line, if an empty one.
+        let all = start == 0 && end == buf.len_chars();
+        match all && text.is_empty() {
+            true => buf.edit(start..end - 1, ""),
+            false => buf.edit(start..end, &text),
+        }
+        let line = first.min(self.buf.last_line());
+        let cursor = med_vim::motion::first_non_blank(&self.buf, line);
+        self.vim.set_cursor(cursor, &self.buf);
+        self.completion = None;
+        self.after_change(cx);
+    }
+
+    /// Put `text` in as lines of their own below `line`, as one step to
+    /// undo, and the cursor on the first of them.
+    pub fn insert_lines_below(&mut self, line: usize, text: &str, cx: &mut Context<Self>) {
+        let mut text = text.to_string();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let line = line.min(self.buf.last_line());
+        let at = self.buf.line_end(line) + 1;
+        self.buf.insert(at, &text);
+        let cursor = med_vim::motion::first_non_blank(&self.buf, line + 1);
+        self.vim.set_cursor(cursor, &self.buf);
+        self.completion = None;
+        self.after_change(cx);
+    }
+
     /// Put `text` in place of `range`, as one step to undo. A cursor in
     /// or at what is replaced ends up after the new text.
     pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
@@ -5170,14 +5248,16 @@ impl Editor {
             .formatting(path, width as u32, self.vim_lang.expand_tab)
     }
 
-    /// Have the language server format the file, or what is selected of
-    /// it: then the selection is left, the cursor where it starts.
-    fn format(&mut self, cx: &mut Context<Self>) {
+    /// Have the language server format the file, or a part of it: the
+    /// text `part`, or else what is selected. Then the selection is
+    /// left, the cursor where it starts.
+    fn format(&mut self, part: Option<(usize, usize)>, cx: &mut Context<Self>) {
         use futures::future::Either;
-        let selected = self.vim.selection(&self.buf);
+        let selected = part.or_else(|| self.vim.selection(&self.buf));
         let request = match selected {
             Some((start, end)) => {
                 let (Some(lsp), Some(path)) = (&self.lsp, &self.path) else {
+                    cx.emit(EditorEvent::Message("No language server".into()));
                     return;
                 };
                 let range = lsp::Range::new(self.lsp_position(start), self.lsp_position(end));
@@ -8610,8 +8690,14 @@ pub(crate) fn register(commands: &mut Commands) {
     );
     commands.register(
         "editor.format",
-        "Have the language server format the file, or what is selected of it",
-        E(|editor, _, cx| editor.format(cx)),
+        "Have the language server format the file, or what is selected of it, or the lines of a range, as :2,4format",
+        E(|editor, args, cx| {
+            let lines = args.range.map(|(first, last)| {
+                let buf = &editor.buf;
+                (buf.line_start(first), buf.line_end(last) + 1)
+            });
+            editor.format(lines, cx)
+        }),
     );
     commands.register(
         "editor.inlay_hint_insert",

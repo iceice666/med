@@ -294,6 +294,8 @@ pub struct Shared {
     last_insert: String,
     /// The last `:s`, with the pattern it looked for: `&` runs it again.
     last_substitute: Option<ex::Substitute>,
+    /// The names of the commands that are operators the host does.
+    host_operators: Vec<String>,
     /// The keys recorded into a register, with the text they were stored
     /// as: while the register still holds that text, these are run rather
     /// than the text read back, which cannot say everything (a paste).
@@ -306,6 +308,20 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// From now on a key bound to the command `name` is an operator: it
+    /// waits for a motion or a text object, as `d` does, and then the
+    /// host gets [`Effect::Operate`] with this name.
+    pub fn define_operator(&mut self, name: &str) {
+        if !self.host_operators.iter().any(|known| known == name) {
+            self.host_operators.push(name.to_string());
+        }
+    }
+
+    /// Forget every operator [`Shared::define_operator`] was told of.
+    pub fn forget_operators(&mut self) {
+        self.host_operators.clear();
+    }
+
     /// The history the command line of `kind` goes through.
     fn history(&mut self, kind: char) -> &mut Vec<String> {
         match kind {
@@ -501,8 +517,24 @@ pub const EX_NAMES: &[&str] = &[
 /// Something the host has to do on the engine's behalf.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// An ex command the engine does not handle itself (`w`, `q`, `e foo`…).
-    Ex(String),
+    /// An ex command the engine does not handle itself (`w`, `q`, `e foo`…):
+    /// the `line` without its range, and the lines the range names, from
+    /// 0, the last one counted in.
+    Ex {
+        range: Option<(usize, usize)>,
+        line: String,
+    },
+    /// An operator that the host does (`operator.format`, or one that
+    /// [`Shared::define_operator`] was told of) got its target: the text
+    /// `start..end`, which with `linewise` is whole lines, the last one
+    /// without its line break. The engine has changed nothing; the
+    /// cursor is at `start`.
+    Operate {
+        name: String,
+        start: usize,
+        end: usize,
+        linewise: bool,
+    },
     Scroll(Scroll),
     /// The cursor is about to make a long jump from this offset.
     Jump {
@@ -529,6 +561,13 @@ pub(crate) enum Operator {
     Comment,
     /// Put a delimiter, asked for next, around the target.
     Surround,
+    /// `=`: the host formats the target.
+    Format,
+    /// `!`: open the command line on `:{first},{last}!`, for a command
+    /// that the lines are given to.
+    Filter,
+    /// One that the host defined: its place in [`Shared`]'s list.
+    Host(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -842,6 +881,9 @@ pub struct Vim {
     line_marks: Vec<Vec<Option<usize>>>,
     /// A `:g` is running: it cannot run another.
     in_global: bool,
+    /// Effects from where the list of them is not at hand: they join it
+    /// when the keys are done.
+    out: Vec<Effect>,
     /// How many `:normal` are running, one inside the other.
     normal_depth: usize,
     /// Where the text typed in this insert begins.
@@ -935,6 +977,7 @@ impl Vim {
             replace_count: 1,
             line_marks: Vec::new(),
             in_global: false,
+            out: Vec::new(),
             normal_depth: 0,
             insert_start: None,
             inserted: None,
@@ -1287,6 +1330,7 @@ impl Vim {
             self.changed = None;
         }
         self.run_ex(text, cx, &mut fx);
+        fx.append(&mut self.out);
         self.sync(cx.buf);
         self.mark_changed();
         if alone && self.changed.is_some() {
@@ -1449,6 +1493,7 @@ impl Vim {
         if cx.buf.version() != version {
             self.cmd_changed = true;
         }
+        fx.append(&mut self.out);
         self.sync(cx.buf);
         self.mark_changed();
         if let Some(text) = self.inserted.take() {
@@ -1655,6 +1700,20 @@ impl Vim {
         match action {
             // Count, register and operator stay pending for the new keys.
             Action::Keys(keys) => self.unread.extend(keys.iter().cloned()),
+            // A command that the host made an operator.
+            Action::Host(name)
+                if !self.mode.is_insert()
+                    && cx.shared.host_operators.iter().any(|op| **op == *name) =>
+            {
+                let known = &cx.shared.host_operators;
+                let index = known.iter().position(|op| **op == *name).unwrap_or(0);
+                cx.buf.begin(self.cursor);
+                self.operator_key(Operator::Host(index as u16), cx);
+                if self.pending.op.is_some() {
+                    self.pending.op_key = Some(trigger.clone());
+                }
+                cx.buf.end();
+            }
             Action::Host(name) => {
                 let count = self.pending.count();
                 self.reset_pending();
@@ -2719,7 +2778,56 @@ impl Vim {
                 });
                 self.cursor = first;
             }
+            // The host has no rectangles: the lines the block is on.
+            Operator::Format | Operator::Filter | Operator::Host(_) => {
+                self.hand_over(op, Target::Lines(rows.0, rows.1), cx);
+            }
         }
+    }
+
+    /// Give the target of an operator that the engine does not do to
+    /// what does it: the host, or for `!` the command line. False if
+    /// `op` is one of the engine's.
+    fn hand_over(&mut self, op: Operator, target: Target, cx: &mut Ctx<'_>) -> bool {
+        let buf = &*cx.buf;
+        let name = match op {
+            Operator::Format => "operator.format".to_string(),
+            Operator::Host(index) => match cx.shared.host_operators.get(index as usize) {
+                Some(name) => name.clone(),
+                None => return true,
+            },
+            Operator::Filter => {
+                let (first, last) = match target {
+                    Target::Lines(first, last) => (first, last),
+                    Target::Chars(start, end) => {
+                        let last = end.saturating_sub(1).max(start);
+                        (buf.line_of(start), buf.line_of(last))
+                    }
+                };
+                self.open_cmdline(':', format!("{},{}!", first + 1, last + 1));
+                return true;
+            }
+            _ => return false,
+        };
+        let (start, end, linewise) = match target {
+            Target::Chars(start, end) => (start, end, false),
+            Target::Lines(first, last) => (buf.line_start(first), buf.line_end(last), true),
+        };
+        if self.mode.is_visual() {
+            self.mode = Mode::Normal;
+        }
+        self.cursor = start;
+        self.goal_col = None;
+        // The host changes the text later: it is still a change to do
+        // again with `.`.
+        self.cmd_changed = true;
+        self.out.push(Effect::Operate {
+            name,
+            start,
+            end,
+            linewise,
+        });
+        true
     }
 
     fn apply_operator(&mut self, op: Operator, target: Target, cx: &mut Ctx<'_>) {
@@ -2738,6 +2846,9 @@ impl Vim {
         }
         if self.mode.is_visual() {
             self.last_visual = Some((self.anchor, self.cursor, self.mode));
+        }
+        if self.hand_over(op, target, cx) {
+            return;
         }
         if op == Operator::Surround {
             let buf = &*cx.buf;
@@ -2844,7 +2955,7 @@ impl Vim {
                 self.cursor = first_non_blank(cx.buf, a);
             }
             // `apply_operator` keeps it for itself.
-            Operator::Surround => {}
+            Operator::Surround | Operator::Format | Operator::Filter | Operator::Host(_) => {}
         }
     }
 
@@ -2889,7 +3000,7 @@ impl Vim {
                 );
                 self.apply_to_lines(op, a, b, cx);
             }
-            Operator::Surround => {}
+            Operator::Surround | Operator::Format | Operator::Filter | Operator::Host(_) => {}
         }
     }
 
@@ -4373,7 +4484,10 @@ impl Vim {
                 self.apply_to_lines(op, a, b, cx);
                 cx.buf.end();
             }
-            None => fx.push(Effect::Ex(text.to_string())),
+            None => fx.push(Effect::Ex {
+                range,
+                line: rest.to_string(),
+            }),
         }
     }
 

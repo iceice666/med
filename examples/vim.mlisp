@@ -92,6 +92,8 @@
 (bind '(normal visual operator) "gU" "operator.uppercase")
 (bind '(normal visual operator) "g~" "operator.toggle_case")
 (bind '(normal visual operator) "gc" "operator.comment")
+(bind '(normal visual operator) "=" "operator.format")
+(bind '(normal visual operator) "!" "operator.filter")
 
 ; A register, a mark.
 (bind '(normal visual operator) "\"" "register.select")

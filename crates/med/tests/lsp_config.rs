@@ -659,6 +659,41 @@ async fn scenario(
     })?;
     println!("ok  a part of the file formatted");
 
+    // 15a. The lines of a range, as `:2,3format` gives them, and the
+    //      lines an operator went over, as `=j` does: those lines and
+    //      not the file.
+    editor.update(cx, |editor, cx| {
+        let Some(Handler::Editor(run)) = cx.global::<Commands>().handler("editor.format") else {
+            panic!("editor.format is not a command of the editor's");
+        };
+        let args = med::commands::Args {
+            range: Some((1, 2)),
+            ..Default::default()
+        };
+        run(editor, &args, cx);
+    });
+    wait_for("the lines of a range to be formatted", &editor, cx, |e| {
+        e.buf.line_string(1).starts_with("fmt(1:0-3:0)")
+    })
+    .await?;
+    editor.update(cx, |editor, cx| {
+        for key in ['g', 'g', '=', 'j'] {
+            editor.press(Key::Char(key), cx);
+        }
+    });
+    wait_for(
+        "the lines of an operator to be formatted",
+        &editor,
+        cx,
+        |e| e.buf.line_string(0).starts_with("fmt(0:0-2:0)"),
+    )
+    .await
+    .map_err(|e| {
+        let line = editor.read_with(cx, |e, _| e.buf.line_string(0));
+        format!("{e}; the line was {line:?}")
+    })?;
+    println!("ok  the lines of a range and of an operator formatted");
+
     // 15b. Neither server says it formats a whole file, and one asked to
     //      anyway never answers, as slang-server does not. So none is
     //      asked, and `:w` with format-on-save does not wait for one.

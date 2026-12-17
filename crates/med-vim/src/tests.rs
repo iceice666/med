@@ -90,6 +90,14 @@ impl Harness {
 }
 
 #[track_caller]
+/// An ex command with no range, as it is left to the host.
+fn host_ex(line: &str) -> Effect {
+    Effect::Ex {
+        range: None,
+        line: line.to_string(),
+    }
+}
+
 fn check(before: &str, keys: &str, after: &str) {
     let mut h = Harness::new(before);
     h.keys(keys);
@@ -489,7 +497,7 @@ fn ex_commands() {
 
     let mut h = Harness::new("|a");
     h.keys(":w foo.txt<cr>");
-    assert_eq!(h.effects, vec![Effect::Ex("w foo.txt".into())]);
+    assert_eq!(h.effects, vec![host_ex("w foo.txt")]);
     assert_eq!(h.vim.mode, Mode::Normal);
 }
 
@@ -511,7 +519,7 @@ fn the_host_replaces_the_command_line() {
     h.vim.set_cmdline_text("write");
     assert_eq!(h.vim.cmdline(), Some((':', "write")));
     h.keys("<cr>");
-    assert_eq!(h.effects, vec![Effect::Ex("write".into())]);
+    assert_eq!(h.effects, vec![host_ex("write")]);
 }
 
 #[test]
@@ -542,7 +550,7 @@ fn the_command_line_is_edited_at_its_cursor() {
 fn the_command_line_recalls_its_history() {
     let mut h = Harness::new("|a\na\na");
     h.keys(":foo<cr>:bar 1<cr>:foo 2<cr>/a<cr>");
-    let ex = |e: &Effect| matches!(e, Effect::Ex(_));
+    let ex = |e: &Effect| matches!(e, Effect::Ex { .. });
     assert_eq!(h.effects.iter().filter(|e| ex(e)).count(), 3);
 
     // Back through them all, newest first, then forward to what was typed.
@@ -2128,8 +2136,7 @@ fn a_command_runs_on_the_lines_with_a_pattern() {
     // A command that is not the engine's goes to the host, once a line.
     h.effects.clear();
     h.keys("yyp:g/x/w<CR>");
-    let host = Effect::Ex("w".to_string());
-    assert_eq!(h.effects, [host.clone(), host]);
+    assert_eq!(h.effects, [host_ex("w"), host_ex("w")]);
 }
 
 #[test]
@@ -2300,15 +2307,164 @@ fn ex_commands_name_a_register_or_a_mark() {
     // that means nothing to them.
     h.effects.clear();
     h.keys(":sort-lines<CR>:m_x<CR>:d!<CR>:mks<CR>:j 3<CR>");
-    let host = |line: &str| Effect::Ex(line.to_string());
     assert_eq!(
         h.effects,
         [
-            host("sort-lines"),
-            host("m_x"),
-            host("d!"),
-            host("mks"),
-            host("j 3")
+            host_ex("sort-lines"),
+            host_ex("m_x"),
+            host_ex("d!"),
+            host_ex("mks"),
+            host_ex("j 3")
         ]
+    );
+}
+
+#[test]
+fn the_host_gets_the_range_of_an_ex_command() {
+    let ex = |range: Option<(usize, usize)>, line: &str| Effect::Ex {
+        range,
+        line: line.to_string(),
+    };
+    let mut h = Harness::new("|a\nb\nc\nd");
+    h.keys(":w<CR>:2,4format<CR>:%!sort -r<CR>:3r  x.txt <CR>:.,+1 user.cmd! a<CR>");
+    assert_eq!(
+        h.effects,
+        [
+            ex(None, "w"),
+            ex(Some((1, 3)), "format"),
+            ex(Some((0, 3)), "!sort -r"),
+            ex(Some((2, 2)), "r  x.txt"),
+            ex(Some((0, 1)), "user.cmd! a"),
+        ]
+    );
+    // The lines of the last selection, and of marks.
+    h.effects.clear();
+    h.keys("jVj:fmt<CR>ggjmxG:'x,.fmt<CR>");
+    h.effects
+        .retain(|effect| matches!(effect, Effect::Ex { .. }));
+    assert_eq!(
+        h.effects,
+        [ex(Some((1, 2)), "fmt"), ex(Some((1, 3)), "fmt")]
+    );
+    // In `:g`, with the line it was run on only if the command says so.
+    h.effects.clear();
+    h.keys(":g/[bc]/.fmt<CR>:g/b/fmt<CR>");
+    assert_eq!(
+        h.effects,
+        [
+            ex(Some((1, 1)), "fmt"),
+            ex(Some((2, 2)), "fmt"),
+            ex(None, "fmt")
+        ]
+    );
+}
+
+#[test]
+fn the_host_does_some_operators() {
+    let operate = |name: &str, start: usize, end: usize, linewise: bool| Effect::Operate {
+        name: name.to_string(),
+        start,
+        end,
+        linewise,
+    };
+    let mut h = Harness::new("a\n\nb|c d\nef\n\ng");
+    h.shared.define_operator("user.sort");
+    for mode in [MapMode::Normal, MapMode::Visual, MapMode::Operator] {
+        h.shared.keymap.bind(mode, "gs", "user.sort");
+    }
+    // A text object, the lines of it; the text is as it was, and the
+    // cursor at the start.
+    h.keys("gsip");
+    assert_eq!(h.effects, [operate("user.sort", 3, 10, true)]);
+    assert_eq!(h.state(), "a\n\n|bc d\nef\n\ng");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    // Characters, the end not counted in.
+    h.effects.clear();
+    h.keys("wgsiw");
+    assert_eq!(h.effects, [operate("user.sort", 6, 7, false)]);
+    // Its key again: the line. With a count, so many lines.
+    h.effects.clear();
+    h.keys("gss2gss");
+    assert_eq!(
+        h.effects,
+        [
+            operate("user.sort", 3, 7, true),
+            operate("user.sort", 3, 10, true)
+        ]
+    );
+    // A count and a motion over lines.
+    h.effects.clear();
+    h.keys("gg3gsj");
+    h.effects
+        .retain(|effect| !matches!(effect, Effect::Jump { .. }));
+    assert_eq!(h.effects, [operate("user.sort", 0, 10, true)]);
+    // `.` gives it again from where the cursor is.
+    h.effects.clear();
+    h.keys("jj.");
+    assert_eq!(h.effects, [operate("user.sort", 3, 13, true)]);
+    // What is selected: characters, lines, or the lines of a block.
+    h.effects.clear();
+    h.keys("vlgs");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    h.keys("Vjgs");
+    h.keys("l<C-v>jlgs");
+    assert_eq!(
+        h.effects,
+        [
+            operate("user.sort", 3, 5, false),
+            operate("user.sort", 3, 10, true),
+            operate("user.sort", 3, 10, true)
+        ]
+    );
+    assert_eq!(h.state(), "a\n\n|bc d\nef\n\ng");
+    // `gv` is what was selected: here the block, one column wide.
+    assert_eq!(h.keys("gvd").state(), "a\n\nb| d\ne\n\ng");
+
+    // The engine's two: `=` for the host to format.
+    let mut h = Harness::new("a\n\nb|c d\nef\n\ng");
+    h.keys("=ip==");
+    assert_eq!(
+        h.effects,
+        [
+            operate("operator.format", 3, 10, true),
+            operate("operator.format", 3, 7, true)
+        ]
+    );
+    // `!` opens the command line on the lines.
+    h.keys("!ip");
+    assert_eq!(h.vim.cmdline(), Some((':', "3,4!")));
+    h.keys("sort<CR>");
+    h.keys("j!!<Esc>");
+    h.keys("gg2!!");
+    assert_eq!(h.vim.cmdline(), Some((':', "1,2!")));
+    h.keys("<Esc>jjvj!");
+    assert_eq!(h.vim.cmdline(), Some((':', "3,4!")));
+    assert_eq!(h.vim.mode, Mode::Command);
+    h.keys("<Esc>!G");
+    assert_eq!(h.vim.cmdline(), Some((':', "4,6!")));
+    h.keys("<Esc>");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    h.effects
+        .retain(|effect| matches!(effect, Effect::Ex { .. }));
+    assert_eq!(
+        h.effects,
+        [Effect::Ex {
+            range: Some((2, 3)),
+            line: "!sort".to_string()
+        }]
+    );
+
+    // A name the host no longer has as an operator is a command again.
+    let mut h = Harness::new("|a");
+    h.shared.define_operator("user.sort");
+    h.shared.keymap.bind(MapMode::Normal, "gs", "user.sort");
+    h.shared.forget_operators();
+    h.keys("gs");
+    assert_eq!(
+        h.effects,
+        [Effect::Command {
+            name: "user.sort".to_string(),
+            count: None
+        }]
     );
 }

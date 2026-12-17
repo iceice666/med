@@ -11549,6 +11549,217 @@ fn the_engines_ex_commands_run_from_the_command_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn programs_define_operators(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one two\nthree\n\nfour\n")]);
+    let program = r#"
+        (def seen nil)
+        (defoperator "user.note" "Note the text it is given"
+          (fn (start end kind)
+            (set! seen (list start end kind (buffer-text start end)))))
+        (defoperator "user.mark" "Put a mark in place of the text"
+          (fn (start end kind) (edit start end "X")))
+        (defoperator "user.sort" "Sort the lines of the text"
+          (fn (start end kind)
+            (feed-keys (str ":" (nth 0 start) "," (nth 0 end) "sort<CR>"))))
+        (bind '(normal visual operator) "gs" "user.note")
+        (bind '(normal visual operator) "gm" "user.mark")
+        (bind '(normal visual operator) "gz" "user.sort")
+        (defcommand "user.cmd" "Note how it was run"
+          (fn () (set! seen (list command-range command-arg))))"#;
+    let (ws, cx) = open_with(&[program], &project, &["a.txt"], cx);
+    let keys = |keys: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
+
+    // A text object: where it starts, where it ends, and that it is
+    // characters. The cursor is at its start, the text as it was.
+    keys("w l g s i w", cx);
+    assert_eq!(lisp("seen", cx), r#"((1 5) (1 8) chars "two")"#);
+    assert_eq!(cursor(&ws, cx), (1, 5));
+    // The key twice: the line. A paragraph: its lines.
+    keys("g s s", cx);
+    assert_eq!(lisp("seen", cx), r#"((1 1) (1 8) lines "one two")"#);
+    keys("g s i p", cx);
+    assert_eq!(lisp("seen", cx), r#"((1 1) (2 6) lines "one two\nthree")"#);
+    // What is selected.
+    keys("v l g s", cx);
+    assert_eq!(lisp("seen", cx), r#"((1 1) (1 3) chars "on")"#);
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+    keys("j shift-v g s", cx);
+    assert_eq!(lisp("seen", cx), r#"((2 1) (2 6) lines "three")"#);
+    assert_eq!(text(&ws, cx), "one two\nthree\n\nfour\n");
+
+    // What the function changes is a step to undo, and `.` gives the
+    // operator the same again from where the cursor is.
+    keys("g g g m i w", cx);
+    assert_eq!(text(&ws, cx), "X two\nthree\n\nfour\n");
+    keys("j .", cx);
+    assert_eq!(text(&ws, cx), "X two\nX\n\nfour\n");
+    keys("u u", cx);
+    assert_eq!(text(&ws, cx), "one two\nthree\n\nfour\n");
+
+    // It can type an ex command with the lines.
+    keys("g g g z shift-g", cx);
+    assert_eq!(text(&ws, cx), "\nfour\none two\nthree\n");
+    keys("u", cx);
+    assert_eq!(text(&ws, cx), "one two\nthree\n\nfour\n");
+
+    // An operator is not a command to run.
+    assert_eq!(
+        run_line(&ws, "user.note", cx),
+        "user.note is an operator: bind it to a key"
+    );
+    let failed = cx
+        .update(|_, cx| crate::script::eval(r#"(run "user.note")"#, cx))
+        .unwrap_err()
+        .to_string();
+    assert!(failed.contains("user.note is an operator"), "{failed}");
+    let taken = cx
+        .update(|_, cx| {
+            let again = r#"(defcommand "user.note" "Again" (fn () nil))"#;
+            crate::script::eval(again, cx)
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(taken.contains("one of the editor's own"), "{taken}");
+
+    // The lines an ex command was given before its name.
+    let ex = |line: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(line);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    ex("2,4user.cmd now", cx);
+    assert_eq!(lisp("seen", cx), r#"((2 4) "now")"#);
+    ex("user.cmd", cx);
+    assert_eq!(lisp("seen", cx), r#"(nil "")"#);
+    ex("%user.cmd", cx);
+    assert_eq!(lisp("seen", cx), r#"((1 4) "")"#);
+
+    // The init file run again: the operators are forgotten, and their
+    // keys with them.
+    cx.update(|_, cx| {
+        crate::script::run_init(&project.path("config/nope.mlisp"), cx);
+        bind_example_keys(cx);
+    });
+    keys("g g g m e", cx);
+    assert_eq!(text(&ws, cx), "one two\nthree\n\nfour\n");
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+    let gone = cx
+        .update(|_, cx| {
+            let bind = r#"(bind 'normal "gm" "user.mark")"#;
+            crate::script::eval(bind, cx)
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(gone.contains("there is no command user.mark"), "{gone}");
+}
+
+#[gpui::test]
+fn lines_go_through_a_command_and_come_from_one(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "c\nb\na\n"), ("other.txt", "x\ny\n")]);
+    let (ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+    let ex = |line: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(line);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    let said = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| message(ws, cx);
+
+    // The whole file through a command, as one step to undo.
+    ex("%!sort", cx);
+    assert!(
+        wait_for(cx, |cx| text(&ws, cx) == "a\nb\nc\n"),
+        "{} / {}",
+        text(&ws, cx),
+        said(&ws, cx)
+    );
+    assert_eq!(said(&ws, cx), "3 lines from sort");
+    assert_eq!(cursor(&ws, cx), (1, 1));
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(&ws, cx), "c\nb\na\n");
+    // Some lines; the command reads them and prints others.
+    ex("2,3!tr a-z A-Z; echo more", cx);
+    assert!(wait_for(cx, |cx| text(&ws, cx) == "c\nB\nA\nmore\n"));
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    cx.simulate_keystrokes("u");
+    // The `!` operator opens the command line on the lines.
+    cx.simulate_keystrokes("g g ! j");
+    cx.simulate_input("sort");
+    cx.simulate_keystrokes("enter");
+    assert!(wait_for(cx, |cx| text(&ws, cx) == "b\nc\na\n"));
+    cx.simulate_keystrokes("u");
+    // A command that fails changes nothing, and says what was wrong.
+    ex("%!echo no; echo broken >&2; exit 2", cx);
+    assert!(wait_for(cx, |cx| said(&ws, cx).contains("broken")));
+    assert_eq!(said(&ws, cx), "echo no; echo broken >&2; exit 2: broken");
+    ex("%!exit 3", cx);
+    assert!(wait_for(cx, |cx| said(&ws, cx) == "exit 3: exit 3"));
+    assert_eq!(text(&ws, cx), "c\nb\na\n");
+    // A command that prints nothing takes the lines away.
+    ex("1,2!cat >/dev/null", cx);
+    assert!(wait_for(cx, |cx| text(&ws, cx) == "a\n"));
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(&ws, cx), "c\nb\na\n");
+
+    // A file's text below the cursor's line, or below a line.
+    cx.simulate_keystrokes("g g");
+    ex("r other.txt", cx);
+    assert_eq!(text(&ws, cx), "c\nx\ny\nb\na\n");
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    assert_eq!(said(&ws, cx), "2 lines from other.txt");
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(&ws, cx), "c\nb\na\n");
+    ex("$read other.txt", cx);
+    assert_eq!(text(&ws, cx), "c\nb\na\nx\ny\n");
+    cx.simulate_keystrokes("u");
+    // What a command prints.
+    ex("2r !echo hi; echo there", cx);
+    assert!(wait_for(cx, |cx| text(&ws, cx) == "c\nb\nhi\nthere\na\n"));
+    assert_eq!(cursor(&ws, cx), (3, 1));
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(&ws, cx), "c\nb\na\n");
+    // Nothing to read, and a command that fails.
+    ex("r", cx);
+    assert!(
+        said(&ws, cx).starts_with("Give :r a file"),
+        "{}",
+        said(&ws, cx)
+    );
+    ex("r nowhere.txt", cx);
+    assert!(
+        said(&ws, cx).starts_with("nowhere.txt: "),
+        "{}",
+        said(&ws, cx)
+    );
+    ex("r !echo bad >&2; exit 1", cx);
+    assert!(wait_for(cx, |cx| said(&ws, cx).ends_with(": bad")));
+    assert_eq!(text(&ws, cx), "c\nb\na\n");
+
+    // A range for a command that uses none: it runs as it would.
+    ex("1,2w", cx);
+    assert!(!dirty(&ws, cx));
+    // The file is not one a server formats.
+    let none = "No language server formats a part of a file";
+    ex("1,2format", cx);
+    assert_eq!(said(&ws, cx), none);
+    ex("w", cx);
+    cx.simulate_keystrokes("= =");
+    cx.run_until_parked();
+    assert_eq!(said(&ws, cx), none);
+
+    // With no range, `:!` shows what is printed in a tab, as before.
+    ex("!echo hi", cx);
+    assert!(wait_for(cx, |cx| said(&ws, cx) == ":!echo hi: exit 0"));
+    assert_eq!(tab_titles(&ws, cx), ["a.txt", "shell output"]);
+    cx.simulate_keystrokes("g T");
+    assert_eq!(text(&ws, cx), "c\nb\na\n");
+}
+
+#[gpui::test]
 fn a_listing_runs_every_command(cx: &mut TestAppContext) {
     let project = Project::new(&[
         ("a.txt", "a\n"),

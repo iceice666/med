@@ -19,6 +19,9 @@ pub struct Args {
     pub arg: String,
     /// The ex command was given with `!`.
     pub bang: bool,
+    /// The lines the ex command was given a range of (`:2,4format`),
+    /// from 0, the last one counted in.
+    pub range: Option<(usize, usize)>,
 }
 
 /// The view a command acts on, and how.
@@ -30,6 +33,10 @@ pub enum Handler {
     /// A function of a program's, defined with `defcommand`. The workspace
     /// hands it to the interpreter.
     Script(med_lisp::Value),
+    /// A function of a program's, defined with `defoperator`: a key bound
+    /// to the command waits for a motion, and the function is called with
+    /// the text the motion went over. It cannot be run as a command.
+    Operator(med_lisp::Value),
 }
 
 pub struct Command {
@@ -70,10 +77,13 @@ impl Commands {
         self.commands.remove(name);
     }
 
-    /// Forget the commands programs defined with `defcommand`.
+    /// Forget the commands programs defined with `defcommand` and
+    /// `defoperator`.
     pub fn remove_scripts(&mut self) {
+        let program =
+            |handler: &Handler| matches!(handler, Handler::Script(_) | Handler::Operator(_));
         self.commands
-            .retain(|_, command| !matches!(command.handler, Handler::Script(_)));
+            .retain(|_, command| !program(&command.handler));
     }
 
     /// Make `command` available on the command line under each of `names`.

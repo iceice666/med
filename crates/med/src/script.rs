@@ -428,16 +428,25 @@ impl std::fmt::Display for Place {
 }
 
 /// How the command being run was invoked, as a program sees it: the rest
-/// of the command line, the count typed before the key (or nil), and
-/// whether there was a `!`.
-const INVOCATION: [&str; 3] = ["command-arg", "command-count", "command-bang"];
+/// of the command line, the count typed before the key (or nil), whether
+/// there was a `!`, and the first and the last line of the range before
+/// the name, from 1 (or nil).
+const INVOCATION: [&str; 4] = [
+    "command-arg",
+    "command-count",
+    "command-bang",
+    "command-range",
+];
 
-fn invocation(args: &Args) -> [Value; 3] {
+fn invocation(args: &Args) -> [Value; 4] {
     [
         Value::from(args.arg.as_str()),
         args.count
             .map_or(Value::Nil, |count| Value::Int(count as i64)),
         Value::Bool(args.bang),
+        args.range.map_or(Value::Nil, |(first, last)| {
+            Value::list([Value::Int(first as i64 + 1), Value::Int(last as i64 + 1)])
+        }),
     ]
 }
 
@@ -524,6 +533,7 @@ fn reset_all(cx: &mut App) {
 
     cx.global_mut::<Commands>().remove_scripts();
     cx.global_mut::<VimGlobal>().0.keymap = med_vim::Keymap::empty();
+    cx.global_mut::<VimGlobal>().0.forget_operators();
     cx.set_global(PanelKeymaps::default());
     if !app_bindings.is_empty() {
         let keymap = cx.key_bindings();
@@ -840,6 +850,31 @@ pub fn eval_from(source: String, window: &Window, cx: &mut Context<Workspace>) {
 pub fn run_command(function: Value, args: Args, window: &Window, cx: &mut Context<Workspace>) {
     start(window, cx, move |interp, cx| {
         invoke(interp, cx, &function, &[], &args)?;
+        Ok(None)
+    });
+}
+
+/// Call an operator of the user's with the text its key was given:
+/// `from` a place up `to` another, each a line and a column from 0, and
+/// whether it is whole lines.
+pub fn run_operator(
+    function: Value,
+    from: (usize, usize),
+    to: (usize, usize),
+    linewise: bool,
+    window: &Window,
+    cx: &mut Context<Workspace>,
+) {
+    let place = |(line, column): (usize, usize)| {
+        Value::list([Value::Int(line as i64 + 1), Value::Int(column as i64 + 1)])
+    };
+    let kind = match linewise {
+        true => Value::symbol("lines"),
+        false => Value::symbol("chars"),
+    };
+    let values = [place(from), place(to), kind];
+    start(window, cx, move |interp, cx| {
+        interp.call(&function, &values, cx)?;
         Ok(None)
     });
 }
@@ -2436,6 +2471,52 @@ fn define_functions(interp: &mut Interp) {
         Ok(Value::from(command))
     });
 
+    // (defoperator name description function): from then on a key bound
+    // to the name is an operator, as `d` is: it waits for a motion or a
+    // text object, or acts on what is selected, and typed twice it takes
+    // the line. The function is called with where the text starts and
+    // where it ends, each as (line column), and 'chars or 'lines. It
+    // changes the text itself: the operator changes nothing.
+    interp.define_native("defoperator", 3, |call, args| {
+        let (command, description) = (name(&args[0])?, args[1].as_str()?);
+        if !matches!(args[2], Value::Fn(_) | Value::Native(_)) {
+            return Err(Error::new(
+                ErrorKind::Type,
+                format!("expected a function, got {}", args[2]),
+            ));
+        }
+        if command.is_empty() || command.ends_with('!') || command.contains(char::is_whitespace) {
+            return Err(failed(format!("{command:?} is no name for an operator")));
+        }
+        if description.is_empty() {
+            return Err(failed(format!("{command} needs a description")));
+        }
+        let commands = app(call)?.global_mut::<Commands>();
+        let taken = med_vim::command_names().any(|name| name == command)
+            || commands
+                .get(&command)
+                .is_some_and(|known| !matches!(known.handler, Handler::Operator(_)));
+        if taken {
+            return Err(failed(format!("{command} is a command already")));
+        }
+        if let Some(other) = commands.resolve_ex(&command)
+            && other != command
+        {
+            return Err(failed(format!(
+                "{command} is what the command line calls {other}"
+            )));
+        }
+        commands.register(
+            command.clone(),
+            description.to_string(),
+            Handler::Operator(args[2].clone()),
+        );
+        let shared = &mut app(call)?.global_mut::<VimGlobal>().0;
+        shared.define_operator(&command);
+        note_owner(call, Thing::Command(command.clone()))?;
+        Ok(Value::from(command))
+    });
+
     // (run command [argument [count]]): the command by any name the
     // command line knows it by, a `!` included, as if `count` had been
     // typed before its key. It has run when this returns.
@@ -2459,6 +2540,7 @@ fn define_functions(interp: &mut Interp) {
                 Some(arg) => arg.display(),
             },
             bang,
+            range: None,
         };
         let cx = app(call)?;
         let commands = cx.global::<Commands>();
@@ -2466,9 +2548,17 @@ fn define_functions(interp: &mut Interp) {
             return Err(failed(format!("there is no command {given}")));
         };
         // Another command of the user's: the interpreter is right here.
-        if let Some(Handler::Script(function)) = commands.handler(&command) {
-            invoke(call.interp, call.host, &function, &[], &invocation)?;
-            return Ok(Value::Nil);
+        match commands.handler(&command) {
+            Some(Handler::Script(function)) => {
+                invoke(call.interp, call.host, &function, &[], &invocation)?;
+                return Ok(Value::Nil);
+            }
+            Some(Handler::Operator(_)) => {
+                return Err(failed(format!(
+                    "{command} is an operator: it runs from a key"
+                )));
+            }
+            _ => {}
         }
         if origin(cx).is_none() {
             return Err(failed(format!("there is no window to run {command} in")));

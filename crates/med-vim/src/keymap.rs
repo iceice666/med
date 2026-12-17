@@ -644,6 +644,8 @@ pub const VIM_LAYOUT: &[(&[MapMode], &str, &str)] = &[
     (NVO, "gU", "operator.uppercase"),
     (NVO, "g~", "operator.toggle_case"),
     (NVO, "gc", "operator.comment"),
+    (NVO, "=", "operator.format"),
+    (NVO, "!", "operator.filter"),
     (NVO, "\"", "register.select"),
     (NVO, "'", "motion.mark_line"),
     (NVO, "`", "motion.mark"),

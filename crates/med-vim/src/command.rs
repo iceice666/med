@@ -395,6 +395,9 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("operator.uppercase", op(Operator::Upper)),
     ("operator.toggle_case", op(Operator::ToggleCase)),
     ("operator.comment", op(Operator::Comment)),
+    // The host does these two: the engine says where.
+    ("operator.format", op(Operator::Format)),
+    ("operator.filter", op(Operator::Filter)),
     // Surround: the operator waits for a motion, then for the delimiter.
     ("surround.add", op(Operator::Surround)),
     ("surround.delete", Builtin::Await(Await::SurroundDelete)),

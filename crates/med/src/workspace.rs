@@ -937,10 +937,11 @@ impl Workspace {
             // The keyboard goes back first, for the command to act on
             // the pane it came from, and to move it on (`:e` to the file
             // it opens).
-            EditorEvent::Ex(command) => {
+            EditorEvent::Ex { range, line } => {
                 self.give_back_keys(window, cx);
-                self.run_ex(command, window, cx);
+                self.run_ex(line, *range, window, cx);
             }
+            EditorEvent::Operate { .. } => {}
             EditorEvent::Command { name, args } => self.run_command(name, args, window, cx),
             EditorEvent::Message(message) => self.set_message(message.clone(), cx),
             EditorEvent::Changed => {
@@ -1728,6 +1729,136 @@ impl Workspace {
                 .unwrap_or_else(|_| Err("it stopped before it was done".into()));
             let _ = this.update(cx, |this, cx| this.shell_done(&command, &header, ran, cx));
         }));
+    }
+
+    /// `:{range}!command`: give the lines `first..=last` of the file being
+    /// edited to the command, and put what it prints in their place, as
+    /// one step to undo. A command that fails changes nothing: the status
+    /// bar shows the first line of what it said was wrong.
+    fn filter(&mut self, (first, last): (usize, usize), command: String, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else {
+            self.set_message("No file to give the lines of", cx);
+            return;
+        };
+        if command.is_empty() {
+            self.set_message("Give :! a command to run, as in :%!sort", cx);
+            return;
+        }
+        let (input, version) = editor.read_with(cx, |editor, _| {
+            let buf = &editor.buf;
+            let last = last.min(buf.last_line());
+            let lines = buf.line_start(first)..buf.line_end(last) + 1;
+            (buf.slice_string(lines), buf.version())
+        });
+        let ran = self.run_in_shell(command.clone(), Some(input), cx);
+        self._shell_task = Some(cx.spawn(async move |this, cx| {
+            let ran = ran.await;
+            let _ = this.update(cx, |this, cx| {
+                let out = match ran {
+                    Ok(out) if out.code == Some(0) => out.stdout,
+                    Ok(out) => return this.set_message(out.failure(&command), cx),
+                    Err(error) => {
+                        return this.set_message(format!("Could not run {command}: {error}"), cx);
+                    }
+                };
+                let said = editor.update(cx, |editor, cx| {
+                    if editor.buf.version() != version {
+                        return "The text changed while the command ran".to_string();
+                    }
+                    editor.replace_lines(first, last, &out, cx);
+                    let lines = out.lines().count();
+                    format!("{lines} line{} from {command}", plural(lines))
+                });
+                this.set_message(said, cx);
+            });
+        }));
+    }
+
+    /// `:r file` and `:r !command`: put the text of a file, or what a
+    /// command prints, below a line of the file being edited: the last
+    /// line of `range`, or the cursor's.
+    fn read_into(&mut self, range: Option<(usize, usize)>, arg: String, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else {
+            self.set_message("No file to read into", cx);
+            return;
+        };
+        let (line, version) = editor.read_with(cx, |editor, _| {
+            let buf = &editor.buf;
+            let line = range.map_or(buf.line_of(editor.vim.cursor), |(_, last)| last);
+            (line.min(buf.last_line()), buf.version())
+        });
+        let put = move |this: &mut Self, text: String, from: &str, cx: &mut Context<Self>| {
+            let said = editor.update(cx, |editor, cx| {
+                if editor.buf.version() != version {
+                    return "The text changed while the command ran".to_string();
+                }
+                if text.is_empty() {
+                    return format!("{from} has no text");
+                }
+                editor.insert_lines_below(line, &text, cx);
+                let lines = text.lines().count();
+                format!("{lines} line{} from {from}", plural(lines))
+            });
+            this.set_message(said, cx);
+        };
+        let Some(command) = arg.strip_prefix('!') else {
+            if arg.is_empty() {
+                self.set_message(
+                    "Give :r a file, as :r notes.txt, or a command, as :r !date",
+                    cx,
+                );
+                return;
+            }
+            let path = from_home(&arg);
+            let path = match path.is_absolute() {
+                true => path,
+                false => self.root.join(path),
+            };
+            return match std::fs::read(&path) {
+                Ok(bytes) => put(self, String::from_utf8_lossy(&bytes).into_owned(), &arg, cx),
+                Err(error) => self.set_message(format!("{arg}: {error}"), cx),
+            };
+        };
+        let command = command.trim().to_string();
+        if command.is_empty() {
+            self.set_message("Give :r ! a command to run, as :r !date", cx);
+            return;
+        }
+        let ran = self.run_in_shell(command.clone(), None, cx);
+        self._shell_task = Some(cx.spawn(async move |this, cx| {
+            let ran = ran.await;
+            let _ = this.update(cx, |this, cx| match ran {
+                Ok(out) if out.code == Some(0) => put(this, out.stdout, &command, cx),
+                Ok(out) => this.set_message(out.failure(&command), cx),
+                Err(error) => this.set_message(format!("Could not run {command}: {error}"), cx),
+            });
+        }));
+    }
+
+    /// Run `command` as `:!` does, on a thread of its own, with `input`
+    /// to read if it is given some. What it printed and what it said was
+    /// wrong come apart.
+    fn run_in_shell(
+        &mut self,
+        command: String,
+        input: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ShellOutput, String>> {
+        let env = self.env.clone();
+        let root = self.root.clone();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        // Not the executor's: the command, and the environment it waits
+        // for, can take minutes.
+        let spawned = std::thread::Builder::new().name("med-shell".into()).spawn({
+            move || {
+                let _ = tx.send(run_shell_apart(&env.wait(), &command, &root, input));
+            }
+        });
+        cx.background_spawn(async move {
+            spawned.map_err(|error| error.to_string())?;
+            rx.await
+                .unwrap_or_else(|_| Err("it stopped before it was done".into()))
+        })
     }
 
     /// What `:!command` printed, in its tab if it is still open, and how
@@ -3407,7 +3538,18 @@ impl Workspace {
                 }
             }
             EditorEvent::Message(message) => self.set_message(message.clone(), cx),
-            EditorEvent::Ex(command) => self.run_ex(command, window, cx),
+            EditorEvent::Ex { range, line } => self.run_ex(line, *range, window, cx),
+            EditorEvent::Operate {
+                name,
+                start,
+                end,
+                linewise,
+            } => match cx.global::<Commands>().handler(name) {
+                Some(Handler::Operator(function)) => {
+                    script::run_operator(function, *start, *end, *linewise, window, cx);
+                }
+                _ => self.set_message(format!("Unknown operator: {name}"), cx),
+            },
             EditorEvent::Command { name, args } => self.run_command(name, args, window, cx),
             EditorEvent::OpenLocation { path, position } => {
                 self.open_location(path, *position, window, cx)
@@ -3806,6 +3948,10 @@ impl Workspace {
             Some(Handler::Script(function)) => {
                 script::run_command(function, args.clone(), window, cx);
             }
+            Some(Handler::Operator(_)) => {
+                let how = format!("{name} is an operator: bind it to a key");
+                self.set_message(how, cx);
+            }
             None => self.set_message(format!("Unknown command: {name}"), cx),
         }
     }
@@ -3855,7 +4001,7 @@ impl Workspace {
         let command = command.strip_prefix(':').unwrap_or(command);
         match self.active_editor().cloned() {
             Some(editor) => editor.update(cx, |editor, cx| editor.ex(command, cx)),
-            None => self.run_ex(command, window, cx),
+            None => self.run_ex(command, None, window, cx),
         }
         cx.defer_in(window, move |this, window, cx| {
             this.run_commands(commands, window, cx)
@@ -3863,8 +4009,15 @@ impl Workspace {
     }
 
     /// An ex command line the vim engine left to us: `name[!] [argument]`,
-    /// or `!command`, which has no space after its name.
-    fn run_ex(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// or `!command`, which has no space after its name. `range` is the
+    /// lines it was given before the name, for a command that uses them.
+    fn run_ex(
+        &mut self,
+        command: &str,
+        range: Option<(usize, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let ((name, arg), bang) = match command.strip_prefix('!') {
             Some(rest) => (("!", rest.trim()), false),
             None => {
@@ -3884,6 +4037,7 @@ impl Workspace {
                     count: None,
                     arg: arg.to_string(),
                     bang,
+                    range,
                 };
                 self.run_command(&name, &args, window, cx);
             }
@@ -5208,8 +5362,19 @@ pub(crate) fn register(commands: &mut Commands) {
     );
     commands.register(
         "workspace.shell",
-        "Run a command with the project's $SHELL in the project's root, as :!cargo test, and show what it prints in a tab once it is done",
-        W(|ws, args, window, cx| ws.shell(args.arg.trim().to_string(), window, cx)),
+        "Run a command with the project's $SHELL in the project's root, as :!cargo test, and show what it prints in a tab once it is done; with a range, as :%!sort, give it those lines and put what it prints in their place",
+        W(|ws, args, window, cx| {
+            let command = args.arg.trim().to_string();
+            match args.range {
+                Some(lines) => ws.filter(lines, command, cx),
+                None => ws.shell(command, window, cx),
+            }
+        }),
+    );
+    commands.register(
+        "workspace.read",
+        "Put a file's text below the cursor's line, as :r notes.txt, or what a command prints, as :r !date; with a line before it, as :3r, below that line",
+        W(|ws, args, _, cx| ws.read_into(args.range, args.arg.trim().to_string(), cx)),
     );
     commands.register(
         "workspace.install_default_config",
@@ -5381,6 +5546,86 @@ fn run_shell(env: &ProjectEnv, command: &str, dir: &Path) -> Result<(String, Opt
     let status = child.wait().map_err(|error| error.to_string())?;
     read.map_err(|error| error.to_string())?;
     Ok((String::from_utf8_lossy(&bytes).into_owned(), status.code()))
+}
+
+/// What a command run by [`run_shell_apart`] printed, what it said was
+/// wrong, and how it ended.
+struct ShellOutput {
+    stdout: String,
+    stderr: String,
+    code: Option<i32>,
+}
+
+impl ShellOutput {
+    /// For the status bar, of a command that did not end well: the first
+    /// line of what it said was wrong, or how it ended.
+    fn failure(&self, command: &str) -> String {
+        let end = match self.code {
+            Some(code) => format!("exit {code}"),
+            None => "stopped by a signal".to_string(),
+        };
+        match self.stderr.lines().find(|line| !line.trim().is_empty()) {
+            Some(line) => format!("{command}: {}", line.trim()),
+            None => format!("{command}: {end}"),
+        }
+    }
+}
+
+/// "s" for any number of things but one.
+fn plural(count: usize) -> &'static str {
+    match count {
+        1 => "",
+        _ => "s",
+    }
+}
+
+/// Run `command` with the project's `$SHELL` in `dir`, as [`run_shell`]
+/// does, but keep apart what it prints and what it says is wrong, and
+/// give it `input` to read.
+fn run_shell_apart(
+    env: &ProjectEnv,
+    command: &str,
+    dir: &Path,
+    input: Option<String>,
+) -> Result<ShellOutput, String> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let shell = env
+        .get("SHELL")
+        .and_then(|shell| shell.to_str())
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or("/bin/sh")
+        .to_string();
+    let mut run = env.command(&shell);
+    run.arg("-c")
+        .arg(command)
+        .current_dir(dir)
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = run.spawn().map_err(|error| format!("{shell}: {error}"))?;
+    // Written from another thread: a command that prints before it has
+    // read everything would else wait for us, and we for it.
+    let writer = child.stdin.take().zip(input).map(|(mut stdin, input)| {
+        std::thread::spawn(move || {
+            // A command that does not read all of it is no error.
+            let _ = stdin.write_all(input.as_bytes());
+        })
+    });
+    let output = child
+        .wait_with_output()
+        .map_err(|error| error.to_string())?;
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    Ok(ShellOutput {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code(),
+    })
 }
 
 /// Quit med, keeping each window's session. Unless `bang`, not while a
