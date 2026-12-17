@@ -2071,3 +2071,244 @@ fn small_motions() {
     check("f(a, |b)", "d[(", "f|b)");
     check("f(|a, b) x", "d])", "f(|) x");
 }
+
+#[test]
+fn a_command_runs_on_the_lines_with_a_pattern() {
+    check("|ax\nb\ncx\nd", ":g/x/d<CR>", "b\n|d");
+    check("|ax\nb\ncx\nd", ":v/x/d<CR>", "ax\n|cx");
+    check("|ax\nb\ncx\nd", ":g!/x/d<CR>", "ax\n|cx");
+    check("|ax\nb\ncx", ":g/x/norm Aend<CR>", "axend\nb\ncxen|d");
+    check("|ax a\nb a\ncx a", ":g/x/s/a/b/<CR>", "bx a\nb a\n|cx b");
+    check("|ax\nbx\ncx\ndx\nex", ":2,4g/x/d<CR>", "ax\n|ex");
+    // Another delimiter, and the delimiter in the pattern.
+    check("|a/b\nc", ":g#/#d<CR>", "|c");
+    check("|a/b\nc", ":g/\\//d<CR>", "|c");
+    // The pattern of the last search.
+    check("|ax\nb\ncx", "/x<CR>:g//d<CR>", "|b");
+    // Every line has it: the last line can go too.
+    check("|a\nb\nc", ":g/./d<CR>", "|");
+    // A line that a command took out before its turn is passed over.
+    check("|x1\nx2\nx3\nx4", ":g/x/.,+1d<CR>", "|");
+    check("|x1\nx2\nx3\ny", ":g/x/.,+1d<CR>", "|");
+    check("|x1\nx2\ny\nx3", ":g/x/j<CR>", "x1 x2\ny\n|x3");
+    // The lines are found before any command runs.
+    check("|x\ny", ":g/x/s/x/y/<CR>:g/y/s/y/x/<CR>", "x\n|x");
+    check("|a\nb\nc", ":g/^/m0<CR>", "|c\nb\na");
+    check("|ax\nb", ":g/x/t.<CR>", "ax\n|ax\nb");
+    check("|ax\nb\ncx", ":g/x/norm O-<CR>", "-\nax\nb\n|-\ncx");
+    // All of it is one step to undo.
+    check("|ax\nb\ncx\nd", ":g/x/d<CR>u", "|ax\nb\ncx\nd");
+    check("|ax\nb\ncx", ":g/x/norm Aend<CR>u", "|ax\nb\ncx");
+    // What `.` does again is the last change that the keys made.
+    check("|ax\nb\ncx", ":g/x/norm Aend<CR>k.", "axend\nben|d\ncxend");
+    // A command that the keys did not end is not one to do again.
+    check("|ax\nb\ncx", ":g/x/d<CR>ix<Esc>:g/b/norm 0d<CR>.", "|xxb");
+
+    let mut h = Harness::new("|ax\nb");
+    // With no command, nothing.
+    assert_eq!(h.keys(":g/x/<CR>").state(), "|ax\nb");
+    h.keys(":g/q/d<CR>");
+    assert_eq!(h.vim.message.as_deref(), Some("Pattern not found: q"));
+    h.keys(":v/./d<CR>");
+    assert_eq!(
+        h.vim.message.as_deref(),
+        Some("Pattern is in every line: .")
+    );
+    h.keys(":g/x/g/x/d<CR>");
+    assert_eq!(
+        h.vim.message.as_deref(),
+        Some("A :g cannot run inside another")
+    );
+    h.keys(":g x<CR>");
+    assert_eq!(
+        h.vim.message.as_deref(),
+        Some("A :g needs a pattern, as /pattern/")
+    );
+    assert_eq!(h.state(), "|ax\nb");
+    // A command that is not the engine's goes to the host, once a line.
+    h.effects.clear();
+    h.keys("yyp:g/x/w<CR>");
+    let host = Effect::Ex("w".to_string());
+    assert_eq!(h.effects, [host.clone(), host]);
+}
+
+#[test]
+fn keys_are_typed_on_lines() {
+    check("|a\nb\nc", ":%norm I- <CR>", "- a\n- b\n-| c");
+    check("a b\n|c d\ne f", ":norm dw<CR>", "a b\n|d\ne f");
+    check("|a b\nc d\ne f", ":2,3normal wD<CR>", "a b\nc \ne| ");
+    // From the start of the line, whatever the cursor's column was.
+    check("ab |cd", ":norm x<CR>", "|b cd");
+    // Keys as a binding writes them.
+    check("|a\nb", ":%norm Ax<lt>Esc>0iy<CR>", "yax\n|ybx");
+    check("|1\n5", ":%norm <lt>C-a><CR>", "2\n|6");
+    // A command that is not done is given up: the next line starts anew.
+    check("|ab\ncd", ":%norm xd<CR>", "b\n|d");
+    check("|ab\ncd", ":%norm x2<CR>", "b\n|d");
+    check("|ab\ncd", ":%norm xv<CR>", "b\n|d");
+    check("|ab\ncd", ":%norm x:d<CR>", "b\n|d");
+    check("|ab\ncd", ":%norm x\"a<CR>x", "b\n|");
+    // A line that the keys took out is passed over; one they put in is
+    // not gone to.
+    check("|a\nb\nc\nd", ":%norm dd<CR>", "|");
+    check("|a\nb", ":%norm ox<CR>", "a\nx\nb\n|x");
+    check("|a\nb\nc\nd", ":%norm J<CR>", "a b\nc| d");
+    // The command line, a macro and `.` are keys like the others.
+    check("|a\nb\nc", ":%norm :s/$/!/<lt>CR><CR>", "a!\nb!\n|c!");
+    check("|a\nb\nc", "qqA!<Esc>q:2,3norm @q<CR>", "a!\nb!\nc|!");
+    check("|a\nb\nc", "A!<Esc>:2,3norm .<CR>", "a!\nb!\nc|!");
+    // `.` is still the change it was.
+    check("|a\nb\nc", "A!<Esc>:2norm .<CR>j.", "a!\nb!\nc|!");
+    // One step to undo; `.` does the last of the changes again.
+    check("|a\nb\nc", ":%norm I- <CR>u", "|a\nb\nc");
+    check("|a\nb\nc", ":norm Ax<CR>j.j.", "ax\nbx\nc|x");
+    check("|a b\nc d\ne f", ":1,2norm xw<CR>j.", " b\n d\ne|f");
+    // The keys after the command line's are read after it.
+    let mut h = Harness::new("|a\nb");
+    h.shared
+        .keymap
+        .bind_keys(MapMode::Normal, "Q", ":%norm Ax<CR>ggdd");
+    assert_eq!(h.keys("Q").state(), "|bx");
+
+    // A macro that runs itself through `:normal` comes to an end.
+    let mut h = Harness::new("|a");
+    h.keys("qq:norm @q<CR>q");
+    h.keys("@q");
+    assert_eq!(
+        h.vim.message.as_deref(),
+        Some("Too many :normal inside one another")
+    );
+    assert_eq!(h.vim.mode, Mode::Normal);
+    assert_eq!(h.keys("x").state(), "|");
+}
+
+#[test]
+fn lines_are_moved_copied_joined_and_put() {
+    // Down, up, to the top, to the end.
+    check("|a\nb\nc\nd", ":m 2<CR>", "b\n|a\nc\nd");
+    check("a\nb\n|c\nd", ":m 1<CR>", "a\n|c\nb\nd");
+    check("a\nb\n|c\nd", ":m 0<CR>", "|c\na\nb\nd");
+    check("|a\nb\nc\nd", ":m $<CR>", "b\nc\nd\n|a");
+    check("a\n|b\nc\nd", ":m+1<CR>", "a\nc\n|b\nd");
+    check("a\n|b\nc\nd", ":m-2<CR>", "|b\na\nc\nd");
+    check("|a\nb\nc\nd", "mxjj:m 'x<CR>", "a\n|c\nb\nd");
+    // A range.
+    check("|a\nb\nc\nd", ":1,2m $<CR>", "c\nd\na\n|b");
+    check("|a\nb\nc\nd", ":3,4m 0<CR>", "c\n|d\na\nb");
+    check("|a\nb\nc\nd", ":2,3move 4<CR>", "a\nd\nb\n|c");
+    check("  |a\nb", ":m 2<CR>", "b\n  |a");
+    // Where they are already.
+    check("a\n|b\nc", ":m .<CR>", "a\n|b\nc");
+    check("a\n|b\nc", ":m 1<CR>", "a\n|b\nc");
+    check("|a\nb\nc", ":1,2m 2<CR>", "a\n|b\nc");
+    check("|a\nb\nc\nd", ":m 2<CR>u", "|a\nb\nc\nd");
+
+    let mut h = Harness::new("|a\nb\nc\nd");
+    h.keys(":1,3m 2<CR>");
+    assert_eq!(
+        h.vim.message.as_deref(),
+        Some("Lines cannot move into themselves")
+    );
+    h.keys(":m x<CR>");
+    assert_eq!(h.vim.message.as_deref(), Some("Not an address: x"));
+    assert_eq!(h.state(), "|a\nb\nc\nd");
+
+    check("|a\nb\nc", ":t .<CR>", "a\n|a\nb\nc");
+    check("|a\nb\nc", ":t $<CR>", "a\nb\nc\n|a");
+    check("a\nb\n|c", ":t 0<CR>", "|c\na\nb\nc");
+    check("|a\nb\nc", ":1,2co 3<CR>", "a\nb\nc\na\n|b");
+    check("|a\nb\nc", ":1,2copy 1<CR>", "a\na\n|b\nb\nc");
+    check("|a\nb\nc", ":2,3t0<CR>", "b\n|c\na\nb\nc");
+    check("|a\nb\nc", ":t.<CR>u", "|a\nb\nc");
+
+    check("|a\n  b\nc", ":j<CR>", "a| b\nc");
+    check("|a\n  b\nc", ":j!<CR>", "a|  b\nc");
+    check("|a\nb\nc\nd", ":1,3j<CR>", "a b| c\nd");
+    check("|a\nb\nc\nd", ":2,3join!<CR>", "a\nb|c\nd");
+    check("a\n|b", ":j<CR>", "a\n|b");
+    check("|a\nb\nc", ":1,3j<CR>u", "|a\nb\nc");
+
+    // A register as lines, whatever it was yanked as.
+    check("|ab cd\ne", "yiw:pu<CR>", "ab cd\n|ab\ne");
+    check("|ab cd\ne", "yiw:pu!<CR>", "|ab\nab cd\ne");
+    check("|ab\ncd\ne", "yj:3pu<CR>", "ab\ncd\ne\nab\n|cd");
+    check("|ab\ncd", "\"ayiwj\"byiw:pu a<CR>", "ab\ncd\n|ab");
+    check("|ab\ncd", "\"ayiwj:1put! a<CR>", "|ab\nab\ncd");
+    check("  |ab", "yy:pu<CR>", "  ab\n  |ab");
+    check("|ab", "yiw:pu<CR>u", "|ab");
+    let mut h = Harness::new("|a");
+    h.keys(":pu q<CR>");
+    assert_eq!(h.vim.message.as_deref(), Some("Nothing in register q"));
+    h.keys(":pu xy<CR>");
+    assert_eq!(h.vim.message.as_deref(), Some("Not a register: xy"));
+}
+
+#[test]
+fn lines_are_sorted() {
+    check("c\n|b\nA\nb", ":sort<CR>", "|A\nb\nb\nc");
+    check("c\n|b\nA\nb", ":sort!<CR>", "|c\nb\nb\nA");
+    check("|a10\na9\nx\n-3", ":sort n<CR>", "|x\n-3\na9\na10");
+    check("|b\na\nb\na", ":sort u<CR>", "|a\nb");
+    check("|b\nC\na", ":sort i<CR>", "|a\nb\nC");
+    check("|B\na\nb", ":sort iu<CR>", "|a\nB");
+    check("|a2z\nb1y\nc3x", ":sort /\\d+/<CR>", "|c3x\nb1y\na2z");
+    check("|a2z\nb10y\nc1x", ":sort r /\\d+/<CR>", "|c1x\nb10y\na2z");
+    check("|a2z\nb10y\nc1x", ":sort nr /\\d+/<CR>", "|c1x\na2z\nb10y");
+    check("|a2\nb1", "/\\d<CR>gg:sort r //<CR>", "|b1\na2");
+    // Lines that compare the same keep their order.
+    check("|b 2\na 1\nb 1", ":sort /\\w /<CR>", "|a 1\nb 1\nb 2");
+    check("|b 2\na 1\nb 1", ":sort! n<CR>", "|b 2\na 1\nb 1");
+    // A range; the short name.
+    check("|d\nc\nb\na", ":2,3sort<CR>", "d\n|b\nc\na");
+    check("d\nc\n|b\na", ":sor<CR>", "|a\nb\nc\nd");
+    check("|b\na", ":sort<CR>u", "|b\na");
+    // In order already: no change to undo.
+    check("|a\nb", "x:sort<CR>u", "|a\nb");
+
+    let mut h = Harness::new("|b\na");
+    h.keys(":sort q<CR>");
+    assert_eq!(h.vim.message.as_deref(), Some("Not a way to sort: q"));
+    assert_eq!(h.state(), "|b\na");
+}
+
+#[test]
+fn ex_commands_name_a_register_or_a_mark() {
+    check("|a\nb\nc", ":2d x<CR>\"xP", "a\n|b\nc");
+    check("|a\nb\nc", ":2,3delete x<CR>\"xp", "a\n|b\nc");
+    check("|a\nb\nc", ":2y x<CR>:1yank<CR>\"xp", "a\n|b\nb\nc");
+    // A capital adds to the register.
+    check("|a\nb\nc", ":1y x<CR>:3y X<CR>\"xP", "a\nb\n|a\nc\nc");
+    // The lines of a mark, and of the last change.
+    check("|a\nb\nc\nd", ":3k x<CR>:'xd<CR>", "a\nb\n|d");
+    check("|a\nb\nc\nd", ":3mark x<CR>'x", "a\nb\n|c\nd");
+    check("a\n|b\nc\nd", ":k x<CR>G:'x,.d<CR>", "|a");
+    check("|a\nb\nc\nd", "jmxjmy:'x,'yd<CR>", "a\n|d");
+    check("|a\nb\nc", "jx:'.,$d<CR>", "|a");
+
+    let mut h = Harness::new("|a\nb");
+    h.keys(":d xy<CR>");
+    assert_eq!(h.vim.message.as_deref(), Some("Not a register: xy"));
+    h.keys(":d :<CR>");
+    assert_eq!(
+        h.vim.message.as_deref(),
+        Some("Register : cannot be written")
+    );
+    h.keys(":k 1<CR>");
+    assert_eq!(h.vim.message.as_deref(), Some("Not a mark: 1"));
+    assert_eq!(h.state(), "|a\nb");
+    // Longer names are the host's, and the engine's names with a `!`
+    // that means nothing to them.
+    h.effects.clear();
+    h.keys(":sort-lines<CR>:m_x<CR>:d!<CR>:mks<CR>:j 3<CR>");
+    let host = |line: &str| Effect::Ex(line.to_string());
+    assert_eq!(
+        h.effects,
+        [
+            host("sort-lines"),
+            host("m_x"),
+            host("d!"),
+            host("mks"),
+            host("j 3")
+        ]
+    );
+}

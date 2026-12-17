@@ -256,16 +256,20 @@ mod tests {
         let (line, state) = cycle(true, state, &line);
         assert_eq!(line, "1,2nohlsearch");
         let (line, state) = cycle(true, state, &line);
+        assert_eq!(line, "1,2norm");
+        let (line, state) = cycle(true, state, &line);
+        assert_eq!(line, "1,2normal");
+        let (line, state) = cycle(true, state, &line);
         assert_eq!(line, "1,2no");
         let (line, _) = cycle(false, state, &line);
-        assert_eq!(line, "1,2nohlsearch");
+        assert_eq!(line, "1,2normal");
 
         // Changed in between: the matches are those of the new line.
         let (_, state) = cycle(true, None, "no");
         let (line, _) = cycle(true, state, "ya");
         assert_eq!(line, "yank");
         let (line, _) = cycle(false, None, "no");
-        assert_eq!(line, "nohlsearch");
+        assert_eq!(line, "normal");
 
         assert!(Completion::step(None, "zz", true, None, &commands).is_none());
         assert!(Completion::step(None, "d! x", true, None, &commands).is_none());

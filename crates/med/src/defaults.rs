@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Ex command names: what can be typed after `:`, and the command it runs.
-/// (Line ranges, `:s`, `:d`, `:y`, `:>`, `:<` and `:noh` are the engine's.)
+/// (Line ranges, `:s`, `:d`, `:y`, `:>`, `:<`, `:noh`, `:g`, `:normal`,
+/// `:m`, `:t`, `:j`, `:pu`, `:sort` and `:k` are the engine's: see
+/// `med_vim::EX_NAMES`.)
 pub const EX: &[(&[&str], &str)] = &[
     (&["w", "write"], "workspace.save"),
     (&["q", "quit"], "workspace.quit"),

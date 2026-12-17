@@ -11521,6 +11521,34 @@ fn replace_mode_is_a_mode_of_its_own(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_engines_ex_commands_run_from_the_command_line(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "c x\nb\na x\n")]);
+    let (ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+
+    let ex = |line: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(":");
+        cx.simulate_input(line);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    ex("sort", cx);
+    assert_eq!(text(&ws, cx), "a x\nb\nc x\n");
+    ex("g/x/norm A!", cx);
+    assert_eq!(text(&ws, cx), "a x!\nb\nc x!\n");
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+    ex("1m $", cx);
+    assert_eq!(text(&ws, cx), "b\nc x!\na x!\n");
+    ex("v/x/t.", cx);
+    assert_eq!(text(&ws, cx), "b\nb\nc x!\na x!\n");
+    // Each was one step to undo.
+    cx.simulate_keystrokes("u u u u");
+    assert_eq!(text(&ws, cx), "c x\nb\na x\n");
+    // A name the engine does not know is still the host's to say so.
+    ex("sortx", cx);
+    assert_eq!(message(&ws, cx), "Not an editor command: sortx");
+}
+
+#[gpui::test]
 fn a_listing_runs_every_command(cx: &mut TestAppContext) {
     let project = Project::new(&[
         ("a.txt", "a\n"),

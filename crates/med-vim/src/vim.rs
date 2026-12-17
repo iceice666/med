@@ -26,6 +26,60 @@ const MAX_MAPPED_KEYS: usize = 1000;
 /// Keys one `@` runs before a macro that calls itself is given up on.
 const MAX_MACRO_KEYS: usize = 100_000;
 
+/// How many `:normal` can run one inside the other: a macro that runs
+/// itself through one would never end.
+const MAX_NORMAL_DEPTH: usize = 16;
+
+/// The name of an ex command, whether a `!` comes after it, and the
+/// rest. The name is the letters at the start; it is empty when `-` or
+/// `_` and a letter come next, for that is a longer name, of a command
+/// that is not the engine's.
+fn split_ex(command: &str) -> (&str, bool, &str) {
+    let len = command.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let (name, rest) = command.split_at(len);
+    let mut after = rest.chars();
+    let longer = matches!(after.next(), Some('-' | '_'))
+        && after.next().is_some_and(|c| c.is_ascii_alphabetic());
+    if longer {
+        return ("", false, command);
+    }
+    match rest.strip_prefix('!') {
+        Some(rest) => (name, true, rest),
+        None => (name, false, rest),
+    }
+}
+
+/// Where the line that started at `at` starts after `edit`, or `None`
+/// if the edit took the line out, or joined it to the line before.
+fn follow_line(at: usize, edit: &med_core::Edit) -> Option<usize> {
+    let (start, end) = (edit.start_char, edit.old_end_char);
+    // The new text ends a line: what comes after it starts one.
+    let ends_line = edit.new_text.ends_with('\n');
+    let nothing_new = edit.new_text.is_empty();
+    if at < start {
+        Some(at)
+    } else if at > end {
+        Some(at - end + edit.new_end_char)
+    } else if start == end {
+        // Text put in where the line starts: lines above it, or else
+        // the start of the line itself.
+        Some(if ends_line { edit.new_end_char } else { at })
+    } else if at == end {
+        // The line break before it went. It still starts a line when
+        // whole lines went, or the new text ends one.
+        let whole_lines = nothing_new && edit.start_point.col == 0;
+        (ends_line || whole_lines).then_some(edit.new_end_char)
+    } else if at == start {
+        // Text went from its start on: the line itself, if whole lines.
+        let whole_lines = nothing_new
+            && edit.old_end_point.row > edit.start_point.row
+            && edit.old_end_point.col == 0;
+        (!whole_lines).then_some(at)
+    } else {
+        None
+    }
+}
+
 /// How many times over `3R` puts in what was typed, at most.
 const MAX_REPEATS: usize = 1000;
 
@@ -415,7 +469,34 @@ pub enum Scroll {
 /// The ex commands the engine runs itself rather than leave to the host
 /// as [`Effect::Ex`], by every name each goes by. Line ranges and `:s`
 /// are the engine's too, but are not names to complete.
-pub const EX_NAMES: &[&str] = &["d", "delete", "y", "yank", "noh", "nohl", "nohlsearch"];
+pub const EX_NAMES: &[&str] = &[
+    "d",
+    "delete",
+    "y",
+    "yank",
+    "noh",
+    "nohl",
+    "nohlsearch",
+    "g",
+    "global",
+    "v",
+    "vglobal",
+    "norm",
+    "normal",
+    "m",
+    "move",
+    "t",
+    "co",
+    "copy",
+    "j",
+    "join",
+    "pu",
+    "put",
+    "sor",
+    "sort",
+    "k",
+    "mark",
+];
 
 /// Something the host has to do on the engine's behalf.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -755,6 +836,14 @@ pub struct Vim {
     replaced: Vec<(usize, String)>,
     /// Replace mode: how many times over what is typed goes in (`3R`).
     replace_count: usize,
+    /// The lines that `:g` and `:normal` still have to go to, as the
+    /// offsets where they start: one list for each that is running. They
+    /// follow the text; `None` is a line that was taken out.
+    line_marks: Vec<Vec<Option<usize>>>,
+    /// A `:g` is running: it cannot run another.
+    in_global: bool,
+    /// How many `:normal` are running, one inside the other.
+    normal_depth: usize,
     /// Where the text typed in this insert begins.
     insert_start: Option<usize>,
     /// The text typed in an insert that has ended, until the register `.`
@@ -844,6 +933,9 @@ impl Vim {
             once: None,
             replaced: Vec::new(),
             replace_count: 1,
+            line_marks: Vec::new(),
+            in_global: false,
+            normal_depth: 0,
             insert_start: None,
             inserted: None,
             changed: None,
@@ -982,6 +1074,9 @@ impl Vim {
             let follow = |mark: &mut usize| *mark = edit.map_char(*mark);
             self.marks.values_mut().for_each(follow);
             self.changes.iter_mut().for_each(follow);
+            for mark in self.line_marks.iter_mut().flatten() {
+                *mark = mark.and_then(|at| follow_line(at, edit));
+            }
             // The last selection is the marks `<` and `>`, and `gv`'s.
             if let Some((anchor, cursor, _)) = &mut self.last_visual {
                 follow(anchor);
@@ -3183,6 +3278,14 @@ impl Vim {
             let n = self.pending.count().unwrap_or(2).max(2);
             (buf.line_of(self.cursor), n - 1)
         };
+        self.join(line, joins, with_space, buf);
+        if self.mode.is_visual() {
+            self.exit_visual();
+        }
+    }
+
+    /// Join `line` with the line after it, `joins` times over.
+    fn join(&mut self, line: usize, joins: usize, with_space: bool, buf: &mut Buffer) {
         for _ in 0..joins {
             if line >= buf.last_line() {
                 break;
@@ -3202,9 +3305,6 @@ impl Vim {
                 buf.delete(le..le + 1);
             }
             self.cursor = le;
-        }
-        if self.mode.is_visual() {
-            self.exit_visual();
         }
     }
 
@@ -4145,7 +4245,9 @@ impl Vim {
 
     // Keep `EX_NAMES` in step with the names matched here.
     fn run_ex(&mut self, text: &str, cx: &mut Ctx<'_>, fx: &mut Vec<Effect>) {
-        let text = text.trim();
+        // The blanks at the end are keys to `:normal`.
+        let whole = text.trim_start();
+        let text = whole.trim_end();
         if text.is_empty() {
             return;
         }
@@ -4156,8 +4258,14 @@ impl Vim {
                 let (s, e) = minmax(a, c);
                 (cx.buf.line_of(s), cx.buf.line_of(e))
             }),
+            marks: self
+                .marks
+                .iter()
+                .map(|(name, at)| (*name, cx.buf.line_of(*at)))
+                .collect(),
         };
-        let (range, rest) = ex::parse_range(text, &range_cx);
+        let (range, rest) = ex::parse_range(whole, &range_cx);
+        let (name, bang, args) = split_ex(rest.trim_start());
         let rest = rest.trim();
         let cur_line = range_cx.cur;
 
@@ -4184,14 +4292,82 @@ impl Vim {
             return;
         }
         let (a, b) = range.unwrap_or((cur_line, cur_line));
-        let op = match rest {
-            "d" | "delete" => Some(Operator::Delete),
-            "y" | "yank" => Some(Operator::Yank),
-            ">" => Some(Operator::Indent),
-            "<" => Some(Operator::Outdent),
-            _ => None,
+        let last_line = range_cx.last;
+        // A word that is all there is after the name: of one character.
+        let one = |args: &str| {
+            let mut chars = args.trim().chars();
+            match (chars.next(), chars.next()) {
+                (None, _) => Ok(None),
+                (Some(c), None) => Ok(Some(c)),
+                _ => Err(()),
+            }
+        };
+        let op = match (name, bang) {
+            ("g" | "global", _) | ("v" | "vglobal", false) => {
+                let (a, b) = range.unwrap_or((0, last_line));
+                let invert = bang || name.starts_with('v');
+                return self.global(a, b, invert, args, cx, fx);
+            }
+            ("norm" | "normal", false) => return self.normal_on_lines(a, b, args, cx, fx),
+            ("m" | "move", false) => return self.move_lines(a, b, args, false, &range_cx, cx),
+            ("t" | "co" | "copy", false) => {
+                return self.move_lines(a, b, args, true, &range_cx, cx);
+            }
+            ("j" | "join", _) if args.trim().is_empty() => {
+                // The line and the one after it, or the lines of a range.
+                let joins = (b - a).max(1);
+                cx.buf.begin(self.cursor);
+                self.join(a, joins, !bang, cx.buf);
+                cx.buf.end();
+                return;
+            }
+            ("pu" | "put", _) => {
+                return match one(args) {
+                    Ok(register) => self.put_lines(b, bang, register, cx),
+                    Err(()) => self.message = Some(format!("Not a register: {}", args.trim())),
+                };
+            }
+            ("sor" | "sort", _) => {
+                let (a, b) = range.unwrap_or((0, last_line));
+                return match ex::parse_sort(args) {
+                    Some(mut sort) => {
+                        sort.reverse |= bang;
+                        self.sort_lines(a, b, &sort, cx);
+                    }
+                    None => self.message = Some(format!("Not a way to sort: {}", args.trim())),
+                };
+            }
+            ("k" | "mark", false) => {
+                let name = one(args).ok().flatten();
+                match name.filter(|c| c.is_ascii_alphabetic() || matches!(c, '\'' | '`')) {
+                    Some('`') => self.marks.insert('\'', cx.buf.line_start(b)),
+                    Some(name) => self.marks.insert(name, cx.buf.line_start(b)),
+                    None => {
+                        self.message = Some(format!("Not a mark: {}", args.trim()));
+                        None
+                    }
+                };
+                return;
+            }
+            ("d" | "delete", false) | ("y" | "yank", false) => {
+                let Ok(register) = one(args) else {
+                    self.message = Some(format!("Not a register: {}", args.trim()));
+                    return;
+                };
+                self.pending.register = register;
+                match name.starts_with('d') {
+                    true => Some(Operator::Delete),
+                    false => Some(Operator::Yank),
+                }
+            }
+            _ => match rest {
+                ">" => Some(Operator::Indent),
+                "<" => Some(Operator::Outdent),
+                _ => None,
+            },
         };
         match op {
+            Some(op) if self.register_is_read_only(op) => {}
             Some(op) => {
                 cx.buf.begin(self.cursor);
                 self.apply_to_lines(op, a, b, cx);
@@ -4199,6 +4375,308 @@ impl Vim {
             }
             None => fx.push(Effect::Ex(text.to_string())),
         }
+    }
+
+    /// `:g/pattern/command`: run the ex `command` on each of the lines
+    /// `first..=last` that has the pattern, or with `invert` on each that
+    /// does not. All of it is one step to undo.
+    fn global(
+        &mut self,
+        first: usize,
+        last: usize,
+        invert: bool,
+        args: &str,
+        cx: &mut Ctx<'_>,
+        fx: &mut Vec<Effect>,
+    ) {
+        if self.in_global {
+            self.message = Some("A :g cannot run inside another".to_string());
+            return;
+        }
+        let Some((pattern, command)) = ex::parse_delimited(args.trim_start()) else {
+            self.message = Some("A :g needs a pattern, as /pattern/".to_string());
+            return;
+        };
+        let pattern = match (pattern.is_empty(), &cx.shared.search) {
+            (false, _) => pattern,
+            (true, Some(search)) => search.pattern.clone(),
+            (true, None) => {
+                self.message = Some("No pattern to look for".to_string());
+                return;
+            }
+        };
+        let regex = ex::build_regex(&pattern, false);
+        let buf = &*cx.buf;
+        // The lines are found first, and then gone to: what the command
+        // does to one line does not change which lines it runs on.
+        let lines: Vec<Option<usize>> = (first..=last.min(buf.last_line()))
+            .filter(|&line| regex.is_match(&buf.line_string(line)) != invert)
+            .map(|line| Some(buf.line_start(line)))
+            .collect();
+        cx.shared.search = Some(Search {
+            pattern: pattern.clone(),
+            regex,
+            forward: true,
+        });
+        if lines.is_empty() {
+            self.message = Some(match invert {
+                true => format!("Pattern is in every line: {pattern}"),
+                false => format!("Pattern not found: {pattern}"),
+            });
+            return;
+        }
+        let command = command.trim_start();
+        if command.trim().is_empty() {
+            return;
+        }
+        self.in_global = true;
+        cx.buf.begin(self.cursor);
+        self.on_lines(lines, cx, |vim, cx| vim.run_ex(command, cx, fx));
+        cx.buf.end();
+        self.in_global = false;
+    }
+
+    /// Run `each` with the cursor at the start of each of `lines`, which
+    /// are the offsets where they start. The lines follow what `each`
+    /// does to the text; one that it took out is passed over.
+    fn on_lines(
+        &mut self,
+        lines: Vec<Option<usize>>,
+        cx: &mut Ctx<'_>,
+        mut each: impl FnMut(&mut Self, &mut Ctx<'_>),
+    ) {
+        self.sync(cx.buf);
+        let level = self.line_marks.len();
+        self.line_marks.push(lines);
+        let mut index = 0;
+        loop {
+            self.sync(cx.buf);
+            let Some(mark) = self.line_marks[level].get(index).copied() else {
+                break;
+            };
+            index += 1;
+            let buf = &*cx.buf;
+            let is_line =
+                |at: &usize| *at <= buf.max_offset() && buf.line_start(buf.line_of(*at)) == *at;
+            if let Some(at) = mark.filter(is_line) {
+                self.cursor = at;
+                self.goal_col = None;
+                each(self, cx);
+            }
+        }
+        self.line_marks.truncate(level);
+    }
+
+    /// `:normal keys`: on each of the lines `first..=last`, from its
+    /// start, the keys as if typed in normal mode. `keys` are written as
+    /// a binding writes them (`<Esc>`, `<C-a>`).
+    fn normal_on_lines(
+        &mut self,
+        first: usize,
+        last: usize,
+        keys: &str,
+        cx: &mut Ctx<'_>,
+        fx: &mut Vec<Effect>,
+    ) {
+        let keys = parse_keys(keys.trim_start());
+        if keys.is_empty() {
+            return;
+        }
+        if self.normal_depth >= MAX_NORMAL_DEPTH {
+            self.message = Some("Too many :normal inside one another".to_string());
+            return;
+        }
+        let buf = &*cx.buf;
+        let lines = (first..=last.min(buf.last_line()))
+            .map(|line| Some(buf.line_start(line)))
+            .collect();
+        self.normal_depth += 1;
+        cx.buf.begin(self.cursor);
+        // The keys run as commands of their own, the last of which `.`
+        // does again. So what is known of the command that is running
+        // (the command line's) is put aside: its keys, those still to
+        // read after it, and that it is not one to repeat. As with a
+        // macro, the keys are not recorded into one.
+        let unread = std::mem::take(&mut self.unread);
+        let typed = std::mem::take(&mut self.keys);
+        let pasted = std::mem::take(&mut self.pasted);
+        let about = (self.cmd_start_mode, self.cmd_changed, self.no_repeat);
+        let was_playing = std::mem::replace(&mut self.playing, true);
+        self.on_lines(lines, cx, |vim, cx| vim.type_keys(&keys, cx, fx));
+        self.playing = was_playing;
+        (self.cmd_start_mode, self.cmd_changed, self.no_repeat) = about;
+        self.pasted = pasted;
+        self.keys = typed;
+        self.unread = unread;
+        cx.buf.end();
+        self.normal_depth -= 1;
+    }
+
+    /// Run `keys` from normal mode, and then give up what they left not
+    /// done: a command half typed, an insert, a selection.
+    fn type_keys(&mut self, keys: &[Key], cx: &mut Ctx<'_>, fx: &mut Vec<Effect>) {
+        let mut queue: VecDeque<Key> = keys.iter().cloned().collect();
+        let mut run = 0;
+        while let Some(key) = queue.pop_front() {
+            run += 1;
+            if run > MAX_MACRO_KEYS {
+                self.message = Some("The keys of :normal never end".to_string());
+                break;
+            }
+            self.dispatch(key, cx, fx);
+            // A macro they ran: its keys come first.
+            if let Some(more) = self.macro_request.take() {
+                for key in more.into_iter().rev() {
+                    queue.push_front(key);
+                }
+            }
+        }
+        // Keys that could be the start of a longer binding get no more.
+        if !self.pending.seq.is_empty() {
+            self.drive(None, cx, fx);
+        }
+        // An insert that the keys left open ends here, as `Esc` ends
+        // it: `.` does that change again, with the `Esc`.
+        let typing = self.once.is_none() && self.mode.is_insert() && self.pending.is_idle();
+        if let Some(mode) = self.once.take() {
+            self.mode = mode;
+        }
+        if self.mode.is_insert() {
+            self.finish_insert(cx.buf);
+        }
+        if self.mode.is_visual() {
+            self.exit_visual();
+        }
+        if self.mode == Mode::Command {
+            self.cmdline = None;
+            self.mode = Mode::Normal;
+        }
+        self.surround = None;
+        self.block_insert = None;
+        self.pending = Pending::default();
+        if let Some(origin) = self.marks.remove(&REMOTE_ORIGIN) {
+            self.cursor = origin;
+        }
+        // The keys of any other command that was not done are not the
+        // start of the next line's.
+        if !self.replaying {
+            let mut keys = std::mem::take(&mut self.keys);
+            let again = self.cmd_changed && !self.no_repeat && self.cmd_start_mode == Mode::Normal;
+            if typing && again {
+                keys.push(Key::Esc);
+                cx.shared.last_change = keys;
+                cx.shared.last_pasted = std::mem::take(&mut self.pasted);
+            }
+        }
+        self.goal_col = None;
+        self.clamp(cx.buf);
+    }
+
+    /// `:m` and `:t`: put the lines `first..=last` below the line that
+    /// `address` names, taking them from where they are or as a copy.
+    fn move_lines(
+        &mut self,
+        first: usize,
+        last: usize,
+        address: &str,
+        copy: bool,
+        range: &RangeCtx,
+        cx: &mut Ctx<'_>,
+    ) {
+        let Some(above) = ex::parse_dest(address, range) else {
+            self.message = Some(format!("Not an address: {}", address.trim()));
+            return;
+        };
+        let buf = &mut *cx.buf;
+        let last = last.min(buf.last_line());
+        let (start, end) = (buf.line_start(first), buf.line_end(last) + 1);
+        let text = buf.slice_string(start..end);
+        let count = last - first + 1;
+        // Where the line starts that has `lines` lines above it.
+        let at = |buf: &Buffer, lines: usize| match lines {
+            0 => 0,
+            lines => buf.line_end(lines - 1) + 1,
+        };
+        buf.begin(self.cursor);
+        // The line that the last of them now is.
+        let now = if copy {
+            buf.insert(at(buf, above), &text);
+            Some(above + count - 1)
+        } else if above > first && above <= last {
+            None
+        } else if above > last + 1 {
+            buf.insert(at(buf, above), &text);
+            buf.delete(start..end);
+            Some(above - 1)
+        } else if above < first {
+            buf.delete(start..end);
+            buf.insert(at(buf, above), &text);
+            Some(above + count - 1)
+        } else {
+            // Below the line before them, or below their last: no move.
+            Some(last)
+        };
+        buf.end();
+        match now {
+            Some(line) => {
+                self.cursor = first_non_blank(buf, line);
+                self.goal_col = None;
+            }
+            None => self.message = Some("Lines cannot move into themselves".to_string()),
+        }
+    }
+
+    /// `:pu`: the text of a register as lines of their own below `line`,
+    /// or with `above` over it.
+    fn put_lines(&mut self, line: usize, above: bool, register: Option<char>, cx: &mut Ctx<'_>) {
+        let found = cx.shared.read_register(register, cx.clipboard, cx.file);
+        let Some(mut text) = found
+            .map(|found| found.text)
+            .filter(|text| !text.is_empty())
+        else {
+            self.message = Some(match register {
+                Some(name) => format!("Nothing in register {name}"),
+                None => "Nothing to put".to_string(),
+            });
+            return;
+        };
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let buf = &mut *cx.buf;
+        let at = match above {
+            true => buf.line_start(line),
+            false => buf.line_end(line) + 1,
+        };
+        buf.begin(self.cursor);
+        buf.insert(at, &text);
+        buf.end();
+        let last = buf.line_of(at) + text.matches('\n').count() - 1;
+        self.cursor = first_non_blank(buf, last);
+        self.goal_col = None;
+    }
+
+    /// `:sort`: the lines `first..=last` in order.
+    fn sort_lines(&mut self, first: usize, last: usize, sort: &ex::Sort, cx: &mut Ctx<'_>) {
+        let buf = &mut *cx.buf;
+        let last = last.min(buf.last_line());
+        let lines: Vec<String> = (first..=last).map(|line| buf.line_string(line)).collect();
+        let pattern = cx
+            .shared
+            .search
+            .as_ref()
+            .map(|search| search.pattern.as_str());
+        let sorted = sort.sorted(lines.clone(), pattern);
+        if sorted != lines {
+            buf.begin(self.cursor);
+            buf.edit(
+                buf.line_start(first)..buf.line_end(last),
+                &sorted.join("\n"),
+            );
+            buf.end();
+        }
+        self.cursor = first_non_blank(buf, first);
+        self.goal_col = None;
     }
 
     fn substitute(&mut self, sub: ex::Substitute, a: usize, b: usize, cx: &mut Ctx<'_>) {
