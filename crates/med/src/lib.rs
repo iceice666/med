@@ -104,6 +104,8 @@ pub struct Settings {
     /// Lines kept between the cursor and the top and bottom of the view,
     /// vim's `scrolloff`; as many as fit where the view is shorter.
     pub scroll_off: usize,
+    /// The cells `gq` and `gw` leave a line at most, vim's `textwidth`.
+    pub text_width: usize,
     /// Mark the cursor's line, vim's `cursorline`.
     pub cursor_line: bool,
     /// Display columns to mark down the view, counted from 1, vim's
@@ -184,6 +186,7 @@ impl Settings {
     pub const FONT_SIZE: f32 = 14.;
     pub const KEY_TIMEOUT: Duration = Duration::from_millis(1000);
     pub const SCROLL_OFF: usize = 3;
+    pub const TEXT_WIDTH: usize = 80;
     pub const RECOVERY_DELAY: Duration = Duration::from_millis(1000);
     pub const RECOVERY_MAX_SIZE: usize = 32 << 20;
     pub const LINE_HEIGHT: f32 = 1.5;
@@ -348,6 +351,7 @@ pub fn init(cx: &mut App) {
         tab_width: None,
         relative_number: false,
         scroll_off: Settings::SCROLL_OFF,
+        text_width: Settings::TEXT_WIDTH,
         cursor_line: true,
         color_columns: Vec::new(),
         wrap: false,

@@ -15,6 +15,7 @@ use crate::fold::Hidden;
 use crate::keymap::{Keymap, Lookup, MapMode, format_keys, parse_keys};
 use crate::motion::{self, Find, WS, class, first_non_blank, leading_ws};
 use crate::number;
+use crate::reflow::Reflow;
 use crate::textobj::{self, ObjRange};
 use med_core::Buffer;
 use regex::Regex;
@@ -178,6 +179,8 @@ pub struct Lang {
     pub tab_width: usize,
     pub expand_tab: bool,
     pub line_comment: Option<String>,
+    /// The cells `gq` and `gw` leave a line at most.
+    pub text_width: usize,
     /// What is closed as it is opened, while [`Shared::auto_pairs`] is on.
     pub pairs: Vec<(char, char)>,
     /// Cells to a row of the screen where lines wrap there, for `gj` and
@@ -204,6 +207,7 @@ impl Default for Lang {
             tab_width: 4,
             expand_tab: true,
             line_comment: None,
+            text_width: 80,
             pairs: PAIRS.to_vec(),
             wrap: None,
             hidden: Hidden::default(),
@@ -566,6 +570,11 @@ pub(crate) enum Operator {
     /// `!`: open the command line on `:{first},{last}!`, for a command
     /// that the lines are given to.
     Filter,
+    /// `gq`: break the lines again so that none is wider than
+    /// [`Lang::text_width`]. The cursor goes to the last of them.
+    Reflow,
+    /// `gw`: as `gq`, and the cursor stays on the text it was on.
+    ReflowKeep,
     /// One that the host defined: its place in [`Shared`]'s list.
     Host(u16),
 }
@@ -2768,7 +2777,11 @@ impl Vim {
                 }
                 self.cursor = first;
             }
-            Operator::Indent | Operator::Outdent | Operator::Comment => {
+            Operator::Indent
+            | Operator::Outdent
+            | Operator::Comment
+            | Operator::Reflow
+            | Operator::ReflowKeep => {
                 self.apply_to_lines(op, rows.0, rows.1, cx);
             }
             Operator::Surround => {
@@ -2954,6 +2967,35 @@ impl Vim {
                 toggle_comment(cx.buf, cx.lang, a, b);
                 self.cursor = first_non_blank(cx.buf, a);
             }
+            Operator::Reflow | Operator::ReflowKeep => {
+                let buf = &mut *cx.buf;
+                let lines: Vec<String> = (a..=b)
+                    .map(|line| buf.slice_string(buf.line_start(line)..buf.line_end(line)))
+                    .collect();
+                let point = buf.offset_to_point(self.cursor);
+                let at = (a..=b)
+                    .contains(&point.row)
+                    .then(|| (point.row - a, point.col));
+                let how = Reflow {
+                    width: cx.lang.text_width,
+                    tab_width: cx.lang.tab_width,
+                    comment: cx.lang.line_comment.as_deref(),
+                };
+                let (new, place) = how.lines(&lines, at);
+                if new != lines {
+                    buf.edit(buf.line_start(a)..buf.line_end(b), &new.join("\n"));
+                }
+                // Lines that are as they are to be: `.` still does the
+                // same to others.
+                self.cmd_changed = true;
+                self.cursor = match place.filter(|_| op == Operator::ReflowKeep) {
+                    Some((line, col)) => {
+                        let line = a + line;
+                        buf.line_start(line) + col.min(buf.line_len(line).saturating_sub(1))
+                    }
+                    None => first_non_blank(buf, a + new.len().saturating_sub(1)),
+                };
+            }
             // `apply_operator` keeps it for itself.
             Operator::Surround | Operator::Format | Operator::Filter | Operator::Host(_) => {}
         }
@@ -2993,7 +3035,11 @@ impl Vim {
                 change_case(cx.buf, op, s, e);
                 self.cursor = s;
             }
-            Operator::Indent | Operator::Outdent | Operator::Comment => {
+            Operator::Indent
+            | Operator::Outdent
+            | Operator::Comment
+            | Operator::Reflow
+            | Operator::ReflowKeep => {
                 let (a, b) = (
                     cx.buf.line_of(s),
                     cx.buf.line_of(e.saturating_sub(1).max(s)),

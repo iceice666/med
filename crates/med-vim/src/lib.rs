@@ -7,6 +7,7 @@ mod fold;
 mod keymap;
 pub mod motion;
 mod number;
+mod reflow;
 mod textobj;
 mod vim;
 

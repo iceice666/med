@@ -17,6 +17,7 @@
 //!                                      ; relative-number, format-on-save,
 //!                                      ; format-on-type, auto-pairs, scroll-off,
 //!                                      ; cursor-line, color-column, wrap,
+//!                                      ; text-width,
 //!                                      ; inlay-hints, code-lens, semantic-tokens,
 //!                                      ; document-colors, linked-editing,
 //!                                      ; indent-guides, whitespace,
@@ -37,7 +38,8 @@
 //!                                      ; auto-pairs, format-on-save,
 //!                                      ; tab-width, relative-number,
 //!                                      ; scroll-off, cursor-line,
-//!                                      ; color-column, wrap, undo-file,
+//!                                      ; color-column, wrap, text-width,
+//!                                      ; undo-file,
 //!                                      ; inlay-hints, code-lens, semantic-tokens,
 //!                                      ; document-colors, linked-editing,
 //!                                      ; format-on-type,
@@ -1636,6 +1638,14 @@ fn scroll_off(value: &Value) -> Result<usize, Error> {
     }
 }
 
+/// The cells of a line, as `text-width` takes them.
+fn text_width(value: &Value) -> Result<usize, Error> {
+    match value.as_int()? {
+        n @ 1..=1000 => Ok(n as usize),
+        _ => Err(failed(format!("{value} is no width for a line of text"))),
+    }
+}
+
 /// The columns `color-column` marks: one, a list of them, or nil for none.
 fn columns(value: &Value) -> Result<Vec<usize>, Error> {
     let column = |value: &Value| match value.as_int()? {
@@ -1672,7 +1682,7 @@ fn no_buffer_option(option: &str) -> Error {
     failed(format!(
         "{option} is not an option a tab has its own of \
          (tab-width relative-number format-on-save code-actions-on-save format-on-type \
-         auto-pairs scroll-off cursor-line color-column wrap inlay-hints code-lens \
+         auto-pairs scroll-off cursor-line color-column wrap text-width inlay-hints code-lens \
          semantic-tokens document-colors linked-editing indent-guides whitespace \
          sticky-scroll git-gutter ligatures)"
     ))
@@ -2199,6 +2209,7 @@ fn define_functions(interp: &mut Interp) {
             "cursor-line" => settings.cursor_line = flag(value)?,
             "color-column" => settings.color_columns = columns(value)?,
             "wrap" => settings.wrap = flag(value)?,
+            "text-width" => settings.text_width = text_width(value)?,
             "inlay-hints" => settings.inlay_hints = flag(value)?,
             "code-lens" => settings.code_lens = flag(value)?,
             "semantic-tokens" => settings.semantic_tokens = flag(value)?,
@@ -2259,7 +2270,7 @@ fn define_functions(interp: &mut Interp) {
             other => {
                 return Err(failed(format!(
                     "{other} is not an option \
-                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides whitespace sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
+                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap text-width inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides whitespace sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
                 )));
             }
         }
@@ -2304,6 +2315,10 @@ fn define_functions(interp: &mut Interp) {
             "wrap" => {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.options.wrap = Some(on))
+            }
+            "text-width" => {
+                let cells = text_width(value)?;
+                Box::new(move |editor| editor.options.text_width = Some(cells))
             }
             "inlay-hints" => {
                 let on = flag(value)?;
@@ -2370,6 +2385,7 @@ fn define_functions(interp: &mut Interp) {
             "cursor-line" => Box::new(|editor| editor.options.cursor_line = None),
             "color-column" => Box::new(|editor| editor.options.color_columns = None),
             "wrap" => Box::new(|editor| editor.options.wrap = None),
+            "text-width" => Box::new(|editor| editor.options.text_width = None),
             "inlay-hints" => Box::new(|editor| editor.options.inlay_hints = None),
             "code-lens" => Box::new(|editor| editor.options.code_lens = None),
             "document-colors" => Box::new(|editor| editor.options.document_colors = None),

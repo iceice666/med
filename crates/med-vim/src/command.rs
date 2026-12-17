@@ -398,6 +398,8 @@ const BUILTINS: &[(&str, Builtin)] = &[
     // The host does these two: the engine says where.
     ("operator.format", op(Operator::Format)),
     ("operator.filter", op(Operator::Filter)),
+    ("operator.reflow", op(Operator::Reflow)),
+    ("operator.reflow_keep", op(Operator::ReflowKeep)),
     // Surround: the operator waits for a motion, then for the delimiter.
     ("surround.add", op(Operator::Surround)),
     ("surround.delete", Builtin::Await(Await::SurroundDelete)),

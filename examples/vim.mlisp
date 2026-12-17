@@ -94,6 +94,8 @@
 (bind '(normal visual operator) "gc" "operator.comment")
 (bind '(normal visual operator) "=" "operator.format")
 (bind '(normal visual operator) "!" "operator.filter")
+(bind '(normal visual operator) "gq" "operator.reflow")
+(bind '(normal visual operator) "gw" "operator.reflow_keep")
 
 ; A register, a mark.
 (bind '(normal visual operator) "\"" "register.select")

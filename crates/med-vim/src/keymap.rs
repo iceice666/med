@@ -646,6 +646,8 @@ pub const VIM_LAYOUT: &[(&[MapMode], &str, &str)] = &[
     (NVO, "gc", "operator.comment"),
     (NVO, "=", "operator.format"),
     (NVO, "!", "operator.filter"),
+    (NVO, "gq", "operator.reflow"),
+    (NVO, "gw", "operator.reflow_keep"),
     (NVO, "\"", "register.select"),
     (NVO, "'", "motion.mark_line"),
     (NVO, "`", "motion.mark"),

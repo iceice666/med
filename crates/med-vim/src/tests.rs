@@ -744,7 +744,7 @@ fn host_commands() {
     // The rest of `g` still works, and an unbound `g` combination is dropped.
     h.keys("$gg");
     assert_eq!(h.state(), "|xabc");
-    h.keys("gqx");
+    h.keys("gzx");
     assert_eq!(h.state(), "|abc");
 }
 
@@ -2467,4 +2467,65 @@ fn the_host_does_some_operators() {
             count: None
         }]
     );
+}
+
+#[test]
+fn lines_are_broken_again() {
+    let check = |before: &str, keys: &str, after: &str| {
+        let mut h = Harness::new(before);
+        h.lang.text_width = 12;
+        h.lang.line_comment = Some("//".to_string());
+        h.keys(keys);
+        assert_eq!(h.state(), after, "keys: {keys}");
+    };
+    // `gq`: the cursor goes to the last of the lines.
+    check(
+        "aa |bb cc dd ee\nff\n\ngg",
+        "gqip",
+        "aa bb cc dd\n|ee ff\n\ngg",
+    );
+    check("|aa\nbb\ncc\n\ndd", "gqip", "|aa bb cc\n\ndd");
+    check("  aa bb |cc dd ee", "gqq", "  aa bb cc\n  |dd ee");
+    check("|aa bb cc dd ee\nff", "gqgq", "aa bb cc dd\n|ee\nff");
+    check("|aa\nbb\ncc\ndd", "2gqq", "|aa bb\ncc\ndd");
+    check("|aa\nbb\ncc\ndd", "gqj", "|aa bb\ncc\ndd");
+    check("aa\n|bb\ncc\ndd", "Vjgq", "aa\n|bb cc\ndd");
+    check("a|a\nbb\ncc", "<C-v>jgq", "|aa bb\ncc");
+    // A motion in a line takes the line.
+    check("|aa bb cc dd ee", "gq$", "aa bb cc dd\n|ee");
+    // A comment keeps what its lines start with.
+    check(
+        "// aa |bb cc dd\n// ee\nlet a = 1;",
+        "gqip",
+        "// aa bb cc\n// dd ee\n|let a = 1;",
+    );
+    check(
+        "// aa |bb cc dd\n// ee\nx",
+        "gqj",
+        "// aa bb cc\n|// dd ee\nx",
+    );
+
+    // `gw`: the cursor stays on the text it was on.
+    check("aa bb cc dd |ee\nff", "gwip", "aa bb cc dd\n|ee ff");
+    check("aa bb cc d|d ee\nff", "gwip", "aa bb cc d|d\nee ff");
+    check("aa\nb|b\n\ncc", "gwip", "aa b|b\n\ncc");
+    check("aa bb cc dd e|e", "gww", "aa bb cc dd\ne|e");
+    check("aa\nbb\nc|c", "vkkgw", "a|a bb cc");
+
+    // One step to undo, and `.` does the same to other lines, even after
+    // lines that were as they are to be.
+    check(
+        "aa |bb cc dd ee\n\nff gg hh ii jj",
+        "gqipu",
+        "aa |bb cc dd ee\n\nff gg hh ii jj",
+    );
+    check(
+        "aa |bb cc dd ee\n\nff gg hh ii jj",
+        "gqip}j.",
+        "aa bb cc dd\nee\n\nff gg hh ii\n|jj",
+    );
+    check("|aa\n\nbb cc dd ee ff", "gqipjj.", "aa\n\nbb cc dd ee\n|ff");
+
+    // Chinese, two cells a char.
+    check("|一二三四五六七八", "gqq", "一二三四五六\n|七八");
 }

@@ -939,6 +939,7 @@ pub struct BufferOptions {
     pub format_on_save: Option<bool>,
     pub code_actions_on_save: Option<Vec<String>>,
     pub scroll_off: Option<usize>,
+    pub text_width: Option<usize>,
     pub cursor_line: Option<bool>,
     pub color_columns: Option<Vec<usize>>,
     pub wrap: Option<bool>,
@@ -1655,6 +1656,7 @@ impl Editor {
                 .or(self.lang.map(|l| l.expand_tab))
                 .unwrap_or(true),
             line_comment: self.lang.and_then(|l| l.line_comment).map(str::to_string),
+            text_width: self.vim_lang.text_width,
             pairs: pairs_for(&path),
             wrap: self.wrap_cells,
             hidden: self.hidden.clone(),
@@ -3657,6 +3659,10 @@ impl Editor {
     ) -> R {
         let viewport = self.viewport(cx);
         self.vim_lang.tab_width = self.tab_width(cx);
+        self.vim_lang.text_width = self.options.text_width.unwrap_or_else(|| {
+            cx.try_global::<Settings>()
+                .map_or(Settings::TEXT_WIDTH, |settings| settings.text_width)
+        });
         self.vim_lang.wrap = self.wrap_cells;
         self.vim_lang.hidden = self.hidden.clone();
         let file = self.register_path();

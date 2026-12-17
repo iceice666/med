@@ -1015,7 +1015,7 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(set-option 'font-sise 12)", cx),
-        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides whitespace sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
+        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap text-width inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides whitespace sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
     );
     assert_eq!(
         eval("(set-option 'font-size 0)", cx),
@@ -11546,6 +11546,66 @@ fn the_engines_ex_commands_run_from_the_command_line(cx: &mut TestAppContext) {
     // A name the engine does not know is still the host's to say so.
     ex("sortx", cx);
     assert_eq!(message(&ws, cx), "Not an editor command: sortx");
+}
+
+#[gpui::test]
+fn text_width_is_how_wide_gq_leaves_lines(cx: &mut TestAppContext) {
+    let words = |count: usize| vec!["word"; count].join(" ");
+    let long = words(30);
+    let project = Project::new(&[
+        ("a.txt", &format!("{long}\n\n{long}\n")),
+        ("b.rs", &format!("    // {long}\nfn main() {{}}\n")),
+    ]);
+    let (ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+    let widths = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| -> Vec<usize> {
+        text(ws, cx)
+            .lines()
+            .map(|line| line.chars().count())
+            .collect()
+    };
+
+    // 80 cells to a line: 16 words and the spaces between them are 79.
+    cx.simulate_keystrokes("g q i p");
+    assert_eq!(widths(&ws, cx), [79, 69, 0, 149]);
+    assert_eq!(cursor(&ws, cx), (2, 1));
+    cx.simulate_keystrokes("u");
+    assert_eq!(widths(&ws, cx), [149, 0, 149]);
+
+    // This tab's own.
+    eval_in(&ws, "(set-buffer-option 'text-width 40)", cx);
+    cx.simulate_keystrokes("g g g q i p");
+    assert_eq!(widths(&ws, cx), [39, 39, 39, 29, 0, 149]);
+    cx.simulate_keystrokes("u");
+    // Every tab's, which this tab goes by again once its own is reset.
+    assert_eq!(lisp("(set-option 'text-width 20)", cx), "nil");
+    cx.simulate_keystrokes("g g g w w");
+    assert_eq!(widths(&ws, cx)[..2], [39, 39]);
+    cx.simulate_keystrokes("u");
+    eval_in(&ws, "(reset-buffer-option 'text-width)", cx);
+    cx.simulate_keystrokes("g g g w w");
+    assert_eq!(widths(&ws, cx)[..2], [19, 19]);
+    assert_eq!(cursor(&ws, cx), (1, 1));
+    cx.simulate_keystrokes("u");
+
+    // A comment: each line starts as the first did.
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_path(&project.path("b.rs"), window, cx);
+    });
+    cx.simulate_keystrokes("g q q");
+    let text = text(&ws, cx);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "    // word word");
+    assert_eq!(lines.len(), 16);
+    assert!(lines[..15].iter().all(|line| line.starts_with("    // ")));
+    assert_eq!(lines[15], "fn main() {}");
+
+    for bad in ["0", "1001", "true", "nil"] {
+        let source = format!("(set-option 'text-width {bad})");
+        assert!(
+            cx.update(|_, cx| crate::script::eval(&source, cx)).is_err(),
+            "{bad}"
+        );
+    }
 }
 
 #[gpui::test]
