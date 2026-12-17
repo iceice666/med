@@ -496,9 +496,21 @@ fn load_grammar(name: &str) -> Option<Grammar> {
                     .map(|config| config.injections),
                 _ => Some(config.injections),
             };
+            // Two queries are only what a language adds to another one.
+            // The rules of that other one come first: a later rule wins.
+            let highlights = match name {
+                "cpp" => format!(
+                    "{}\n{}",
+                    registry.language("c")?.highlights,
+                    config.highlights
+                ),
+                // TypeScript's query here already ends with these rules.
+                "tsx" => registry.language("typescript")?.highlights.to_string(),
+                _ => config.highlights.to_string(),
+            };
             (
                 config.language?,
-                config.highlights.to_string(),
+                highlights,
                 injections
                     .map(|query| query.to_string())
                     .unwrap_or_default(),
@@ -2248,6 +2260,28 @@ mod tests {
                 "no grammar or bad highlight query for {}",
                 lang.name
             );
+        }
+    }
+
+    /// The query of C++ is only what C++ adds to C, and that of TSX only
+    /// what TypeScript adds to JavaScript.
+    #[test]
+    fn a_language_has_the_colors_of_the_one_it_adds_to() {
+        let cpp = "// c\nclass A { int f() { return 1; } };\n";
+        let tsx = "// c\nconst a: number = 1;\nexport const b = <div>{a}</div>;\n";
+        for (file, text, needle, name) in [
+            ("a.cpp", cpp, "// c", "comment"),
+            ("a.cpp", cpp, "return", "keyword"),
+            ("a.cpp", cpp, "int", "type"),
+            ("a.cpp", cpp, "1", "number"),
+            ("a.cpp", cpp, "class", "keyword"),
+            ("a.tsx", tsx, "// c", "comment"),
+            ("a.tsx", tsx, "const", "keyword"),
+            ("a.tsx", tsx, "1", "number"),
+            ("a.tsx", tsx, "number", "type.builtin"),
+        ] {
+            let (buf, syntax) = syntax_of(file, text);
+            assert_eq!(painted(&syntax, &buf, needle), name, "{file}: {needle}");
         }
     }
 
