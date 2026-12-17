@@ -11450,6 +11450,28 @@ fn the_keys_of_insert_mode_reach_the_engine(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "one two\n")]);
     let (ws, cx) = open_with(&[], &project, &["a.txt"], cx);
 
+    // The name of the register is a key for the engine. Any other
+    // letter typed in insert mode or on the command line is text, which
+    // is left for the input method to compose with.
+    let key = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let editor = ws.active_editor().unwrap().read(cx);
+            editor.key_of(&gpui::Keystroke::parse("a").unwrap())
+        })
+    };
+    assert_eq!(key(&ws, cx), Some(med_vim::Key::Char('a')));
+    cx.simulate_keystrokes("i");
+    assert_eq!(key(&ws, cx), None);
+    cx.simulate_keystrokes("ctrl-r");
+    assert_eq!(key(&ws, cx), Some(med_vim::Key::Char('a')));
+    cx.simulate_keystrokes("a");
+    assert_eq!(key(&ws, cx), None);
+    cx.simulate_keystrokes("escape :");
+    assert_eq!(key(&ws, cx), None);
+    cx.simulate_keystrokes("ctrl-r");
+    assert_eq!(key(&ws, cx), Some(med_vim::Key::Char('a')));
+    cx.simulate_keystrokes("a escape");
+
     // ctrl-o: one normal mode command, and insert mode again.
     cx.simulate_keystrokes("i ctrl-o");
     assert_eq!(mode(&ws, cx), Mode::Normal);

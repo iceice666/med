@@ -6460,11 +6460,23 @@ impl Editor {
     // ---- input ---------------------------------------------------------
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = translate_key(&event.keystroke, self.vim.mode) else {
+        let Some(key) = self.key_of(&event.keystroke) else {
             return;
         };
         cx.stop_propagation();
         self.press(key, cx);
+    }
+
+    /// A keystroke as the engine's key, or `None` for one that is left
+    /// to the input method.
+    pub(crate) fn key_of(&self, keystroke: &Keystroke) -> Option<Key> {
+        // The name of a register after `ctrl-r` is a key as in normal
+        // mode: an input method would start to compose with it.
+        let mode = match self.vim.awaits_register() {
+            true => Mode::Normal,
+            false => self.vim.mode,
+        };
+        translate_key(keystroke, mode)
     }
 
     /// A key press as the user makes it: the menus get first refusal, then
@@ -8488,8 +8500,9 @@ impl EntityInputHandler for Editor {
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
         // Outside insert mode keys are commands, not text; keeping the input
-        // method out of it stops it swallowing them.
-        self.vim.mode.is_insert() || self.vim.mode == Mode::Command
+        // method out of it stops it swallowing them. So is the name of a
+        // register after `ctrl-r`.
+        (self.vim.mode.is_insert() || self.vim.mode == Mode::Command) && !self.vim.awaits_register()
     }
 }
 

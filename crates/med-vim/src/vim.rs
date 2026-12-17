@@ -1040,6 +1040,15 @@ impl Vim {
         !self.pending.is_idle()
     }
 
+    /// True while the next key names the register to type the text of,
+    /// after `ctrl-r` in insert mode or on the command line. A host that
+    /// gives the keys of text to an input method gives this one to the
+    /// engine: a name is a key, not text to compose.
+    pub fn awaits_register(&self) -> bool {
+        matches!(self.pending.awaiting, Some(Await::InsertRegister))
+            || self.cmdline.as_ref().is_some_and(|line| line.register)
+    }
+
     /// What a half-typed command is waiting for, for a host that shows
     /// which keys can come next. `None` when no command is half typed.
     pub fn pending_keys(&self) -> Option<PendingKeys> {
