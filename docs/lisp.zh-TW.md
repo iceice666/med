@@ -287,6 +287,7 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | 函式 | 給出或作用 |
 | --- | --- |
 | `(cursor)`、`(set-cursor line column)` | 游標的位置；將它移到別處 |
+| `(language-at [line column])` | 某個位置的文字的語言，沒給位置就是游標所在的地方，名稱和 `(buffer-language)` 給檔案的一樣。檔案裡有另一種語言的程式碼時，是那個位置所在的程式碼的語言：Markdown 檔案的 Rust 區塊裡是 `"rust"`，HTML 檔案的 `<script>` 裡是 `"javascript"` |
 | `(mode)` | `'normal` `'insert` `'replace` `'visual` `'visual-line` `'visual-block` `'command` |
 | `(selection)` | `(:start :end :text :kind)`，或 `nil` |
 | `(line-count)`、`(buffer-line n)` | 行數；某一行的文字 |

@@ -263,6 +263,15 @@ pub trait SyntaxTree {
 
     /// Where the next (or the previous) object of `kind` starts.
     fn neighbor(&mut self, buf: &Buffer, pos: usize, kind: char, forward: bool) -> Option<usize>;
+
+    /// What starts a line comment in the code at `pos`, if that is code
+    /// of another language than the buffer's, as a Rust block in a
+    /// Markdown file: `Some(None)` if that language has no line
+    /// comments. `None` where the text is of the buffer's language:
+    /// [`Lang::line_comment`] says what starts a comment there.
+    fn line_comment_at(&mut self, _buf: &Buffer, _pos: usize) -> Option<Option<String>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2973,7 +2982,8 @@ impl Vim {
                 self.cursor = buf.line_start(a) + col.min(buf.line_len(a));
             }
             Operator::Comment => {
-                toggle_comment(cx.buf, cx.lang, a, b);
+                let token = line_comment(cx, a, b);
+                toggle_comment(cx.buf, token.as_deref(), a, b);
                 self.cursor = first_non_blank(cx.buf, a);
             }
             Operator::Reflow | Operator::ReflowKeep => {
@@ -2985,10 +2995,12 @@ impl Vim {
                 let at = (a..=b)
                     .contains(&point.row)
                     .then(|| (point.row - a, point.col));
+                let comment = line_comment(cx, a, b);
+                let buf = &mut *cx.buf;
                 let how = Reflow {
                     width: cx.lang.text_width,
                     tab_width: cx.lang.tab_width,
-                    comment: cx.lang.line_comment.as_deref(),
+                    comment: comment.as_deref(),
                 };
                 let (new, place) = how.lines(&lines, at);
                 if new != lines {
@@ -4972,8 +4984,20 @@ fn change_case(buf: &mut Buffer, op: Operator, start: usize, end: usize) {
     }
 }
 
-fn toggle_comment(buf: &mut Buffer, lang: &Lang, a: usize, b: usize) {
-    let Some(token) = lang.line_comment.as_deref() else {
+/// What starts a line comment in the lines `a..=b`: in the language of
+/// the first of them that is not blank, where it starts. That is the
+/// buffer's language, or that of code of another language the line is in.
+fn line_comment(cx: &mut Ctx, a: usize, b: usize) -> Option<String> {
+    let line = (a..=b)
+        .find(|&line| !motion::is_blank_line(cx.buf, line))
+        .unwrap_or(a);
+    let pos = first_non_blank(cx.buf, line);
+    let inner = (cx.syntax.as_deref_mut()).and_then(|syntax| syntax.line_comment_at(cx.buf, pos));
+    inner.unwrap_or_else(|| cx.lang.line_comment.clone())
+}
+
+fn toggle_comment(buf: &mut Buffer, token: Option<&str>, a: usize, b: usize) {
+    let Some(token) = token else {
         return;
     };
     let token_len = token.chars().count();

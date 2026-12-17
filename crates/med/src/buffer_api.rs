@@ -3,6 +3,10 @@
 //! ```lisp
 //! (cursor)                        ; (line column), both counted from 1
 //! (set-cursor 12 1)
+//! (language-at)                   ; the language of the text at the cursor:
+//!                                 ; of the code it is in ("rust" in a block
+//!                                 ; of a Markdown file), or of the file
+//! (language-at 12 1)              ; and at another place
 //! (mode)                          ; 'normal 'insert 'visual 'visual-line
 //!                                 ; 'visual-block 'command
 //! (selection)                     ; (:start (l c) :end (l c) :text :kind), or nil
@@ -184,6 +188,34 @@ pub(crate) fn define_functions(interp: &mut Interp) {
             editor.move_cursor(offset, cx);
         });
         Ok(Value::Nil)
+    });
+
+    // (language-at [line column]): the language of the text at a place,
+    // or at the cursor, named as `buffer-language` names the file's. In a
+    // file with code of another language in it, as a block of Rust in a
+    // Markdown file, that is the language of the code the place is in.
+    interp.define_native("language-at", Arity::between(0, 2), |call, args| {
+        let at = match args {
+            [] => None,
+            [line, column] => {
+                let place = Value::list([line.clone(), column.clone()]);
+                Some(self::place("language-at", &place)?)
+            }
+            _ => {
+                return Err(failed(
+                    "language-at: expected a line and a column, or neither",
+                ));
+            }
+        };
+        let cx = script::app(call)?;
+        let language = editor("language-at", cx)?.update(cx, |editor, _| {
+            let offset = match at {
+                Some((line, column)) => editor.offset_at_place(line, column),
+                None => editor.vim.cursor,
+            };
+            editor.language_name_at(offset)
+        });
+        Ok(Value::from(language))
     });
 
     // (forget-undo): leave nothing to undo or redo in the tab up, its

@@ -867,6 +867,29 @@ impl Layers {
             .find_map(|layer| layer.inner.language_at(byte).or(layer.lang))
     }
 
+    /// The layers with the byte `at` in their text and a tree, the one
+    /// deepest in first.
+    fn at<'a>(&'a self, at: usize, found: &mut Vec<&'a Layer>) {
+        for layer in self.near(&(at..at + 1)) {
+            if layer.tree.is_some() && layer.contains(at) {
+                layer.inner.at(at, found);
+                found.push(layer);
+            }
+        }
+    }
+
+    /// The layers that are code of a language of med's, and those in
+    /// them and in the others: where there are functions, types and
+    /// comments to find.
+    fn code<'a>(&'a self, found: &mut Vec<&'a Layer>) {
+        for layer in (self.single.iter()).chain(&self.each).chain(&self.combined) {
+            if layer.lang.is_some() && layer.tree.is_some() {
+                found.push(layer);
+            }
+            layer.inner.code(found);
+        }
+    }
+
     /// Leave no more than `left` layers in the layers of these layers,
     /// the first ones in the text, and count them off `left`. True if
     /// some were taken away.
@@ -1484,6 +1507,13 @@ impl Syntax {
         self.layers.language_at(byte).unwrap_or(self.lang)
     }
 
+    /// As [`Syntax::language_at`], of the text as it is now: the buffer
+    /// may have been edited since the last [`Syntax::update`].
+    pub fn language_now_at(&mut self, buf: &Buffer, byte: usize) -> &'static LangInfo {
+        self.ensure_current(buf);
+        self.language_at(byte)
+    }
+
     /// Have the tree be of the text as it is now. Between two
     /// [`Syntax::update`]s the buffer may have been edited (a macro, a
     /// repeated change): what asks about the text then gets a fresh parse.
@@ -1627,14 +1657,39 @@ impl Syntax {
             .collect()
     }
 
+    /// The trees with the byte `at` in their text: that of the code
+    /// deepest in first, the buffer's last, each with its layer.
+    fn trees_at(&self, at: usize) -> Vec<(&Tree, Option<&Layer>)> {
+        let mut layers = Vec::new();
+        self.layers.at(at, &mut layers);
+        let layers = layers
+            .into_iter()
+            .map(|layer| (layer.tree.as_ref(), Some(layer)));
+        (layers.chain([(self.tree.as_ref(), None)]))
+            .filter_map(|(tree, layer)| Some((tree?, layer)))
+            .collect()
+    }
+
+    /// The trees of the buffer and of all the code in it that is of a
+    /// language of med's, each with its layer.
+    fn trees(&self) -> Vec<(&Tree, Option<&Layer>)> {
+        let mut layers = Vec::new();
+        self.layers.code(&mut layers);
+        let layers = layers
+            .into_iter()
+            .map(|layer| (layer.tree.as_ref(), Some(layer)));
+        ([(self.tree.as_ref(), None)].into_iter().chain(layers))
+            .filter_map(|(tree, layer)| Some((tree?, layer)))
+            .collect()
+    }
+
     /// The functions, types and the like the line `line` is in that start
     /// on a line before it: the first line of each and its last, the
     /// outermost first. Of those that start on the same line, the
-    /// outermost. What sticky scroll shows at the top of the view.
+    /// outermost. What sticky scroll shows at the top of the view. Those
+    /// of the code the line is in come after those of the text the code
+    /// is in.
     pub fn scopes(&self, buf: &Buffer, line: usize) -> Vec<(usize, usize)> {
-        let Some(tree) = &self.tree else {
-            return Vec::new();
-        };
         if line > buf.last_line() {
             return Vec::new();
         }
@@ -1646,22 +1701,25 @@ impl Syntax {
         let len = buf.len_bytes();
         let at = (buf.char_to_byte(buf.line_start(line)) + blanks).min(len);
         let line_at = |byte: usize| buf.line_of(buf.byte_to_char(byte.min(len)));
-        let mut node = tree.root_node().descendant_for_byte_range(at, at);
         let mut scopes = Vec::new();
-        // Not the root: Python's is a `module`, a type's name in Ruby.
-        while let Some(n) = node.filter(|n| n.parent().is_some()) {
-            if is_scope(n) {
-                let start = line_at(n.start_byte());
-                // Its last byte: a body can take in the line break after
-                // it, and a section the blank lines up to the next one.
-                let end = line_at(n.end_byte().saturating_sub(1).max(n.start_byte()));
-                if start < line && line <= end {
-                    scopes.push((start, end));
+        for (tree, _) in self.trees_at(at).into_iter().rev() {
+            let mut node = tree.root_node().descendant_for_byte_range(at, at);
+            let mut inner = Vec::new();
+            // Not the root: Python's is a `module`, a type's name in Ruby.
+            while let Some(n) = node.filter(|n| n.parent().is_some()) {
+                if is_scope(n) {
+                    let start = line_at(n.start_byte());
+                    // Its last byte: a body can take in the line break after
+                    // it, and a section the blank lines up to the next one.
+                    let end = line_at(n.end_byte().saturating_sub(1).max(n.start_byte()));
+                    if start < line && line <= end {
+                        inner.push((start, end));
+                    }
                 }
+                node = n.parent();
             }
-            node = n.parent();
+            scopes.extend(inner.into_iter().rev());
         }
-        scopes.reverse();
         scopes.dedup_by_key(|&mut (start, _)| start);
         scopes
     }
@@ -1669,65 +1727,86 @@ impl Syntax {
     /// What can be folded: each node of the tree over more than one line,
     /// and comments on lines that follow each other, as one; as its first
     /// line and its last. Of those that start on the same line, the
-    /// outermost. In the order they start.
+    /// outermost. In the order they start. The nodes of code in another
+    /// language too. Where that code is many texts parsed as one, as all
+    /// the `{expressions}` of a Svelte file, only the nodes in one of the
+    /// texts: a node from one text into the next is not one thing to fold.
     pub fn folds(&self, buf: &Buffer) -> Vec<(usize, usize)> {
-        let Some(tree) = &self.tree else {
-            return Vec::new();
-        };
-        // The tree can be a change behind the text for a paint.
-        let len = buf.len_bytes();
-        let line_at = |byte: usize| buf.line_of(buf.byte_to_char(byte.min(len)));
         let mut folds: Vec<(usize, usize)> = Vec::new();
-        // Lines that are a comment of one line and nothing else.
-        let mut comments: Vec<usize> = Vec::new();
-        let mut cursor = tree.walk();
-        // Not the root: it is the whole file.
-        let mut more = cursor.goto_first_child();
-        while more {
-            let node = cursor.node();
-            // Its last byte: a body can take in the line break after it.
-            let start = line_at(node.start_byte());
-            let end = line_at(node.end_byte().saturating_sub(1).max(node.start_byte()));
-            let many = end > start;
-            if many && node.is_named() && folds.last().is_none_or(|&(last, _)| last < start) {
-                folds.push((start, end));
-            }
-            if !many && is_comment(node) {
-                let text = buf.line_string(start);
-                let blanks = text.len() - text.trim_start_matches([' ', '\t']).len();
-                if node.start_position().column == blanks {
-                    comments.push(start);
-                }
-            }
-            // A node on one line has none over more under it.
-            if many && cursor.goto_first_child() {
-                continue;
-            }
-            more = loop {
-                if cursor.goto_next_sibling() {
-                    break true;
-                }
-                if !cursor.goto_parent() || cursor.depth() == 0 {
-                    break false;
-                }
-            };
-        }
-        comments.dedup();
-        let mut at = 0;
-        while at < comments.len() {
-            let mut end = at;
-            while comments.get(end + 1) == Some(&(comments[end] + 1)) {
-                end += 1;
-            }
-            if end > at {
-                folds.push((comments[at], comments[end]));
-            }
-            at = end + 1;
+        for (tree, layer) in self.trees() {
+            tree_folds(tree, layer, buf, &mut folds);
         }
         // The outermost first of those that start on a line.
         folds.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
         folds.dedup_by_key(|&mut (start, _)| start);
         folds
+    }
+}
+
+/// Add to `folds` what can be folded in one tree: its nodes over more
+/// than one line, and its comments on lines that follow each other. Of
+/// the tree of a `layer` of many texts, only the nodes in one of them.
+fn tree_folds(tree: &Tree, layer: Option<&Layer>, buf: &Buffer, folds: &mut Vec<(usize, usize)>) {
+    let texts = layer.map_or(&[][..], |layer| &layer.contents[..]);
+    let in_one_text = |node: Node| {
+        if texts.len() < 2 {
+            return true;
+        }
+        let after = texts.partition_point(|text| text.range.start <= node.start_byte());
+        (after.checked_sub(1)).is_some_and(|index| node.end_byte() <= texts[index].range.end)
+    };
+    // The tree can be a change behind the text for a paint.
+    let len = buf.len_bytes();
+    let line_at = |byte: usize| buf.line_of(buf.byte_to_char(byte.min(len)));
+    // The line the last fold of this tree starts on.
+    let mut last: Option<usize> = None;
+    // Lines that are a comment of one line and nothing else.
+    let mut comments: Vec<usize> = Vec::new();
+    let mut cursor = tree.walk();
+    // Not the root: it is the whole file.
+    let mut more = cursor.goto_first_child();
+    while more {
+        let node = cursor.node();
+        // Its last byte: a body can take in the line break after it.
+        let start = line_at(node.start_byte());
+        let end = line_at(node.end_byte().saturating_sub(1).max(node.start_byte()));
+        let many = end > start;
+        let outermost = last.is_none_or(|last| last < start);
+        if many && node.is_named() && outermost && in_one_text(node) {
+            folds.push((start, end));
+            last = Some(start);
+        }
+        if !many && is_comment(node) {
+            let text = buf.line_string(start);
+            let blanks = text.len() - text.trim_start_matches([' ', '\t']).len();
+            if node.start_position().column == blanks {
+                comments.push(start);
+            }
+        }
+        // A node on one line has none over more under it.
+        if many && cursor.goto_first_child() {
+            continue;
+        }
+        more = loop {
+            if cursor.goto_next_sibling() {
+                break true;
+            }
+            if !cursor.goto_parent() || cursor.depth() == 0 {
+                break false;
+            }
+        };
+    }
+    comments.dedup();
+    let mut at = 0;
+    while at < comments.len() {
+        let mut end = at;
+        while comments.get(end + 1) == Some(&(comments[end] + 1)) {
+            end += 1;
+        }
+        if end > at {
+            folds.push((comments[at], comments[end]));
+        }
+        at = end + 1;
     }
 }
 
@@ -1765,33 +1844,40 @@ pub fn indent_folds(indents: impl IntoIterator<Item = Option<usize>>) -> Vec<(us
 
 // ---- what the vim engine asks ---------------------------------------------
 
+/// True if `node` is an object of `kind`.
+fn is_kind(node: Node, kind: Kind) -> bool {
+    match kind {
+        Kind::Function => is_function(node),
+        Kind::Type => is_type(node),
+        Kind::Comment => is_comment(node),
+        Kind::Argument => node.is_named() && node.parent().is_some_and(is_argument_list),
+    }
+}
+
 impl Syntax {
-    /// The smallest node of `kind` around the byte `at`. For an argument
-    /// that is the one the byte is in, or else the nearest in its list.
+    /// The smallest node of `kind` around the byte `at`: in the code
+    /// deepest in at that place, or else in the text that code is in.
+    /// For an argument that is the one the byte is in, or else the
+    /// nearest in its list.
     fn node_at(&self, at: usize, kind: Kind) -> Option<Node<'_>> {
-        let root = self.tree.as_ref()?.root_node();
-        let mut node = root.descendant_for_byte_range(at, at)?;
-        loop {
-            let found = match kind {
-                Kind::Function => is_function(node),
-                Kind::Type => is_type(node),
-                Kind::Comment => is_comment(node),
-                Kind::Argument => node.is_named() && node.parent().is_some_and(is_argument_list),
-            };
-            if found {
-                return Some(node);
-            }
-            // On the brackets or a comma of the list itself.
-            if kind == Kind::Argument && is_argument_list(node) {
-                let mut cursor = node.walk();
-                let arguments: Vec<Node> = node.named_children(&mut cursor).collect();
-                let after = arguments.iter().find(|arg| arg.start_byte() >= at);
-                if let Some(argument) = after.or(arguments.last()) {
-                    return Some(*argument);
+        (self.trees_at(at).into_iter()).find_map(|(tree, _)| {
+            let mut node = tree.root_node().descendant_for_byte_range(at, at)?;
+            loop {
+                if is_kind(node, kind) {
+                    return Some(node);
                 }
+                // On the brackets or a comma of the list itself.
+                if kind == Kind::Argument && is_argument_list(node) {
+                    let mut cursor = node.walk();
+                    let arguments: Vec<Node> = node.named_children(&mut cursor).collect();
+                    let after = arguments.iter().find(|arg| arg.start_byte() >= at);
+                    if let Some(argument) = after.or(arguments.last()) {
+                        return Some(*argument);
+                    }
+                }
+                node = node.parent()?;
             }
-            node = node.parent()?;
-        }
+        })
     }
 
     /// The bytes of the text object `kind` that `node` is.
@@ -1843,33 +1929,28 @@ impl Syntax {
         }
     }
 
-    /// Where every node of `kind` starts, in bytes.
+    /// Where every node of `kind` starts, in bytes: in the buffer's
+    /// tree and in the code of other languages. In no order.
     fn starts(&self, kind: Kind) -> Vec<usize> {
-        let Some(tree) = &self.tree else {
-            return Vec::new();
-        };
         let mut starts = Vec::new();
-        let mut cursor = tree.walk();
-        loop {
-            let node = cursor.node();
-            let found = match kind {
-                Kind::Function => is_function(node),
-                Kind::Type => is_type(node),
-                Kind::Comment => is_comment(node),
-                Kind::Argument => node.is_named() && node.parent().is_some_and(is_argument_list),
-            };
-            if found {
-                starts.push(node.start_byte());
-            }
-            if cursor.goto_first_child() {
-                continue;
-            }
-            while !cursor.goto_next_sibling() {
-                if !cursor.goto_parent() {
-                    return starts;
+        for (tree, _) in self.trees() {
+            let mut cursor = tree.walk();
+            'tree: loop {
+                let node = cursor.node();
+                if is_kind(node, kind) {
+                    starts.push(node.start_byte());
+                }
+                if cursor.goto_first_child() {
+                    continue;
+                }
+                while !cursor.goto_next_sibling() {
+                    if !cursor.goto_parent() {
+                        break 'tree;
+                    }
                 }
             }
         }
+        starts
     }
 }
 
@@ -1925,17 +2006,32 @@ impl med_vim::SyntaxTree for Syntax {
     fn enclosing(&mut self, buf: &Buffer, start: usize, end: usize) -> Option<(usize, usize)> {
         self.ensure_current(buf);
         let range = buf.char_to_byte(start)..buf.char_to_byte(end);
-        let root = self.tree.as_ref()?.root_node();
-        let mut node = root.named_descendant_for_byte_range(range.start, range.end)?;
-        // The node that is exactly what is selected adds nothing.
-        while node.byte_range() == range
-            || node.start_byte() > range.start
-            || node.end_byte() < range.end
-        {
-            node = node.parent()?;
-        }
-        let found = node.byte_range();
+        // In the code deepest in that has all of the range; when that
+        // code has no node with more than the range, in the text the
+        // code is in.
+        let found = (self.trees_at(range.start).into_iter()).find_map(|(tree, layer)| {
+            let last = range.end.saturating_sub(1).max(range.start);
+            if layer.is_some_and(|layer| !layer.contains(last)) {
+                return None;
+            }
+            let root = tree.root_node();
+            let mut node = root.named_descendant_for_byte_range(range.start, range.end)?;
+            // The node that is exactly what is selected adds nothing.
+            while node.byte_range() == range
+                || node.start_byte() > range.start
+                || node.end_byte() < range.end
+            {
+                node = node.parent()?;
+            }
+            Some(node.byte_range())
+        })?;
         Some((buf.byte_to_char(found.start), buf.byte_to_char(found.end)))
+    }
+
+    fn line_comment_at(&mut self, buf: &Buffer, pos: usize) -> Option<Option<String>> {
+        self.ensure_current(buf);
+        let lang = self.layers.language_at(buf.char_to_byte(pos))?;
+        Some(lang.line_comment.map(str::to_string))
     }
 
     fn neighbor(&mut self, buf: &Buffer, pos: usize, kind: char, forward: bool) -> Option<usize> {
@@ -3271,5 +3367,207 @@ fn add(left: i32, right: i32) -> i32 {
         let text = "a\n  b\n    c\n\n  d\ne\n  f\n\ng\n";
         assert_eq!(indent_folds(indents(text)), [(0, 4), (1, 2), (5, 6)]);
         assert_eq!(indent_folds(indents("a\nb\n")), []);
+    }
+
+    /// A Markdown file with a block of Rust and a block of Python.
+    const BLOCKS: &str = "# Title\n\nsome text\n\n```rust\nconst A: u8 = 1;\n\n\
+        fn add(left: i32, right: i32) -> i32 {\n    // sum\n    left + right\n}\n```\n\n\
+        more `text`\n\n```python\ndef f(x):\n    return x\n```\n";
+
+    const RUST_FN: &str = "fn add(left: i32, right: i32) -> i32 {\n    // sum\n    left + right\n}";
+
+    #[test]
+    fn text_objects_are_found_in_code_of_other_languages() {
+        use med_vim::SyntaxTree as _;
+        let (mut buf, mut syntax) = syntax_of("a.md", BLOCKS);
+        let mut object = |buf: &Buffer, needle: &str, kind: char, around: bool| {
+            let pos = buf.byte_to_char(buf.text().find(needle).unwrap());
+            let (start, end) = syntax.object(buf, pos, kind, around)?;
+            Some(buf.slice_string(start..end))
+        };
+        assert_eq!(object(&buf, "left +", 'f', true).as_deref(), Some(RUST_FN));
+        assert_eq!(
+            object(&buf, "left +", 'f', false).as_deref(),
+            Some("// sum\n    left + right")
+        );
+        assert_eq!(
+            object(&buf, "right: i32", 'a', true).as_deref(),
+            Some(", right: i32")
+        );
+        assert_eq!(object(&buf, "// sum", 'c', true).as_deref(), Some("// sum"));
+        assert_eq!(
+            object(&buf, "return", 'f', true).as_deref(),
+            Some("def f(x):\n    return x")
+        );
+        // In the code but in no function, and in the text: there is none,
+        // and not all the file.
+        assert_eq!(object(&buf, "const A", 'f', true), None);
+        assert_eq!(object(&buf, "some text", 'f', true), None);
+        // The text changed and the tree was not told.
+        buf.insert(0, "a line\n\n");
+        assert_eq!(object(&buf, "left +", 'f', true).as_deref(), Some(RUST_FN));
+
+        // Code with no function around the cursor, in a function of the
+        // code it is in: the HTML in a function of a PHP file.
+        let text = "<?php\nfunction f() {\n?>\n<p>text</p>\n<?php\n}\n";
+        let (buf, mut syntax) = syntax_of("a.php", text);
+        assert_eq!(syntax.language_at(text.find("text").unwrap()).name, "html");
+        let pos = buf.byte_to_char(text.find("text").unwrap());
+        let (start, end) = syntax.object(&buf, pos, 'f', true).unwrap();
+        assert_eq!(buf.slice_string(start..end), text[6..].trim_end());
+    }
+
+    #[test]
+    fn a_selection_grows_from_code_to_the_text_around_it() {
+        use med_vim::SyntaxTree as _;
+        let (buf, mut syntax) = syntax_of("a.md", BLOCKS);
+        let at = buf.byte_to_char(BLOCKS.find("left +").unwrap());
+        let mut range = (at, at + 1);
+        let mut seen = Vec::new();
+        while let Some(next) = syntax.enclosing(&buf, range.0, range.1) {
+            assert!(next.0 <= range.0 && next.1 >= range.1 && next != range);
+            seen.push(buf.slice_string(next.0..next.1));
+            range = next;
+        }
+        let code = "const A: u8 = 1;\n\n".to_string() + RUST_FN + "\n";
+        let block = format!("```rust\n{code}```\n");
+        // The name, the expression, the body, the function, all the code,
+        // its block, and the section of the file.
+        let want = [
+            "left",
+            "left + right",
+            "{\n    // sum\n    left + right\n}",
+            RUST_FN,
+            &code,
+            &block,
+            BLOCKS,
+        ];
+        assert_eq!(seen, want);
+
+        // A selection from the code to the text after it is not in the
+        // code: the nodes are those of the file.
+        let start = buf.byte_to_char(BLOCKS.find("left +").unwrap());
+        let end = buf.byte_to_char(BLOCKS.find("more").unwrap()) + 1;
+        assert_eq!(
+            syntax.enclosing(&buf, start, end),
+            Some((0, buf.len_chars()))
+        );
+    }
+
+    #[test]
+    fn the_next_function_can_be_in_code_of_another_language() {
+        use med_vim::SyntaxTree as _;
+        let (buf, mut syntax) = syntax_of("a.md", BLOCKS);
+        let at = |needle: &str| buf.byte_to_char(BLOCKS.find(needle).unwrap());
+        assert_eq!(syntax.neighbor(&buf, 0, 'f', true), Some(at("fn add")));
+        assert_eq!(
+            syntax.neighbor(&buf, at("fn add"), 'f', true),
+            Some(at("def f"))
+        );
+        assert_eq!(syntax.neighbor(&buf, at("def f"), 'f', true), None);
+        assert_eq!(
+            syntax.neighbor(&buf, at("return"), 'f', false),
+            Some(at("def f"))
+        );
+        assert_eq!(
+            syntax.neighbor(&buf, at("def f"), 'f', false),
+            Some(at("fn add"))
+        );
+        assert_eq!(syntax.neighbor(&buf, at("fn add"), 'f', false), None);
+        assert_eq!(syntax.neighbor(&buf, 0, 'c', true), Some(at("// sum")));
+        assert_eq!(
+            syntax.neighbor(&buf, at("fn add"), 'a', true),
+            Some(at("left: i32"))
+        );
+
+        // In code that is many parts of the file: a Svelte file's.
+        let text = "<script>\n  function f() {}\n</script>\n<p>{g(1)}</p>\n";
+        let (buf, mut syntax) = syntax_of("a.svelte", text);
+        let function = buf.byte_to_char(text.find("function").unwrap());
+        assert_eq!(syntax.neighbor(&buf, 0, 'f', true), Some(function));
+    }
+
+    #[test]
+    fn code_of_other_languages_can_be_folded() {
+        let folds = |file: &str, text: &str| {
+            let (buf, syntax) = syntax_of(file, text);
+            syntax.folds(&buf)
+        };
+        // The function of the script, lines 5 to 7, and the rule of the
+        // style, lines 11 to 13, with the elements of the file.
+        let html = "<html>\n<body>\n<p>a\nb</p>\n<script>\nfunction f() {\n  return 1;\n}\n\
+            const a = 1;\n</script>\n<style>\np {\n  color: red;\n}\n</style>\n</body>\n</html>\n";
+        assert_eq!(
+            folds("a.html", html),
+            [(0, 16), (1, 15), (2, 3), (4, 9), (5, 7), (10, 14), (11, 13)]
+        );
+        // The function in the block, and its body from the next line.
+        assert_eq!(
+            folds("a.md", BLOCKS),
+            [(0, 18), (4, 11), (5, 10), (7, 10), (15, 18), (16, 17)]
+        );
+        // The marks in the text of a Markdown file are not folded: the
+        // `*a\nb*` here is not.
+        assert_eq!(
+            folds("a.md", "Text *a\nb* more\ntext `c`\n\n- one\n  two\n"),
+            [(0, 5), (4, 5)]
+        );
+        // Code that is many parts of the file, parsed as one: the script
+        // and the style of a Svelte file.
+        let svelte = "<script>\n  function f() {\n    return 1;\n  }\n</script>\n\n\
+            <style>\n  p {\n    color: red;\n  }\n</style>\n";
+        assert_eq!(folds("a.svelte", svelte), [(0, 4), (1, 3), (6, 10), (7, 9)]);
+        // But not a node from one part into the next: the `<div>` here,
+        // lines 1 to 4, is around PHP code. These are the PHP tree's.
+        let php = "<?php $a = 1; ?>\n<div>\n  <?php echo $a; ?>\n  <p>b</p>\n</div>\n";
+        let (buf, syntax) = syntax_of("a.php", php);
+        assert_eq!(syntax.layers.combined[0].contents.len(), 2);
+        assert_eq!(syntax.folds(&buf), [(0, 2), (1, 2), (2, 4), (3, 4)]);
+    }
+
+    #[test]
+    fn a_line_is_in_the_scopes_of_code_of_other_languages() {
+        let scopes = |file: &str, text: &str, line: usize| {
+            let (buf, syntax) = syntax_of(file, text);
+            syntax.scopes(&buf, line)
+        };
+        // The function of a Svelte file's script.
+        let svelte = "<script>\n  function f() {\n    const a = 1;\n    return a;\n  }\n\
+            </script>\n\n<p>{f()}</p>\n";
+        assert_eq!(scopes("a.svelte", svelte, 1), []);
+        assert_eq!(scopes("a.svelte", svelte, 3), [(1, 4)]);
+        assert_eq!(scopes("a.svelte", svelte, 5), []);
+        // The section of a Markdown file, then the function in its block.
+        assert_eq!(scopes("a.md", BLOCKS, 9), [(0, 18), (7, 10)]);
+        assert_eq!(scopes("a.md", BLOCKS, 5), [(0, 18)]);
+        assert_eq!(scopes("a.md", BLOCKS, 17), [(0, 18), (16, 17)]);
+    }
+
+    #[test]
+    fn code_of_other_languages_has_its_own_comments() {
+        use med_vim::SyntaxTree as _;
+        let (buf, mut syntax) = syntax_of("a.md", BLOCKS);
+        let mut comment = |needle: &str| {
+            let pos = buf.byte_to_char(BLOCKS.find(needle).unwrap());
+            syntax.line_comment_at(&buf, pos)
+        };
+        assert_eq!(comment("left +"), Some(Some("//".to_string())));
+        assert_eq!(comment("return"), Some(Some("#".to_string())));
+        // The file's own text, and the marks in it: the file's language
+        // says.
+        assert_eq!(comment("some text"), None);
+        assert_eq!(comment("`text`"), None);
+        assert_eq!(comment("```rust"), None);
+
+        // CSS has no line comments, and says so.
+        let text = "<script>\nlet a;\n</script>\n<style>\np { color: red }\n</style>\n";
+        let (buf, mut syntax) = syntax_of("a.html", text);
+        let mut comment = |needle: &str| {
+            let pos = buf.byte_to_char(text.find(needle).unwrap());
+            syntax.line_comment_at(&buf, pos)
+        };
+        assert_eq!(comment("let a"), Some(Some("//".to_string())));
+        assert_eq!(comment("color"), Some(None));
+        assert_eq!(comment("<style>"), None);
     }
 }

@@ -1960,6 +1960,18 @@ impl Editor {
         self.lang.map_or("text", |l| l.name)
     }
 
+    /// The language of the text at the char `offset`, named as
+    /// [`Editor::language_name`] names the file's: that of the code the
+    /// char is in, where the file has code of another language in it, as
+    /// a block of Rust in a Markdown file.
+    pub fn language_name_at(&mut self, offset: usize) -> &'static str {
+        let byte = self.buf.char_to_byte(offset.min(self.buf.len_chars()));
+        match &mut self.syntax {
+            Some(syntax) => syntax.language_now_at(&self.buf, byte).name,
+            None => self.language_name(),
+        }
+    }
+
     /// (line, column), both 1-based, for the status bar.
     pub fn cursor_position(&self) -> (usize, usize) {
         let point = self.buf.offset_to_point(self.vim.cursor);

@@ -1169,6 +1169,72 @@ fn auto_pairs() {
     check("|", "i(", "(|");
 }
 
+/// A stand-in for a syntax tree of a file with code of other languages
+/// in it: a line with `py` in it is Python, one with `css` is CSS, which
+/// has no line comments, and the others are of the file's language.
+struct Languages;
+
+impl SyntaxTree for Languages {
+    fn object(&mut self, _: &Buffer, _: usize, _: char, _: bool) -> Option<(usize, usize)> {
+        None
+    }
+
+    fn enclosing(&mut self, _: &Buffer, _: usize, _: usize) -> Option<(usize, usize)> {
+        None
+    }
+
+    fn neighbor(&mut self, _: &Buffer, _: usize, _: char, _: bool) -> Option<usize> {
+        None
+    }
+
+    fn line_comment_at(&mut self, buf: &Buffer, pos: usize) -> Option<Option<String>> {
+        // Asked at the first char of a line that is not a blank.
+        assert!(!matches!(buf.char_at(pos), ' ' | '\n'));
+        let line = buf.line_string(buf.line_of(pos));
+        if line.contains("py") {
+            Some(Some("#".to_string()))
+        } else if line.contains("css") {
+            Some(None)
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+fn comments_are_those_of_the_language_of_the_code() {
+    let check = |before: &str, keys: &str, after: &str| {
+        let mut h = Harness::new(before);
+        h.lang.line_comment = Some("//".to_string());
+        h.syntax = Some(Box::new(Languages));
+        h.keys(keys);
+        assert_eq!(h.state(), after, "keys: {keys}");
+    };
+    // Code of another language, and the file's own.
+    check("|py = 1", "gcc", "|# py = 1");
+    check("|# py = 1", "gcc", "|py = 1");
+    check("|rs = 1", "gcc", "|// rs = 1");
+    // A language with no line comments: nothing to do, and not the
+    // file's comments.
+    check("|css { }", "gcc", "|css { }");
+    // Lines of two languages: that of the first that is not blank.
+    check("|\n  py = 1\nrs = 1", "gc2j", "|\n#   py = 1\n# rs = 1");
+    check("|rs = 1\npy = 1", "gcj", "|// rs = 1\n// py = 1");
+    check("  py|thon\n  css", "Vjgc", "  |# python\n  # css");
+    // And so when lines are broken again.
+    let mut h = Harness::new("# py |aa bb cc dd\n# py ee");
+    h.lang.text_width = 12;
+    h.lang.line_comment = Some("//".to_string());
+    h.syntax = Some(Box::new(Languages));
+    h.keys("gqip");
+    assert_eq!(h.state(), "# py aa bb\n# cc dd py\n|# ee");
+    // With no tree, the file's.
+    let mut h = Harness::new("|py = 1");
+    h.lang.line_comment = Some("//".to_string());
+    h.keys("gcc");
+    assert_eq!(h.state(), "|// py = 1");
+}
+
 /// A stand-in for a syntax tree: a word is in a line, a line in the text,
 /// and every line is a "function".
 struct Lines;

@@ -551,6 +551,7 @@ the place just past it.
 | Function | Gives, or does |
 | --- | --- |
 | `(cursor)`, `(set-cursor line column)` | where the cursor is; puts it elsewhere |
+| `(language-at [line column])` | the language of the text at a place, or at the cursor, named as `(buffer-language)` names the file's. In a file with code of another language in it, that is the language of the code the place is in: `"rust"` in a block of Rust in a Markdown file, `"javascript"` in a `<script>` of an HTML file |
 | `(mode)` | `'normal` `'insert` `'replace` `'visual` `'visual-line` `'visual-block` `'command` |
 | `(selection)` | `(:start :end :text :kind)`, or `nil` |
 | `(line-count)`, `(buffer-line n)` | how many lines; the text of one |

@@ -17001,3 +17001,61 @@ fn the_diagnostics_listed_are_where_the_text_went(cx: &mut TestAppContext) {
         r#"(("a.rs" 1 2 "other") ("b.rs" 2 2 "mal"))"#
     );
 }
+
+/// Code of another language in a file, as a block of Rust in a Markdown
+/// file, is of its own language: for comments, for text objects, for
+/// programs that ask, and for the colors of a text.
+#[gpui::test]
+fn code_in_a_file_is_of_its_own_language(cx: &mut TestAppContext) {
+    let file = "# Title\n\nsome text\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n";
+    let project = Project::new(&[("a.md", file)]);
+    let (ws, cx) = open(&project, &["a.md"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_here(&ws, source, cx);
+
+    // In the text of the file: Markdown has no line comments.
+    cx.simulate_keystrokes("2 j");
+    assert_eq!(eval("(language-at)", cx), r#""markdown""#);
+    cx.simulate_keystrokes("g c c");
+    assert_eq!(text(&ws, cx), file);
+
+    // In the block.
+    cx.simulate_keystrokes("3 j");
+    assert_eq!(cursor(&ws, cx), (6, 1));
+    assert_eq!(eval("(language-at)", cx), r#""rust""#);
+    assert_eq!(eval("(buffer-language)", cx), r#""markdown""#);
+    cx.simulate_keystrokes("g c c");
+    assert_eq!(text(&ws, cx), file.replace("fn a", "// fn a"));
+    cx.simulate_keystrokes("g c c");
+    assert_eq!(text(&ws, cx), file);
+    // At a place: the text, the line that starts the block, the code.
+    assert_eq!(eval("(language-at 3 1)", cx), r#""markdown""#);
+    assert_eq!(eval("(language-at 5 1)", cx), r#""markdown""#);
+    assert_eq!(eval("(language-at 8 4)", cx), r#""rust""#);
+    assert!(eval("(language-at 3)", cx).contains("a line and a column"));
+
+    // The next function, and the function as a text object.
+    cx.simulate_keystrokes("g g ] f");
+    assert_eq!(cursor(&ws, cx), (6, 1));
+    cx.simulate_keystrokes("] f");
+    assert_eq!(cursor(&ws, cx), (8, 1));
+    cx.simulate_keystrokes("d a f");
+    assert_eq!(text(&ws, cx), file.replace("fn b() {}\n", ""));
+    // Right after the change, the code is still code.
+    assert_eq!(eval("(language-at 6 1)", cx), r#""rust""#);
+
+    // The colors of a text: `fn` in the block has the color it has in
+    // a Rust file. What Rust gives no color has the color of a block.
+    let block = eval(
+        "(car (cdr (highlight \"```rust\nfn a() {}\n```\" \"markdown\")))",
+        cx,
+    );
+    let rust = eval("(car (highlight \"fn a() {}\" \"rust\"))", cx);
+    let (keyword, _) = rust.split_once(')').unwrap();
+    assert!(keyword.starts_with("((0 2 \"#"), "{rust}");
+    assert!(block.starts_with(keyword), "{block}");
+    let plain = eval(
+        "(car (cdr (highlight \"```\nfn a() {}\n```\" \"markdown\")))",
+        cx,
+    );
+    assert!(!plain.starts_with(keyword), "{plain}");
+}
