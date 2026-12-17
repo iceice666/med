@@ -556,8 +556,6 @@ fn injected_lang(name: &str) -> Option<&'static LangInfo> {
         ("c++", "cpp"),
         ("jsonc", "json"),
         ("golang", "go"),
-        // med's Lisp is the one Lisp it has a grammar for.
-        ("lisp", "mlisp"),
     ];
     let other = OTHER_NAMES.iter().find(|(other, _)| *other == name);
     lang_named(name)
@@ -3529,13 +3527,16 @@ mod tests {
                  local s = [[ not c ]]\n",
                 &[("int", "c", "type"), ("not c", "lua", "")],
             ),
-            // Other names of a language in a Markdown file.
+            // Other names of a language in a Markdown file. `lisp` is not
+            // one: med's own Lisp is a different language.
             (
                 "a.md",
-                "```lisp\n(define a 1)\n```\n\n``` {.python}\ndef f(): pass\n```\n",
+                "```golang\nfunc f() {}\n```\n\n``` {.python}\ndef f(): pass\n```\n\n\
+                 ```lisp\n(define b 2)\n```\n",
                 &[
-                    ("define", "mlisp", "function"),
+                    ("func", "go", "keyword"),
                     ("pass", "python", "keyword"),
+                    ("define", "markdown", ""),
                 ],
             ),
         ];

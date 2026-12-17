@@ -424,9 +424,8 @@ colors of its own language:
 - Markdown: the fenced blocks, what starts the file between `---` (YAML)
   or `+++` (TOML), the HTML, and the marks in the text (emphasis, code,
   links). A block names its language as the status bar does (`rust`), by
-  an extension (`rs`), or by another name (`sh`, `shell`, `c++`, and
-  `lisp` for med's own Lisp). A block with no language, or with one med
-  has no grammar for, has no colors.
+  an extension (`rs`), or by another name (`sh`, `shell`, `c++`). A block
+  with no language, or with one med has no grammar for, has no colors.
 - HTML, Svelte and Astro: what is in `<script>` and `<style>`, and the
   `{expressions}` of Svelte and Astro.
 - PHP: the HTML around the code.

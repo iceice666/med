@@ -189,7 +189,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 檔案裡可以有另一種語言的程式碼，它會用自己語言的顏色顯示：
 
-- Markdown：圍欄程式碼區塊、檔案開頭 `---`（YAML）或 `+++`（TOML）之間的內容、HTML，以及文字裡的標記（強調、行內程式碼、連結）。區塊的語言可以寫成狀態列顯示的名稱（`rust`）、副檔名（`rs`），或其他常見的名稱（`sh`、`shell`、`c++`，`lisp` 則是 med 自己的 Lisp）。沒寫語言、或 med 沒有那個語言的語法時，區塊沒有顏色。
+- Markdown：圍欄程式碼區塊、檔案開頭 `---`（YAML）或 `+++`（TOML）之間的內容、HTML，以及文字裡的標記（強調、行內程式碼、連結）。區塊的語言可以寫成狀態列顯示的名稱（`rust`）、副檔名（`rs`），或其他常見的名稱（`sh`、`shell`、`c++`）。沒寫語言、或 med 沒有那個語言的語法時，區塊沒有顏色。
 - HTML、Svelte 與 Astro：`<script>` 和 `<style>` 的內容，以及 Svelte 與 Astro 的 `{運算式}`。
 - PHP：程式碼外面的 HTML。
 - JavaScript 與 TypeScript：帶標籤的註解（`/** @param */`），以及 `css`、`sql`、`gql`、`graphql`、`json`、`yaml`、`js`、`ts` 後面的樣板字串。
