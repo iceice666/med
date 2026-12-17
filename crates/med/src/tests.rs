@@ -2633,6 +2633,55 @@ fn the_wheel_scrolls_no_further_right_than_the_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_wheel_scrolls_right_to_a_diagnostics_end(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent};
+    let mut text = format!("{}\n", "y".repeat(100));
+    for _ in 0..100 {
+        text += "short\n";
+    }
+    let project = Project::new(&[("a.rs", &text)]);
+    let (ws, cx) = open(&project, &["a.rs"], cx);
+    let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+    let scrolled = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.scroll_left_cells());
+    let wheel = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(200.), px(100.)),
+            delta: ScrollDelta::Pixels(point(px(x), px(y))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    // The lines all fit in the view: no way to the right.
+    wheel(-1000., 0., cx);
+    assert_eq!(scrolled(cx), 0.);
+
+    // A server says so much of the first line that what is drawn after
+    // its end, 160 cells of it, does not fit: it can be scrolled to.
+    let at = lsp_types::Position::new(0, 0);
+    let diagnostic = lsp_types::Diagnostic {
+        range: lsp_types::Range::new(at, at),
+        message: "x".repeat(300),
+        ..Default::default()
+    };
+    let store = ws.read_with(cx, |ws, _| ws.lsp());
+    let path = project.path("a.rs");
+    store.update(cx, |store, cx| {
+        store.say_diagnostics(&path, vec![diagnostic], cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.diagnostics().len()), 1);
+    for _ in 0..50 {
+        wheel(-1000., 0., cx);
+    }
+    let most = scrolled(cx);
+    assert!(most > 0., "{most}");
+    // The line, the gap of 3 cells, the message and the margin of 4.
+    assert!(most <= (100 + 3 + 160 + 4) as f32, "{most}");
+    wheel(-1000., 0., cx);
+    assert_eq!(scrolled(cx), most);
+}
+
+#[gpui::test]
 fn scripts_define_commands(cx: &mut TestAppContext) {
     let project = Project::new(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
     let (ws, cx) = open(&project, &["a.txt", "b.txt", "c.txt"], cx);

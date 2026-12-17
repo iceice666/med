@@ -148,6 +148,40 @@ impl Diag {
     }
 }
 
+/// What is drawn of a diagnostic after the end of its line: the first
+/// line of its message.
+fn inline_message(d: &Diag) -> String {
+    d.message
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(160)
+        .collect()
+}
+
+/// What is drawn of the words a program put after the end of a line.
+fn decoration_words(words: &str) -> String {
+    words
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
+}
+
+/// What is drawn after the first line of a closed fold of `lines` lines.
+fn fold_words(lines: usize) -> String {
+    match lines {
+        1 => "⋯ 1 line".to_string(),
+        n => format!("⋯ {n} lines"),
+    }
+}
+
+/// How many cells `text` takes on one row.
+fn text_cells(text: &str) -> usize {
+    text.chars().map(|c| cell_width(c, 0, 1)).sum()
+}
+
 /// A mark a program put on the text: see `buffer_api.rs`.
 #[derive(Clone)]
 pub(crate) struct Decoration {
@@ -4487,7 +4521,8 @@ impl Editor {
     }
 
     /// The farthest the view may be scrolled to the right: so far that the
-    /// widest line in sight ends with the cursor's margin after it.
+    /// widest line in sight, with all that is drawn after its end, ends
+    /// with the cursor's margin after it.
     fn max_scroll_left(&self) -> Pixels {
         let Some(m) = &self.metrics else {
             return px(0.);
@@ -4495,10 +4530,46 @@ impl Editor {
         let (first, last) = self.visible_lines();
         let widest = (first..=last)
             .filter(|&line| !self.hidden.is_hidden(line))
-            .map(|line| self.display_col(self.buf.line_end(line)))
-            .max()
-            .unwrap_or(0);
-        (m.char_width * (widest + SIDE_MARGIN) as f32 - m.text_width).max(px(0.))
+            .map(|line| self.drawn_cells(line))
+            .fold(0., f32::max);
+        (m.char_width * (widest + SIDE_MARGIN as f32) - m.text_width).max(px(0.))
+    }
+
+    /// How many cells wide `line` is drawn: its text and hints, and after
+    /// its end its lenses, a closed fold's count of lines, what programs
+    /// say of it and its diagnostic, as `layout_frame` puts them.
+    fn drawn_cells(&self, line: usize) -> f32 {
+        let ls = self.buf.line_start(line);
+        let le = self.buf.line_end(line);
+        let mut cells = self.display_col(le) as f32;
+        if let Some(lens) = self.lens_after(line) {
+            cells += text_cells(lens) as f32;
+        }
+        if let Some((_, end)) = self.hidden.around(line + 1) {
+            cells += 1.5 + text_cells(&fold_words(end - line)) as f32;
+        }
+        let words = self
+            .decorations
+            .iter()
+            .flat_map(|(_, group)| group)
+            .filter(|d| d.whole_line && d.start >= ls && d.start <= le)
+            .filter_map(|d| d.text.as_deref());
+        for words in words {
+            cells += 3. + text_cells(&decoration_words(words)) as f32;
+        }
+        if let Some(d) = self.end_diagnostic(ls, le) {
+            cells += 3. + text_cells(&inline_message(d)) as f32;
+        }
+        cells
+    }
+
+    /// The diagnostic told of after the end of the line from `ls` to `le`:
+    /// the most severe of those that start on it, the first of equals.
+    fn end_diagnostic(&self, ls: usize, le: usize) -> Option<&Diag> {
+        self.diagnostics
+            .iter()
+            .filter(|d| d.start >= ls && d.start <= le)
+            .min_by_key(|d| d.severity)
     }
 
     // ---- language server features --------------------------------------
@@ -7174,14 +7245,11 @@ impl Editor {
             // used (2).
             let mut severity_at = vec![0u8; nchars + 1];
             let mut tags_at = vec![0u8; nchars + 1];
-            let mut line_diag: Option<&Diag> = None;
+            let line_diag = self.end_diagnostic(ls, le);
             for d in &self.diagnostics {
                 let d_end = d.end.max(d.start + 1);
                 if d.start > le || d_end <= ls {
                     continue;
-                }
-                if d.start >= ls && line_diag.is_none_or(|best| d.severity < best.severity) {
-                    line_diag = Some(d);
                 }
                 let tags = d.unnecessary as u8 | (d.deprecated as u8) << 1;
                 let quiet = d.quiet();
@@ -7515,10 +7583,7 @@ impl Editor {
             // A closed fold's first line: how many lines it hides.
             let folded = hidden.around(line + 1).map(|(_, end)| end - line);
             if let Some(lines) = folded {
-                let words = match lines {
-                    1 => "⋯ 1 line".to_string(),
-                    n => format!("⋯ {n} lines"),
-                };
+                let words = fold_words(lines);
                 let run = plain(words.len(), muted);
                 let shaped = text_system.shape_line(words.into(), font_size, &[run], None);
                 let x = text_end + char_width * 1.5;
@@ -7538,11 +7603,7 @@ impl Editor {
                 let Some(words) = mark.text.as_ref().filter(|_| mark.whole_line) else {
                     continue;
                 };
-                let words: String = words
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(200)
-                    .collect();
+                let words = decoration_words(words);
                 let run = plain(words.len(), mark.color.unwrap_or(muted));
                 let shaped = text_system.shape_line(words.into(), font_size, &[run], None);
                 let x = text_end + char_width * 3.;
@@ -7551,14 +7612,7 @@ impl Editor {
             }
             if let Some(d) = line_diag {
                 let color = diag_colors[(d.severity - 1) as usize];
-                let message: String = d
-                    .message
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(160)
-                    .collect();
+                let message = inline_message(d);
                 let run = plain(message.len(), color.opacity(0.75));
                 let shaped = text_system.shape_line(message.into(), font_size, &[run], None);
                 let x = text_end + char_width * 3.;
