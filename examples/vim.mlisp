@@ -74,6 +74,11 @@
 (bind '(normal visual operator) "-" "motion.prev_line")
 (bind '(normal visual operator) "_" "motion.current_line")
 (bind '(normal visual operator) "<Bar>" "motion.column")
+(bind '(normal visual operator) "g_" "motion.last_non_blank")
+(bind '(normal visual operator) "[(" "motion.prev_unmatched_paren")
+(bind '(normal visual operator) "])" "motion.next_unmatched_paren")
+(bind '(normal visual operator) "[{" "motion.prev_unmatched_brace")
+(bind '(normal visual operator) "]}" "motion.next_unmatched_brace")
 (bind '(normal visual operator) "g;" "motion.change_older")
 (bind '(normal visual operator) "g," "motion.change_newer")
 
@@ -116,6 +121,10 @@
 (bind '(normal visual) "<C-v>" "mode.visual_block")
 (bind '(normal visual) "]x" "select.expand")
 (bind '(normal visual) "[x" "select.shrink")
+(bind '(normal visual operator) "gn" "select.search_next")
+(bind '(normal visual operator) "gN" "select.search_prev")
+(bind '(normal visual) "<C-a>" "edit.increment")
+(bind '(normal visual) "<C-x>" "edit.decrement")
 (bind '(normal visual) "@" "macro.play")
 (bind '(normal visual) "gv" "visual.reselect")
 (bind '(normal visual) "r" "edit.replace_char")
@@ -141,6 +150,7 @@
 ; Normal mode: into insert mode, and edits of their own.
 (bind 'normal "i" "mode.insert")
 (bind 'normal "gi" "mode.insert_last")
+(bind 'normal "R" "mode.replace")
 (bind 'normal "a" "mode.append")
 (bind 'normal "I" "mode.insert_line_start")
 (bind 'normal "A" "mode.append_line_end")
@@ -155,6 +165,11 @@
 (bind 'normal "C" "edit.change_to_line_end")
 (bind 'normal "~" "edit.toggle_case_char")
 (bind 'normal "." "edit.repeat")
+(bind 'normal "&" "edit.repeat_substitute")
+(bind 'normal "g&" "edit.repeat_substitute_all")
+; Keys that stand for a command line: write and leave, or only leave.
+(bind-keys 'normal "ZZ" ":x<CR>")
+(bind-keys 'normal "ZQ" ":q!<CR>")
 (bind 'normal "u" "edit.undo")
 (bind 'normal "<C-r>" "edit.redo")
 (bind 'normal "m" "mark.set")
@@ -177,6 +192,8 @@
 (bind 'visual "I" "visual.insert")
 (bind 'visual "A" "visual.append")
 (bind 'visual "R" "edit.change_lines")
+(bind 'visual "g<C-a>" "edit.increment_each")
+(bind 'visual "g<C-x>" "edit.decrement_each")
 
 ; Insert mode. What has no binding there is typed as text.
 (bind 'insert "<Esc>" "insert.escape")

@@ -859,8 +859,8 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     eval(r#"(bind :normal "Q" "operator.delete")"#, cx);
     cx.simulate_keystrokes("shift-q w");
     assert_eq!(text(&ws, cx), "two\n");
-    eval(r#"(bind-keys "normal" "Z" "dw")"#, cx);
-    cx.simulate_keystrokes("shift-z");
+    eval(r#"(bind-keys "normal" "U" "dw")"#, cx);
+    cx.simulate_keystrokes("shift-u");
     assert_eq!(text(&ws, cx), "\n");
     assert_eq!(eval(r#"(unbind 'normal "gt")"#, cx), "true");
     assert_eq!(eval(r#"(unbind 'normal "gt")"#, cx), "false");
@@ -9106,9 +9106,9 @@ fn keys_and_commands_are_data(cx: &mut TestAppContext) {
     // A key bound to a command nobody implements says so.
     cx.update(|_, cx| {
         let keymap = &mut cx.global_mut::<crate::VimGlobal>().0.keymap;
-        keymap.bind(MapMode::Normal, "Z", "no.such_command");
+        keymap.bind(MapMode::Normal, "Q", "no.such_command");
     });
-    cx.simulate_keystrokes("shift-z");
+    cx.simulate_keystrokes("shift-q");
     assert_eq!(message(cx), "Unknown command: no.such_command");
 }
 
@@ -11473,6 +11473,51 @@ fn the_keys_of_insert_mode_reach_the_engine(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape 0 g ;");
     assert_eq!(text(&ws, cx), "one twxo\n");
     assert_eq!(cursor(&ws, cx), (1, 7));
+}
+
+#[gpui::test]
+fn replace_mode_is_a_mode_of_its_own(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one two\n3\n")]);
+    let hooks = r#"
+        (def modes nil) (def seen nil)
+        (add-hook 'mode-changed (fn (mode) (set! modes (cons mode modes))))
+        (defcommand "user.look" "Note the mode" (fn () (set! seen (mode))))
+        (bind 'insert "<C-g>" "user.look")"#;
+    let (ws, cx) = open_with(&[hooks], &project, &["a.txt"], cx);
+    lisp("(set! modes nil)", cx);
+
+    cx.simulate_keystrokes("R");
+    cx.run_until_parked();
+    assert_eq!(mode(&ws, cx), Mode::Replace);
+    // Asked from a key of the insert table, which is its table too.
+    cx.simulate_keystrokes("ctrl-g");
+    cx.run_until_parked();
+    assert_eq!(lisp("seen", cx), "replace");
+    assert_eq!(lisp("modes", cx), "(replace)");
+    // What is typed goes over the text; backspace puts it back.
+    cx.simulate_input("ab");
+    cx.simulate_input("c");
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(text(&ws, cx), "abe two\n3\n");
+    // The keys of insert mode are its keys.
+    cx.simulate_keystrokes("ctrl-o");
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+    cx.simulate_keystrokes("$");
+    assert_eq!(mode(&ws, cx), Mode::Replace);
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "abe tw!\n3\n");
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+    assert_eq!(lisp("(first modes)", cx), "normal");
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(&ws, cx), "one two\n3\n");
+
+    // A number goes up, and the last `:s` runs again.
+    cx.simulate_keystrokes("j ctrl-a");
+    assert_eq!(text(&ws, cx), "one two\n4\n");
+    cx.simulate_keystrokes(": s / 4 / o space o / enter : 1 s / o / 0 / enter j &");
+    assert_eq!(text(&ws, cx), "0ne two\n0 o\n");
 }
 
 #[gpui::test]

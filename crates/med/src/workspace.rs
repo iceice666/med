@@ -3393,7 +3393,7 @@ impl Workspace {
             EditorEvent::Changed => {
                 // A terminal's copy put into insert mode: the terminal
                 // has the keys again, as in vim.
-                if editor.read(cx).vim.mode == Mode::Insert
+                if editor.read(cx).vim.mode.is_insert()
                     && let Some((pane, tab)) = self.find_item(|tab| {
                         matches!(tab, Item::Terminal { normal: Some(copy), .. } if copy == editor)
                     })
@@ -4408,6 +4408,7 @@ impl Workspace {
         let mode_color = match mode {
             Mode::Normal => theme.info,
             Mode::Insert => theme.success,
+            Mode::Replace => theme.danger,
             Mode::Visual | Mode::VisualLine | Mode::VisualBlock => theme.warning,
             Mode::Command => theme.primary,
         };

@@ -102,6 +102,7 @@ pub(crate) fn mode_name(mode: Mode) -> &'static str {
         Mode::VisualLine => "visual-line",
         Mode::VisualBlock => "visual-block",
         Mode::Command => "command",
+        Mode::Replace => "replace",
     }
 }
 

@@ -199,6 +199,48 @@ const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
 /// `%`: jump to the bracket matching the first bracket at or after the cursor
 /// on its line.
+/// The `n`-th bracket around `pos` that has no partner between itself and
+/// `pos`: the `open` one before it, or going `forward` the `close` one
+/// after it.
+pub fn unmatched(
+    buf: &Buffer,
+    pos: usize,
+    (open, close): (char, char),
+    forward: bool,
+    n: usize,
+) -> Option<usize> {
+    let max = buf.max_offset();
+    let (mut depth, mut left) = (0usize, n.max(1));
+    let mut at = pos;
+    loop {
+        if forward {
+            at += 1;
+            if at > max {
+                return None;
+            }
+        } else {
+            at = at.checked_sub(1)?;
+        }
+        let c = buf.char_at(at);
+        // One that faces the way we go has its partner further on.
+        let (ours, other) = if forward {
+            (close, open)
+        } else {
+            (open, close)
+        };
+        if c == other {
+            depth += 1;
+        } else if c == ours && depth > 0 {
+            depth -= 1;
+        } else if c == ours {
+            left -= 1;
+            if left == 0 {
+                return Some(at);
+            }
+        }
+    }
+}
+
 pub fn match_pair(buf: &Buffer, cur: usize) -> Option<usize> {
     let le = buf.line_end(buf.line_of(cur));
     let mut pos = cur;

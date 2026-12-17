@@ -6,6 +6,7 @@ mod flash;
 mod fold;
 mod keymap;
 pub mod motion;
+mod number;
 mod textobj;
 mod vim;
 

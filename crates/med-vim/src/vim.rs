@@ -14,6 +14,7 @@ use crate::flash::{self, Flash, FlashMatch, FlashView, Kind};
 use crate::fold::Hidden;
 use crate::keymap::{Keymap, Lookup, MapMode, format_keys, parse_keys};
 use crate::motion::{self, Find, WS, class, first_non_blank, leading_ws};
+use crate::number;
 use crate::textobj::{self, ObjRange};
 use med_core::Buffer;
 use regex::Regex;
@@ -24,6 +25,9 @@ const MAX_MAPPED_KEYS: usize = 1000;
 
 /// Keys one `@` runs before a macro that calls itself is given up on.
 const MAX_MACRO_KEYS: usize = 100_000;
+
+/// How many times over `3R` puts in what was typed, at most.
+const MAX_REPEATS: usize = 1000;
 
 /// How many places `g;` and `g,` go through.
 const CHANGES_LEN: usize = 100;
@@ -76,11 +80,19 @@ pub enum Mode {
     VisualBlock,
     /// Editing the `:` / `/` / `?` command line.
     Command,
+    /// What is typed takes the place of the text that is there: `R`.
+    Replace,
 }
 
 impl Mode {
     pub fn is_visual(self) -> bool {
         matches!(self, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)
+    }
+
+    /// What is typed goes into the text: insert mode, or replace mode.
+    /// Both look their keys up in the `insert` table.
+    pub fn is_insert(self) -> bool {
+        matches!(self, Mode::Insert | Mode::Replace)
     }
 
     pub fn label(self) -> &'static str {
@@ -91,6 +103,7 @@ impl Mode {
             Mode::VisualLine => "V-LINE",
             Mode::VisualBlock => "V-BLOCK",
             Mode::Command => "COMMAND",
+            Mode::Replace => "REPLACE",
         }
     }
 }
@@ -225,6 +238,8 @@ pub struct Shared {
     last_pasted: Vec<String>,
     /// The text typed in the last insert: the register `.`.
     last_insert: String,
+    /// The last `:s`, with the pattern it looked for: `&` runs it again.
+    last_substitute: Option<ex::Substitute>,
     /// The keys recorded into a register, with the text they were stored
     /// as: while the register still holds that text, these are run rather
     /// than the text read back, which cannot say everything (a paste).
@@ -499,6 +514,14 @@ pub(crate) enum Motion {
     ChangeList {
         older: bool,
     },
+    /// `g_`: the last character of the line that is not a blank.
+    LastNonBlank,
+    /// `[(` / `])`: the bracket around the cursor with no partner on this
+    /// side of it. `open` says which pair.
+    Unmatched {
+        open: char,
+        forward: bool,
+    },
 }
 
 impl Motion {
@@ -723,9 +746,15 @@ pub struct Vim {
     found: Option<Found>,
     /// The key being run is the one that left it.
     found_now: bool,
-    /// `insert.normal_once` left insert mode for one command, which is
-    /// not done yet. The insert's undo group stays open.
-    once: bool,
+    /// `insert.normal_once` left this mode (insert or replace) for one
+    /// command, which is not done yet. The insert's undo group stays open.
+    once: Option<Mode>,
+    /// Replace mode: for each step of typing, how many characters it put
+    /// in and the text they took the place of. Backspace takes the last
+    /// step back.
+    replaced: Vec<(usize, String)>,
+    /// Replace mode: how many times over what is typed goes in (`3R`).
+    replace_count: usize,
     /// Where the text typed in this insert begins.
     insert_start: Option<usize>,
     /// The text typed in an insert that has ended, until the register `.`
@@ -812,7 +841,9 @@ impl Vim {
             playing: false,
             found: None,
             found_now: false,
-            once: false,
+            once: None,
+            replaced: Vec::new(),
+            replace_count: 1,
             insert_start: None,
             inserted: None,
             changed: None,
@@ -1049,10 +1080,11 @@ impl Vim {
             self.exit_visual();
         }
         // The one command of `insert.normal_once` is given up.
-        if std::mem::take(&mut self.once) {
-            self.mode = Mode::Insert;
+        if let Some(mode) = self.once.take() {
+            self.mode = mode;
         }
         self.insert_start = None;
+        self.replaced.clear();
         self.cursor = offset;
         self.goal_col = None;
         self.surround = None;
@@ -1069,15 +1101,16 @@ impl Vim {
     pub fn place_cursor(&mut self, offset: usize, buf: &Buffer) {
         self.cursor = offset;
         self.goal_col = None;
+        self.replaced.clear();
         self.clamp(buf);
     }
 
     /// Select `anchor..=cursor` from outside (mouse drag).
     pub fn select(&mut self, anchor: usize, cursor: usize, linewise: bool, buf: &mut Buffer) {
-        if std::mem::take(&mut self.once) {
-            self.mode = Mode::Insert;
+        if let Some(mode) = self.once.take() {
+            self.mode = mode;
         }
-        if self.mode == Mode::Insert {
+        if self.mode.is_insert() {
             self.finish_insert(buf);
         }
         if self.mode == Mode::Command {
@@ -1108,7 +1141,7 @@ impl Vim {
                 '\t' => Key::Tab,
                 c => Key::Char(c),
             };
-            if matches!(self.mode, Mode::Insert | Mode::Command) {
+            if self.mode.is_insert() || self.mode == Mode::Command {
                 self.dispatch(key, cx, &mut fx);
             }
         }
@@ -1117,7 +1150,7 @@ impl Vim {
 
     /// Insert text verbatim (a paste): no auto-indent, one undo-able unit.
     pub fn paste(&mut self, text: &str, cx: &mut Ctx<'_>) {
-        if matches!(self.mode, Mode::Insert | Mode::Command) {
+        if self.mode.is_insert() || self.mode == Mode::Command {
             let mut fx = Vec::new();
             self.dispatch(Key::Text(text.replace("\r\n", "\n")), cx, &mut fx);
         }
@@ -1129,7 +1162,7 @@ impl Vim {
         self.anchor = self.anchor.min(max);
         // For the one command of `insert.normal_once` the cursor stays
         // where it was in insert mode, which can be after the line's end.
-        if self.mode == Mode::Normal && !self.once {
+        if self.mode == Mode::Normal && self.once.is_none() {
             let line = buf.line_of(self.cursor);
             let (ls, le) = (buf.line_start(line), buf.line_end(line));
             if le > ls && self.cursor >= le {
@@ -1231,7 +1264,7 @@ impl Vim {
     pub fn wants_timeout(&self, shared: &Shared) -> bool {
         let seq = &self.pending.seq;
         !seq.is_empty()
-            && (self.mode == Mode::Insert
+            && (self.mode.is_insert()
                 || shared
                     .keymap
                     .longest_prefix(&self.tables, self.map_mode(), seq)
@@ -1297,7 +1330,7 @@ impl Vim {
             steps += 1;
             if steps > MAX_MAPPED_KEYS {
                 self.pending.seq.clear();
-                if self.mode != Mode::Insert {
+                if !self.mode.is_insert() {
                     self.reset_pending();
                 }
                 self.message = Some("Key mapping never ends".to_string());
@@ -1310,12 +1343,12 @@ impl Vim {
             // The text typed in an insert is what lies between where it
             // began and the cursor: a key that goes back before the
             // beginning moves the beginning.
-            self.insert_start = match self.mode {
-                Mode::Insert => Some(match self.insert_start {
+            self.insert_start = match self.mode.is_insert() {
+                true => Some(match self.insert_start {
                     Some(start) => start.min(self.cursor),
                     None => self.cursor,
                 }),
-                _ => None,
+                false => None,
             };
         }
         if cx.buf.version() != version {
@@ -1332,8 +1365,9 @@ impl Vim {
         }
 
         let settled = self.pending.is_idle()
-            && !matches!(self.mode, Mode::Insert | Mode::Command)
-            && !self.once;
+            && !self.mode.is_insert()
+            && self.mode != Mode::Command
+            && self.once.is_none();
         // An operator that went elsewhere to work is done, or given up.
         if settled && let Some(origin) = self.marks.remove(&REMOTE_ORIGIN) {
             self.cursor = origin;
@@ -1354,19 +1388,23 @@ impl Vim {
 
     fn step(&mut self, key: Key, cx: &mut Ctx<'_>, fx: &mut Vec<Effect>) {
         self.found_now = false;
-        let once = self.once;
+        let once = self.once.is_some();
         self.step_key(key, cx, fx);
         // What a find marked lasts until a key that is not a find's.
         if !self.found_now && self.pending.is_idle() {
             self.found = None;
         }
-        // The one command of `insert.normal_once` is done: back to insert
-        // mode. A command that went to another mode (`v`, `:`) stays
-        // there, and the insert is over.
-        if once && self.once && self.pending.is_idle() && self.unread.is_empty() {
-            self.once = false;
+        // The one command of `insert.normal_once` is done: back to the
+        // mode it left. A command that went to another mode (`v`, `:`)
+        // stays there, and the insert is over.
+        if once
+            && self.pending.is_idle()
+            && self.unread.is_empty()
+            && let Some(mode) = self.once.take()
+        {
+            self.replaced.clear();
             if self.mode == Mode::Normal {
-                self.mode = Mode::Insert;
+                self.mode = mode;
             } else {
                 self.block_insert = None;
                 cx.buf.end();
@@ -1379,15 +1417,17 @@ impl Vim {
             Mode::Command => return self.cmdline_key(key, cx, fx),
             // After `insert.register` or `insert.literal`: the key is the
             // register's name, or what to put in.
-            Mode::Insert if self.pending.awaiting.is_some() => {
+            Mode::Insert | Mode::Replace if self.pending.awaiting.is_some() => {
                 self.pending.typed.push(key.clone());
                 self.insert_argument(key, cx);
             }
             // Pasted text is not typing: it is never mapped.
-            Mode::Insert if self.pending.seq.is_empty() && matches!(key, Key::Text(_)) => {
+            Mode::Insert | Mode::Replace
+                if self.pending.seq.is_empty() && matches!(key, Key::Text(_)) =>
+            {
                 return self.insert_default(key, cx);
             }
-            Mode::Insert => {
+            Mode::Insert | Mode::Replace => {
                 self.pending.typed.push(key.clone());
                 self.map_key(key, cx, fx);
             }
@@ -1425,7 +1465,7 @@ impl Vim {
     /// The key table in force.
     fn map_mode(&self) -> MapMode {
         match self.mode {
-            Mode::Insert => MapMode::Insert,
+            Mode::Insert | Mode::Replace => MapMode::Insert,
             _ if self.pending.op.is_some() => MapMode::Operator,
             Mode::Visual | Mode::VisualLine | Mode::VisualBlock => MapMode::Visual,
             Mode::Normal | Mode::Command => MapMode::Normal,
@@ -1504,7 +1544,7 @@ impl Vim {
                 self.unread.extend(seq.into_iter().skip(len));
             }
             // Unbound keys insert themselves.
-            None if self.mode == Mode::Insert => {
+            None if self.mode.is_insert() => {
                 let mut keys = seq.into_iter();
                 if let Some(first) = keys.next() {
                     self.insert_default(first, cx);
@@ -1528,7 +1568,7 @@ impl Vim {
                     count,
                 });
             }
-            Action::Builtin(builtin) if self.mode == Mode::Insert => {
+            Action::Builtin(builtin) if self.mode.is_insert() => {
                 self.insert_command(builtin, cx, fx)
             }
             Action::Builtin(Builtin::Cmd(Cmd::Undo)) => self.undo(false, cx),
@@ -1812,7 +1852,7 @@ impl Vim {
     /// runs the last one again.
     fn play(&mut self, name: char, count: usize, cx: &mut Ctx<'_>) {
         // Its keys would be run after insert mode is back, as text.
-        if self.once {
+        if self.once.is_some() {
             self.message = Some("A macro cannot be the one command after ctrl-o".to_string());
             return;
         }
@@ -2264,6 +2304,16 @@ impl Vim {
             // An operator takes the first character of what was found
             // along with what lies before it.
             Motion::Flash(pos) => out(pos.min(buf.max_offset()), true, false),
+            Motion::LastNonBlank => {
+                let row = (line + n - 1).min(last);
+                let (start, end) = (buf.line_start(row), buf.line_end(row));
+                let pos = (start..end).rev().find(|&at| !is_blank(buf.char_at(at)));
+                out(pos.unwrap_or(start), true, false)
+            }
+            Motion::Unmatched { open, forward } => {
+                let &pair = PAIRS.iter().find(|pair| pair.0 == open)?;
+                out(motion::unmatched(buf, cur, pair, forward, n)?, false, false)
+            }
             Motion::ChangeList { older } => {
                 let len = self.changes.len();
                 let at = match older {
@@ -2928,6 +2978,22 @@ impl Vim {
                     self.cursor = at.min(cx.buf.max_offset());
                 }
             }
+            Cmd::Replace => {
+                let count = self.pending.count().unwrap_or(1).max(1);
+                self.enter_insert(cx.buf);
+                self.mode = Mode::Replace;
+                self.replaced.clear();
+                self.replace_count = count;
+            }
+            Cmd::Increment { down, each } => self.increment(down, each, cx),
+            Cmd::SelectMatch { forward } => self.select_match(forward, cx),
+            Cmd::RepeatSubstitute { all } => {
+                let (first, last) = match all {
+                    true => (0, cx.buf.last_line()),
+                    false => (line, line),
+                };
+                self.repeat_substitute(all, first, last, cx);
+            }
             Cmd::Append => {
                 self.enter_insert(cx.buf);
                 if cx.buf.line_len(line) > 0 {
@@ -3246,12 +3312,13 @@ impl Vim {
         if self.mode.is_visual() {
             self.last_visual = Some((self.anchor, self.cursor, self.mode));
         }
-        if self.mode != Mode::Insert {
+        if !self.mode.is_insert() {
             // As the one command of `insert.normal_once`, it goes on with
             // the insert that is open.
-            if !std::mem::take(&mut self.once) {
+            if self.once.take().is_none() {
                 buf.begin(self.cursor);
             }
+            self.replaced.clear();
             self.mode = Mode::Insert;
         }
     }
@@ -3267,11 +3334,24 @@ impl Vim {
 
     fn finish_insert(&mut self, buf: &mut Buffer) {
         // What was typed, for the register `.`.
-        if let Some(start) = self.insert_start.take()
-            && start < self.cursor
-            && self.cursor <= buf.len_chars()
-        {
-            self.inserted = Some(buf.slice_string(start..self.cursor));
+        let typed = match self.insert_start.take() {
+            Some(start) if start < self.cursor && self.cursor <= buf.len_chars() => {
+                Some(buf.slice_string(start..self.cursor))
+            }
+            _ => None,
+        };
+        if self.mode == Mode::Replace {
+            // `3R`: what was typed goes over the text two times more.
+            let count = std::mem::replace(&mut self.replace_count, 1);
+            if let Some(typed) = &typed {
+                for _ in 1..count.min(MAX_REPEATS) {
+                    self.replace_with(typed, buf);
+                }
+            }
+            self.replaced.clear();
+        }
+        if typed.is_some() {
+            self.inserted = typed;
         }
         if let Some(block) = self.block_insert.take() {
             self.repeat_on_block(block, buf);
@@ -3353,6 +3433,15 @@ impl Vim {
 
     /// A key with no binding in insert mode: typed text inserts itself.
     fn insert_default(&mut self, key: Key, cx: &mut Ctx<'_>) {
+        // In replace mode nothing is closed and nothing is indented.
+        if self.mode == Mode::Replace {
+            match key {
+                Key::Char(c) => self.replace_with(c.encode_utf8(&mut [0u8; 4]), cx.buf),
+                Key::Text(text) => self.replace_with(&text, cx.buf),
+                _ => {}
+            }
+            return;
+        }
         if let Key::Char(c) = key
             && self.auto_pairs.unwrap_or(cx.shared.auto_pairs)
             && self.auto_pair(c, cx)
@@ -3394,6 +3483,9 @@ impl Vim {
         let Builtin::Insert(cmd) = builtin else {
             return;
         };
+        if self.mode == Mode::Replace && self.replace_command(cmd, cx) {
+            return;
+        }
         let buf = &mut *cx.buf;
         let line = buf.line_of(self.cursor);
         let (ls, le) = (buf.line_start(line), buf.line_end(line));
@@ -3534,7 +3626,7 @@ impl Vim {
             // The undo group of the insert stays open: what the command
             // does and what is typed after it are undone with the insert.
             InsertCmd::NormalOnce => {
-                self.once = true;
+                self.once = Some(self.mode);
                 self.mode = Mode::Normal;
             }
         }
@@ -3575,10 +3667,259 @@ impl Vim {
             (Some(Await::InsertLiteral), Key::Text(text)) => Some(text),
             _ => None,
         };
-        if let Some(text) = text {
-            cx.buf.insert(self.cursor, &text);
-            self.cursor += text.chars().count();
+        match text {
+            Some(text) if self.mode == Mode::Replace => self.replace_with(&text, cx.buf),
+            Some(text) => {
+                cx.buf.insert(self.cursor, &text);
+                self.cursor += text.chars().count();
+            }
+            None => {}
         }
+    }
+
+    // ---- replace mode --------------------------------------------------
+
+    /// Type `text` over the text at the cursor: each character takes the
+    /// place of one, but at the end of a line it is added, and a line
+    /// break is always added.
+    fn replace_with(&mut self, text: &str, buf: &mut Buffer) {
+        for c in text.chars() {
+            let end = buf.line_end(buf.line_of(self.cursor));
+            let taken = match c != '\n' && self.cursor < end {
+                true => buf.char_at(self.cursor).to_string(),
+                false => String::new(),
+            };
+            let until = self.cursor + taken.chars().count();
+            buf.edit(self.cursor..until, c.encode_utf8(&mut [0u8; 4]));
+            self.cursor += 1;
+            self.replaced.push((1, taken));
+        }
+    }
+
+    /// Take the last step of typing back: the text that was there is
+    /// there again. With no step to take back, only go left.
+    fn replace_back(&mut self, buf: &mut Buffer) {
+        match self.replaced.pop() {
+            Some((put, taken)) if put <= self.cursor => {
+                let start = self.cursor - put;
+                buf.edit(start..self.cursor, &taken);
+                self.cursor = start;
+            }
+            _ => {
+                let start = buf.line_start(buf.line_of(self.cursor));
+                self.cursor = self.cursor.saturating_sub(1).max(start);
+            }
+        }
+    }
+
+    /// An insert mode command that replace mode does in its own way.
+    /// False for the others.
+    fn replace_command(&mut self, cmd: InsertCmd, cx: &mut Ctx<'_>) -> bool {
+        let buf = &mut *cx.buf;
+        let line = buf.line_of(self.cursor);
+        let (start, end) = (buf.line_start(line), buf.line_end(line));
+        match cmd {
+            InsertCmd::Backspace => self.replace_back(buf),
+            // Back to where the word, or the line, begins.
+            InsertCmd::DeleteWord | InsertCmd::DeleteLine => {
+                let to = match cmd {
+                    InsertCmd::DeleteWord => {
+                        motion::prev_word_start(buf, self.cursor, false).max(start)
+                    }
+                    _ => match first_non_blank(buf, line) {
+                        indent if self.cursor > indent => indent,
+                        _ => start,
+                    },
+                };
+                while self.cursor > to && !self.replaced.is_empty() {
+                    self.replace_back(buf);
+                }
+                self.cursor = self.cursor.min(to);
+            }
+            // A line break is put in, with the line's indentation.
+            InsertCmd::Newline => {
+                let indent: String = leading_ws(buf, line)
+                    .chars()
+                    .take(self.cursor - start)
+                    .collect();
+                let text = format!("\n{indent}");
+                buf.insert(self.cursor, &text);
+                let put = text.chars().count();
+                self.cursor += put;
+                self.replaced.push((put, String::new()));
+            }
+            // A tab, or the blanks that stand for it, over one character.
+            InsertCmd::Tab => {
+                let text = match cx.lang.expand_tab {
+                    true => {
+                        let width = cx.lang.tab_width.max(1);
+                        " ".repeat(width - (self.cursor - start) % width)
+                    }
+                    false => "\t".to_string(),
+                };
+                let taken = match self.cursor < end {
+                    true => buf.char_at(self.cursor).to_string(),
+                    false => String::new(),
+                };
+                buf.edit(self.cursor..self.cursor + taken.chars().count(), &text);
+                let put = text.chars().count();
+                self.cursor += put;
+                self.replaced.push((put, taken));
+            }
+            // After a move there is nothing for backspace to take back.
+            InsertCmd::Left
+            | InsertCmd::Right
+            | InsertCmd::Up
+            | InsertCmd::Down
+            | InsertCmd::PageUp
+            | InsertCmd::PageDown
+            | InsertCmd::Home
+            | InsertCmd::End => {
+                self.replaced.clear();
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    // ---- numbers, matches, the last substitute -------------------------
+
+    /// `ctrl-a` / `ctrl-x`: add the count to the number the cursor is on,
+    /// or the next one on its line, or take it away. In visual mode, to
+    /// the first number of the selection on each of its lines; with
+    /// `each`, one count more on each line that has a number.
+    fn increment(&mut self, down: bool, each: bool, cx: &mut Ctx<'_>) {
+        let count = self.pending.count().unwrap_or(1).max(1) as i64;
+        let step = if down { -count } else { count };
+        let buf = &mut *cx.buf;
+        if !self.mode.is_visual() {
+            let line = buf.line_of(self.cursor);
+            if let Some(end) = add_to_number(buf, line, self.cursor, usize::MAX, step) {
+                self.cursor = end - 1;
+            }
+            return;
+        }
+        let ranges = match self.mode {
+            Mode::VisualBlock => self.block_ranges(buf),
+            _ => {
+                let (start, end) = self.selection(buf).unwrap_or((self.cursor, self.cursor));
+                let end = end.min(buf.max_offset()).max(start);
+                let last = buf.line_of(end.saturating_sub(1).max(start));
+                (buf.line_of(start)..=last)
+                    .map(|line| (start.max(buf.line_start(line)), end.min(buf.line_end(line))))
+                    .collect()
+            }
+        };
+        // By line and column: a number that grows moves the lines after.
+        let parts: Vec<(usize, usize, usize)> = ranges
+            .iter()
+            .map(|&(start, end)| {
+                let line = buf.line_of(start);
+                let from = buf.line_start(line);
+                (line, start - from, end - from)
+            })
+            .collect();
+        let first = ranges.first().map_or(self.cursor, |range| range.0);
+        let mut times = 1i64;
+        for (line, from, until) in parts {
+            let from = buf.line_start(line) + from;
+            let until = buf.line_start(line) + until;
+            let step = step.saturating_mul(times);
+            if add_to_number(buf, line, from, until, step).is_some() && each {
+                times += 1;
+            }
+        }
+        self.exit_visual();
+        self.cursor = first;
+    }
+
+    /// The match of the last search that the cursor is in or that comes
+    /// next, `start..end`; going backward, the one that starts at the
+    /// cursor or before. `past` leaves out the one the cursor is at the
+    /// end of (or at the start of): the selection goes on to the next.
+    fn search_match(
+        &mut self,
+        forward: bool,
+        past: bool,
+        cx: &mut Ctx<'_>,
+    ) -> Option<(usize, usize)> {
+        let search = cx.shared.search.as_ref()?;
+        let buf = &*cx.buf;
+        let text = buf.text();
+        let cursor = buf.char_to_byte(self.cursor);
+        let matches: Vec<(usize, usize)> = search
+            .regex
+            .find_iter(&text)
+            .filter(|found| !found.is_empty() && found.start() < text.len().saturating_sub(1))
+            .map(|found| (found.start(), found.end()))
+            .collect();
+        let found = match forward {
+            true => {
+                let after = cursor + usize::from(past) * buf.char_at(self.cursor).len_utf8();
+                matches.iter().find(|found| found.1 > after)
+            }
+            false => {
+                let before = |found: &&(usize, usize)| match past {
+                    true => found.0 < cursor,
+                    false => found.0 <= cursor,
+                };
+                matches.iter().rev().find(before)
+            }
+        };
+        // Around the end of the file, as `n` goes.
+        let found = found.or(match forward {
+            true => matches.first(),
+            false => matches.last(),
+        });
+        match found {
+            Some(&(start, end)) => Some((buf.byte_to_char(start), buf.byte_to_char(end))),
+            None => {
+                self.message = Some(format!("Pattern not found: {}", search.pattern));
+                None
+            }
+        }
+    }
+
+    /// `gn` / `gN`: select a match of the last search, or with an
+    /// operator act on it. In visual mode the selection goes on to the
+    /// end of the next match.
+    fn select_match(&mut self, forward: bool, cx: &mut Ctx<'_>) {
+        let visual = self.mode.is_visual();
+        let Some((start, end)) = self.search_match(forward, visual, cx) else {
+            return;
+        };
+        cx.shared.hlsearch = true;
+        let last = end.saturating_sub(1).max(start);
+        match self.pending.op {
+            Some(op) => {
+                let end = end.min(cx.buf.max_offset());
+                self.apply_operator(op, Target::Chars(start, end), cx);
+            }
+            None if visual => self.cursor = if forward { last } else { start },
+            None => {
+                self.mode = Mode::Visual;
+                (self.anchor, self.cursor) = match forward {
+                    true => (start, last),
+                    false => (last, start),
+                };
+            }
+        }
+        self.goal_col = None;
+    }
+
+    /// The last `:s` again on the lines `first..=last`: with the flags it
+    /// had, or with none.
+    fn repeat_substitute(&mut self, flags: bool, first: usize, last: usize, cx: &mut Ctx<'_>) {
+        let Some(mut sub) = cx.shared.last_substitute.clone() else {
+            self.message = Some("No substitute to do again".to_string());
+            return;
+        };
+        if !flags {
+            sub.global = false;
+            sub.ignore_case = false;
+        }
+        self.substitute(sub, first, last, cx);
     }
 
     fn insert_newline(&mut self, cx: &mut Ctx<'_>) {
@@ -3837,6 +4178,11 @@ impl Vim {
             self.substitute(sub, a, b, cx);
             return;
         }
+        if matches!(rest, "&" | "&&") {
+            let (a, b) = range.unwrap_or((cur_line, cur_line));
+            self.repeat_substitute(rest == "&&", a, b, cx);
+            return;
+        }
         let (a, b) = range.unwrap_or((cur_line, cur_line));
         let op = match rest {
             "d" | "delete" => Some(Operator::Delete),
@@ -3865,6 +4211,10 @@ impl Vim {
             sub.pattern.clone()
         };
         let regex = ex::build_regex(&pattern, sub.ignore_case);
+        cx.shared.last_substitute = Some(ex::Substitute {
+            pattern: pattern.clone(),
+            ..sub.clone()
+        });
         let buf = &mut *cx.buf;
         let (mut hits, mut lines, mut last_line) = (0usize, 0usize, None);
         buf.begin(self.cursor);
@@ -3924,6 +4274,24 @@ fn surround_pair(c: char) -> (String, String) {
         c => return (c.to_string(), c.to_string()),
     };
     (open.to_string(), close.to_string())
+}
+
+/// Add `delta` to the first number of `line` that ends after `from` and
+/// starts before `until` (both offsets in the text). Gives where the
+/// number now ends.
+fn add_to_number(
+    buf: &mut Buffer,
+    line: usize,
+    from: usize,
+    until: usize,
+    delta: i64,
+) -> Option<usize> {
+    let start = buf.line_start(line);
+    let text = buf.line_string(line);
+    let found = number::find(&text, from - start, until.saturating_sub(start))?;
+    let new = found.add(delta);
+    buf.edit(start + found.start..start + found.end, &new);
+    Some(start + found.start + new.chars().count())
 }
 
 fn last_non_blank(buf: &Buffer, start: usize, end: usize) -> Option<char> {

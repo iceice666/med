@@ -1367,7 +1367,7 @@ pub(crate) fn translate_key(keystroke: &Keystroke, mode: Mode) -> Option<Key> {
         "delete" => Some(Key::Delete),
         // Back through what the command line completes to, or the places
         // of a snippet.
-        "tab" if m.shift && matches!(mode, Mode::Command | Mode::Insert) => Some(Key::BackTab),
+        "tab" if m.shift && (mode == Mode::Command || mode.is_insert()) => Some(Key::BackTab),
         "tab" => Some(Key::Tab),
         "left" => Some(Key::Left),
         "right" => Some(Key::Right),
@@ -1394,7 +1394,7 @@ pub(crate) fn translate_key(keystroke: &Keystroke, mode: Mode) -> Option<Key> {
     }
     // Printable keys: while inserting they must reach the input method, so
     // they are left for the text input handler.
-    if m.alt || matches!(mode, Mode::Insert | Mode::Command) {
+    if m.alt || mode.is_insert() || mode == Mode::Command {
         return None;
     }
     let text = match &keystroke.key_char {
@@ -1806,7 +1806,7 @@ impl Editor {
             return;
         };
         let edited = self.buf.version() != preview.version;
-        if !edited && self.vim.mode != Mode::Insert {
+        if !edited && !self.vim.mode.is_insert() {
             return;
         }
         if edited {
@@ -1815,7 +1815,7 @@ impl Editor {
             preview.version = self.buf.version();
             self.vim.set_cursor(cursor, &self.buf);
         }
-        if self.vim.mode == Mode::Insert {
+        if self.vim.mode.is_insert() {
             self.vim.mode = Mode::Normal;
         }
         cx.emit(EditorEvent::Message(
@@ -3514,7 +3514,7 @@ impl Editor {
         }
         self.highlights_asked = Some(key);
         self.highlights_task = None;
-        if self.lsp.is_none() || self.path.is_none() || self.vim.mode == Mode::Insert {
+        if self.lsp.is_none() || self.path.is_none() || self.vim.mode.is_insert() {
             return;
         }
         self.highlights_task = Some(cx.spawn(async move |this, cx| {
@@ -4331,8 +4331,11 @@ impl Editor {
         {
             self.snippet = None;
         }
-        if self.vim.mode != Mode::Insert {
+        // Replace mode has the input method's text too, but no menus.
+        if !self.vim.mode.is_insert() {
             self.marked = None;
+        }
+        if self.vim.mode != Mode::Insert {
             self.completion = None;
             self.signature = None;
         }
@@ -6389,7 +6392,7 @@ impl Editor {
         {
             // With no snippet to go back through, as it was: a tab.
             let key = match key {
-                Key::BackTab if self.vim.mode == Mode::Insert => Key::Tab,
+                Key::BackTab if self.vim.mode.is_insert() => Key::Tab,
                 key => key,
             };
             let new_line = matches!(key, Key::Enter) && self.vim.mode == Mode::Insert;
@@ -6467,7 +6470,7 @@ impl Editor {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        if matches!(self.vim.mode, Mode::Insert | Mode::Command) {
+        if self.vim.mode.is_insert() || self.vim.mode == Mode::Command {
             self.with_vim(cx, |vim, ctx| vim.paste(&text, ctx));
             self.after_change(cx);
         } else {
@@ -7330,6 +7333,13 @@ impl Editor {
                         Bounds::new(cell.origin, size(px(2.), line_height)),
                         caret,
                     ));
+                } else if focused && mode == Mode::Replace {
+                    // A line under the character that the next one typed
+                    // takes the place of.
+                    let under = point(cell.origin.x, cell.origin.y + line_height - px(2.));
+                    frame
+                        .front
+                        .push(fill(Bounds::new(under, size(width, px(2.))), caret));
                 } else {
                     frame
                         .front
@@ -8088,6 +8098,7 @@ impl Render for Editor {
                 Mode::Normal if self.vim.has_pending() => "pending",
                 Mode::Normal => "normal",
                 Mode::Insert => "insert",
+                Mode::Replace => "replace",
                 Mode::Visual | Mode::VisualLine | Mode::VisualBlock => "visual",
                 Mode::Command => "command",
             },
@@ -8288,7 +8299,7 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         match self.vim.mode {
-            Mode::Insert => {
+            Mode::Insert | Mode::Replace => {
                 // Drop the composition (or the range the IME names), then
                 // let the text through as if typed.
                 let range = range_utf16
@@ -8326,7 +8337,7 @@ impl EntityInputHandler for Editor {
             cx.notify();
             return;
         }
-        if self.vim.mode != Mode::Insert {
+        if !self.vim.mode.is_insert() {
             return;
         }
         let cursor = self.vim.cursor;
@@ -8392,7 +8403,7 @@ impl EntityInputHandler for Editor {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
         // Outside insert mode keys are commands, not text; keeping the input
         // method out of it stops it swallowing them.
-        matches!(self.vim.mode, Mode::Insert | Mode::Command)
+        self.vim.mode.is_insert() || self.vim.mode == Mode::Command
     }
 }
 

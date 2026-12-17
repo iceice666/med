@@ -70,7 +70,7 @@ pub fn parse_range<'a>(input: &'a str, cx: &RangeCtx) -> (Option<(usize, usize)>
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Substitute {
     pub pattern: String,
     /// Already translated to the `regex` crate's replacement syntax.

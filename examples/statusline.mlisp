@@ -23,6 +23,7 @@
 (defn statusline-mode-color (mode)
   (cond
     ((= mode 'insert) 'success)
+    ((= mode 'replace) 'danger)
     ((= mode 'command) 'primary)
     ((or (= mode 'visual) (= mode 'visual-line) (= mode 'visual-block)) 'warning)
     (true 'info)))

@@ -74,6 +74,24 @@ pub(crate) enum Cmd {
     Insert,
     /// `gi`: insert where insert mode was last left.
     InsertLast,
+    /// `R`: type over the text.
+    Replace,
+    /// `ctrl-a` / `ctrl-x`: add the count to a number, or take it away;
+    /// `each` adds more on each line of a selection.
+    Increment {
+        down: bool,
+        each: bool,
+    },
+    /// `gn` / `gN`: select the next match of the last search, or the one
+    /// before; an operator acts on it.
+    SelectMatch {
+        forward: bool,
+    },
+    /// `&` / `g&`: the last `:s` again, on the cursor's line with no
+    /// flags, or on every line with the flags it had.
+    RepeatSubstitute {
+        all: bool,
+    },
     Append,
     InsertLineStart,
     AppendLineEnd,
@@ -296,6 +314,36 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("motion.prev_line", motion(Motion::PrevLine)),
     ("motion.current_line", motion(Motion::CurLine)),
     ("motion.column", motion(Motion::Column)),
+    ("motion.last_non_blank", motion(Motion::LastNonBlank)),
+    // Out to the bracket around the cursor that has no partner before it.
+    (
+        "motion.prev_unmatched_paren",
+        motion(Motion::Unmatched {
+            open: '(',
+            forward: false,
+        }),
+    ),
+    (
+        "motion.next_unmatched_paren",
+        motion(Motion::Unmatched {
+            open: '(',
+            forward: true,
+        }),
+    ),
+    (
+        "motion.prev_unmatched_brace",
+        motion(Motion::Unmatched {
+            open: '{',
+            forward: false,
+        }),
+    ),
+    (
+        "motion.next_unmatched_brace",
+        motion(Motion::Unmatched {
+            open: '{',
+            forward: true,
+        }),
+    ),
     // Through the places where the text was changed, newest first.
     (
         "motion.change_older",
@@ -365,6 +413,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("mode.normal", cmd(Cmd::Escape)),
     ("mode.insert", cmd(Cmd::Insert)),
     ("mode.insert_last", cmd(Cmd::InsertLast)),
+    ("mode.replace", cmd(Cmd::Replace)),
     ("mode.append", cmd(Cmd::Append)),
     ("mode.insert_line_start", cmd(Cmd::InsertLineStart)),
     ("mode.append_line_end", cmd(Cmd::AppendLineEnd)),
@@ -396,6 +445,42 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("edit.toggle_case_char", cmd(Cmd::ToggleCaseChar)),
     ("edit.put_after", cmd(Cmd::Put { before: false })),
     ("edit.put_before", cmd(Cmd::Put { before: true })),
+    (
+        "edit.increment",
+        cmd(Cmd::Increment {
+            down: false,
+            each: false,
+        }),
+    ),
+    (
+        "edit.decrement",
+        cmd(Cmd::Increment {
+            down: true,
+            each: false,
+        }),
+    ),
+    (
+        "edit.increment_each",
+        cmd(Cmd::Increment {
+            down: false,
+            each: true,
+        }),
+    ),
+    (
+        "edit.decrement_each",
+        cmd(Cmd::Increment {
+            down: true,
+            each: true,
+        }),
+    ),
+    (
+        "edit.repeat_substitute",
+        cmd(Cmd::RepeatSubstitute { all: false }),
+    ),
+    (
+        "edit.repeat_substitute_all",
+        cmd(Cmd::RepeatSubstitute { all: true }),
+    ),
     ("edit.repeat", cmd(Cmd::Repeat)),
     ("edit.undo", cmd(Cmd::Undo)),
     ("edit.redo", cmd(Cmd::Redo)),
@@ -405,6 +490,14 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("visual.append", cmd(Cmd::BlockInsert { append: true })),
     ("select.expand", cmd(Cmd::Expand)),
     ("select.shrink", cmd(Cmd::Shrink)),
+    (
+        "select.search_next",
+        cmd(Cmd::SelectMatch { forward: true }),
+    ),
+    (
+        "select.search_prev",
+        cmd(Cmd::SelectMatch { forward: false }),
+    ),
     ("macro.record", cmd(Cmd::Record)),
     ("macro.play", Builtin::Await(Await::PlayRegister)),
     ("cmdline.ex", cmd(Cmd::Prompt(':'))),

@@ -1855,3 +1855,219 @@ fn through_the_places_that_changed() {
     // After an operator it is a motion.
     check("|a\nb\nc\nd", "xGdg;", "|\nd");
 }
+
+#[test]
+fn replace_mode_types_over_the_text() {
+    check("|abcdef", "Rxy<Esc>", "x|ycdef");
+    // At the end of the line, what is typed is added.
+    check("a|b", "Rxyz<Esc>", "axy|z");
+    // Backspace puts back what was there, and takes away what was added.
+    check("|abcdef", "Rxyz<BS><BS><Esc>", "|xbcdef");
+    check("a|b", "Rxyz<BS><Esc>", "ax|y");
+    // Before where the typing began it only goes left.
+    check("ab|cdef", "Rx<BS><BS><Esc>", "|abcdef");
+    check("ab|cdef", "Rx<BS><BS>y<Esc>", "a|ycdef");
+    // A line break is put in, and taken out again.
+    check("|abcd", "Rx<CR>y<Esc>", "x\n|ycd");
+    check("  |abcd", "Rx<CR>y<Esc>", "  x\n  |ycd");
+    check("|abcd", "Rx<CR><BS><Esc>", "|xbcd");
+    // With a count, what was typed goes over the text that many times.
+    check("|1234567890", "3Rab<Esc>", "ababa|b7890");
+    check("|12", "3Rab<Esc>", "ababa|b");
+    // One change to repeat, one step to undo.
+    check("|abcdef", "Rxy<Esc>l.", "xyx|yef");
+    check("|abcdef", "2Rx<Esc>l.", "xxx|xef");
+    check("|abcdef", "Rxyz<Esc>u", "|abcdef");
+    // A character for a character, whatever their widths.
+    check("|abc", "R你<Esc>", "|你bc");
+    check("|你好", "Ra<Esc>", "|a好");
+    check("|\tb", "Rx<Esc>", "|xb");
+    // The tab key: its blanks over one character.
+    check("|abcdef", "R<Tab><Esc>", "   | bcdef");
+    check("|abcdef", "R<Tab><BS><Esc>", "|abcdef");
+    // Back over a word, or the line: what was there comes back.
+    check("|abc def", "Rxy z<C-w><Esc>", "xy|  def");
+    check("|abc def", "Rxy z<C-u><Esc>", "|abc def");
+    // The other keys of insert mode.
+    check("|ab cdef", "yiwwR<C-r>0<Esc>", "ab a|bef");
+    check("|abcdef", "Rx<C-v><Tab><Esc>", "x|\tcdef");
+    check("|abcdef", "Rx<Right>y<Esc>", "xb|ydef");
+    check("|abcdef", "Rx<Right>y<BS><BS><Esc>", "|xbcdef");
+    // What was typed is the register `.`.
+    check("|abcdef", "Rxy<Esc>$\".p", "xycdefx|y");
+    check("|abcdef", "Rxy<Esc>gix<Esc>", "xy|xcdef");
+
+    let mut h = Harness::new("|abcdef");
+    h.keys("R");
+    assert_eq!(h.vim.mode, Mode::Replace);
+    assert_eq!(h.vim.mode.label(), "REPLACE");
+    // Its keys are those of insert mode.
+    h.shared.keymap.bind(MapMode::Insert, "jk", "insert.escape");
+    h.keys("xjk");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    assert_eq!(h.state(), "|xbcdef");
+    // One normal mode command, and replace mode again.
+    h.keys("R<C-o>");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    h.keys("$");
+    assert_eq!(h.vim.mode, Mode::Replace);
+    assert_eq!(h.keys("yz<Esc>").state(), "xbcdey|z");
+    // Nothing is closed for what is typed.
+    let mut h = Harness::new("|abc");
+    h.shared.auto_pairs = true;
+    assert_eq!(h.keys("R(<Esc>").state(), "|(bc");
+
+    // Text from the input method and pasted text go over the text too.
+    let mut h = Harness::new("|abcdef\ngh");
+    h.keys("R");
+    let mut cx = Ctx {
+        buf: &mut h.buf,
+        shared: &mut h.shared,
+        clipboard: &mut h.clipboard,
+        viewport: Viewport {
+            top: 0,
+            height: 10,
+            scroll_off: 0,
+        },
+        lang: &h.lang,
+        syntax: None,
+        file: None,
+    };
+    h.vim.type_text("你好", &mut cx);
+    h.vim.paste("12\n3", &mut cx);
+    h.keys("<Esc>");
+    assert_eq!(h.state(), "你好12\n|3f\ngh");
+    assert_eq!(h.keys("u").state(), "|abcdef\ngh");
+}
+
+#[test]
+fn numbers_go_up_and_down() {
+    check("x = |9", "<C-a>", "x = 1|0");
+    // The cursor can be before the number, or on its last digit.
+    check("|x = 9", "<C-a>", "x = 1|0");
+    check("x = 1|9 y", "<C-a>", "x = 2|0 y");
+    check("|-1", "<C-a>", "|0");
+    check("foo-|1", "<C-a>", "foo-|2");
+    check("|0xff", "<C-a>", "0x10|0");
+    check("|0x0F", "<C-a>", "0x1|0");
+    check("|007", "<C-a>", "00|8");
+    check("|0b011", "<C-a>", "0b10|0");
+    check("|5", "5<C-a>", "1|0");
+    check("|10", "<C-x>", "|9");
+    check("|0", "<C-x>", "-|1");
+    check("a |7 b", "3<C-x>", "a |4 b");
+    // No number on the line from the cursor on: nothing.
+    check("a|bc", "<C-a>", "a|bc");
+    check("1 a|b\n2", "<C-a>", "1 a|b\n2");
+    check("|1", "<C-a>..", "|4");
+    check("|1", "5<C-a>.", "1|1");
+    check("|9", "<C-a>u", "|9");
+
+    // Selected: the first number of each line's part.
+    check("|1\n2\nx\n3", "VG<C-a>", "|2\n3\nx\n4");
+    check("1 |2 3\n4 5", "vj<C-a>", "1 |3 3\n5 5");
+    check("1 |1 1\n1 1 1", "<C-v>j<C-a>", "1 |2 1\n1 2 1");
+    check("|9 9\n9", "Vj3<C-x>", "|6 9\n6");
+    // One count more on each line that has a number.
+    check("|0\n0\nx\n0", "VGg<C-a>", "|1\n2\nx\n3");
+    check("|0\n0\nx\n0", "VG2g<C-a>", "|2\n4\nx\n6");
+    check("|9\n9", "Vjg<C-x>", "|8\n7");
+    // Undone, the cursor is where it was in the selection.
+    check("|1\n2", "Vj<C-a>u", "1\n|2");
+}
+
+#[test]
+fn the_next_match_is_selected_or_acted_on() {
+    // `cgn`, then `.` for each of the others.
+    check(
+        "|a foo b foo c foo",
+        "/foo<CR>ggcgnX<Esc>..",
+        "a X b X c |X",
+    );
+    check("|a foo b", "/foo<CR>0dgn", "a | b");
+    // The match the cursor is in, at its start, its middle or its end.
+    check("|a foo b foo", "/foo<CR>0lldgn", "a | b foo");
+    check("|a foo b foo", "/foo<CR>0llldgn", "a | b foo");
+    check("|a foo b foo", "/foo<CR>04ldgn", "a | b foo");
+    check("|a foo b foo", "/foo<CR>05ldgn", "a foo b| ");
+    // After the last one, the first.
+    check("|a foo b", "/foo<CR>$dgn", "a | b");
+    // Backward.
+    check("|a foo b foo x", "/foo<CR>$dgN", "a foo b | x");
+    check("|a foo b foo x", "/foo<CR>0dgN", "a foo b | x");
+
+    // With no operator it is selected.
+    let mut h = Harness::new("|a foo b foo x");
+    h.keys("gn");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    h.keys("/foo<CR>0gn");
+    assert_eq!(h.vim.mode, Mode::Visual);
+    assert_eq!(h.vim.selection(&h.buf), Some((2, 5)));
+    assert_eq!((h.vim.anchor, h.vim.cursor), (2, 4));
+    // Again: on to the end of the next.
+    h.keys("gn");
+    assert_eq!(h.vim.selection(&h.buf), Some((2, 11)));
+    assert_eq!(h.keys("d").state(), "a | x");
+    let mut h = Harness::new("|a foo b foo x");
+    h.keys("/foo<CR>$gN");
+    assert_eq!((h.vim.anchor, h.vim.cursor), (10, 8));
+    h.keys("gN");
+    assert_eq!((h.vim.anchor, h.vim.cursor), (10, 2));
+
+    let mut h = Harness::new("|a foo b");
+    h.keys("/foo<CR>xgn");
+    assert_eq!(h.vim.message.as_deref(), Some("Pattern not found: foo"));
+    assert_eq!(h.vim.mode, Mode::Normal);
+}
+
+#[test]
+fn the_last_substitute_runs_again() {
+    // On the cursor's line, with no flags.
+    check("|a a\na a", ":s/a/b/g<CR>j&", "b b\n|b a");
+    check("|a a a", ":s/a/b/<CR>&.", "|b b b");
+    // On every line, with the flags.
+    check("|a a\na a\na a", ":s/a/b/g<CR>g&", "b b\nb b\n|b b");
+    check("|a a\nA a", ":s/a/b/gi<CR>g&", "b b\n|b b");
+    // From the command line, with a range.
+    check("|a a\na a", ":s/a/b/g<CR>:2&&<CR>", "b b\n|b b");
+    check("|a a\na a", ":s/a/b/g<CR>:2&<CR>", "b b\n|b a");
+    check("|a a\na a\na a", ":s/a/b/<CR>:2,3&<CR>", "b a\nb a\n|b a");
+    check("|a a\na a", ":s/a/b/<CR>j&u", "b a\n|a a");
+
+    let mut h = Harness::new("|a");
+    h.keys("&");
+    assert_eq!(h.vim.message.as_deref(), Some("No substitute to do again"));
+    h.keys("g&");
+    assert_eq!(h.vim.message.as_deref(), Some("No substitute to do again"));
+    // The pattern of a `:s` that took it from the last search.
+    check("|a x\nb x", "/x<CR>:s//y/<CR>j&", "a y\n|b y");
+}
+
+#[test]
+fn small_motions() {
+    check("|ab cd  ", "g_", "ab c|d  ");
+    check("|ab cd  ", "dg_", "|  ");
+    check("|a\nbc  ", "2g_", "a\nb|c  ");
+    check("|  ", "g_", "|  ");
+    check("a|b cd\t", "vg_d", "a|\t");
+
+    // Out to the bracket with no partner on this side.
+    check("f(a, (b), |c)", "[(", "f|(a, (b), c)");
+    check("f(|a, (b), c) x", "])", "f(a, (b), c|) x");
+    check("f(a, g(|b))", "[(", "f(a, g|(b))");
+    check("f(a, g(|b))", "2[(", "f|(a, g(b))");
+    check("f(a, g(|b)) x", "2])", "f(a, g(b)|) x");
+    check("{ a { b } |c }", "[{", "|{ a { b } c }");
+    check("{ |a { b } c }", "]}", "{ a { b } c |}");
+    check("{\n  a (\n  |b\n}", "[{", "|{\n  a (\n  b\n}");
+    // On a bracket: the one outside it.
+    check("f(a, |(b))", "[(", "f|(a, (b))");
+    // None: nothing.
+    check("a |b", "[(", "a |b");
+    check("(a) |b", "[(", "(a) |b");
+    check("f(|a)", "3[(", "f(|a)");
+    check("a |b {", "]}", "a |b {");
+    // After an operator: up to it.
+    check("f(a, |b)", "d[(", "f|b)");
+    check("f(|a, b) x", "d])", "f(|) x");
+}
