@@ -323,7 +323,7 @@ pub fn language_at(&self, byte: usize) -> Option<&'static LangInfo>;
     - **有文字 predicate 的 query 也只查有變的地方**。M3 是整棵樹重查（`Injections::plain`），但新開的 query 幾乎都有 `#eq?` 或 `#match?`。現在另外編一份拿掉 predicate 的 query（`Injections::bare`、`without_predicates`），只用來問舊的樹「有變的地方原本可能有哪些內嵌」：它找到的比實際多，多拿掉的 layer 會被新的樹的 query 找回來。`plain` 拿掉了。
     - **`markdown_inline` 一律從頭解析，不給舊的樹**（`Grammar::anew`）。這是 M3 就有的問題，M5 加了新的隨機編輯片段才撞到：給了舊的樹，這個文法有時會漏掉一個強調。M3 已經量過它從舊的樹解析不會比較快。
     - **語言名稱取第一個有字母或數字的字**，去掉頭尾的符號：`/* python */`（Nix 的註解）和 `{.python}`（Pandoc）是 `python`。原本只取第一個空白前的字。
-    - **`lisp` 當成 `mlisp`**。問過兩次沒有回答，我先這樣決定了：med 的文件有七十幾個 ` ```lisp ` 區塊，而 med 只有這一種 Lisp 的文法。不要的話拿掉 `injected_lang` 裡那一行。
+    - **`lisp` 不當成 `mlisp`**。M5 先做成了當成 `mlisp`，同一天依決定拿掉：` ```lisp ` 區塊跟 med 沒有文法的其他語言一樣，沒有顏色。要有顏色的區塊寫 ` ```mlisp `。
     - 選項在三個地方生效：畫面重畫、按鍵交給 vim 引擎之前、`(language-at)`。所以 `set-option` 之後不用等重畫，下一個按鍵就照新的值。開檔時依選項決定要不要找（`Syntax::new_with`），關著的時候不會先找再丟掉。
     - 隨機編輯的測試：有語法錯誤的樹，tree-sitter 從舊的樹解析和從頭解析可以得到不同的結果（它自己的 fuzz 也只在把編輯還原之後才比）。所以先嚴格比，不一樣時只接受差異都在有錯誤的樹裡，而且一個檔案 300 步裡最多 9 步。現在 11 個檔案 3300 步裡只有 1 步走到這裡。
   - 量測（新增的兩個檔案，方法同前）：
@@ -340,7 +340,7 @@ pub fn language_at(&self, byte: usize) -> Option<&'static LangInfo>;
     - JS 的 `` html`…` `` 沒有顏色：query 抓的是整個 `template_string` 又沒寫 `include-children`，挖掉子節點後只剩兩個反引號。
     - JS 的樣板字串裡有 `${}` 時，前後兩段各是一個 layer，各自解析，所以 `` css`a { color: ${c}; b: 1 }` `` 的顏色不完整。
     - Haskell 的 `[sql|…|]` 同時符合兩個 pattern，所以有這種 quasiquote 的檔案每次編輯都查整棵樹（`whole`）。
-  - GUI 實測（測試用的副本，深色是 med 自己的主題，淺色是 Catppuccin Latte）：`README.md` 的 `sh` 區塊和行內標記、`docs/lisp.md` 的 `lisp` 區塊、HTML 的 `<script>` 和 `<style>`、Svelte、Nix（shell、`/* python */`、一般字串不變）、JS（JSDoc、css、sql）顏色都對，兩種底色下都好讀。主題沒有給程式碼區塊另外的底色，所以沒有底色和文字疊起來的問題。`(language-at)` 在 Nix 的指令稿裡是 `bash`；`(set-option 'injections false)` 之後整段變回字串的顏色，再打開又回來。**沒有看的**：捲動和打字順不順（只有上面的量測）、sticky scroll、med 自己的淺色主題、Catppuccin Mocha。
+  - GUI 實測（測試用的副本，深色是 med 自己的主題，淺色是 Catppuccin Latte）：`README.md` 的 `sh` 區塊和行內標記、`docs/lisp.md` 的 `lisp` 區塊（當時還當成 `mlisp`，之後拿掉了）、HTML 的 `<script>` 和 `<style>`、Svelte、Nix（shell、`/* python */`、一般字串不變）、JS（JSDoc、css、sql）顏色都對，兩種底色下都好讀。主題沒有給程式碼區塊另外的底色，所以沒有底色和文字疊起來的問題。`(language-at)` 在 Nix 的指令稿裡是 `bash`；`(set-option 'injections false)` 之後整段變回字串的顏色，再打開又回來。**沒有看的**：捲動和打字順不順（只有上面的量測）、sticky scroll、med 自己的淺色主題、Catppuccin Mocha。
   - 測試：`a_language_with_no_injections_has_no_layers` 加上「`INJECTING` 裡每個語言都有編得過的 query」（16）；`a_query_can_be_without_its_predicates`；`more_languages_have_code_of_other_languages`；`layers_of_a_query_with_predicates_follow_edits`；`layers_are_as_new_after_many_edits` 加了 JS、TSX、Nix、Dockerfile、Haskell、Lua；`tests.rs` 的 `code_in_a_file_can_be_left_as_the_text_of_the_file`（21）。
 
 ## 7. 已確認
