@@ -81,7 +81,7 @@
 - 打一個字元：游標在行尾之前就取代游標下的字元，在行尾就加在後面。換行是插入一個新的行，不取代。
 - `insert.backspace`：往回一格，把那裡原本的字元放回來；回到比開始的地方更前面時只往左移。`Vim` 記著這一次取代掉的原本的字元。
 - 一個 tab 被取代時整個換掉，不管它佔幾欄（不做 `gR`）。
-- count：`3Rab<Esc>` 取代成 `ab`，再插入兩次 `ab`，跟 vim 一樣。
+- count：`3Rab<Esc>` 把 `ab` 打三次，三次都是取代（`1234567890` 變成 `ababab7890`），跟 vim 一樣。
 - 整個過程是一步復原，`.` 重做一樣的取代。
 - 自動補括號在這個模式關掉。
 - host 這邊：游標畫成底線；輸入法送來的一段文字（Rime 選好的字）一個字取代一個字元。
@@ -218,7 +218,15 @@
 ## 6. Milestones
 
 - [x] **M1 insert、register、記號**：D1、D2、D3。測試 1、2、3、4、22。都是小的、互不相干的改動，先做可以熟悉 `vim.rs`。做的時候多了這幾件事：`:reg` 的指令叫 `workspace.registers`，不是 `editor.registers`，因為它開分頁，跟 `workspace.help` 一樣登記在 workspace；分頁裡每一行是 `"a   文字`，tab 顯示成 `^I`。`ctrl-v` 的指令是 `insert.literal`，用 `Await::InsertLiteral` 等下一個鍵，只收字元、`Tab`、`Enter`，其他的鍵是放棄；只有空白的一行在離開 insert 時照舊會被清掉，用 `ctrl-v` 打的 tab 也一樣。`ctrl-r` 之後不是 register 名稱的鍵是放棄（insert 和命令列都是），命令列的 `ctrl-r` 之後按 escape 只放棄這一次，命令列還開著。`.` 重打 `ctrl-r` 的做法：那次貼的文字跟按鍵一起記在 `Shared.last_pasted`，重做時照順序拿，不讀 register；巨集照舊是重讀。`ctrl-o` 的那一個指令跟前後打的字是同一步復原，`.` 也是整個重做（vim 是分開的）；`ctrl-o` 之後不能跑巨集（`@a`），`ctrl-o u` 不做事，因為 insert 的復原群組還開著。`".` 是「這次 insert 開始的地方到離開時游標」之間的文字，按方向鍵會重新開始算，自動補的另一半括號不算。記號 `'[` `']` `'.` 和 changelist 都是在 `Vim::sync` 裡從 buffer 的 edit 算的，所以每個會改文字的指令都有，不用一個一個加；`'<` `'>` 本來就能用（從 `last_visual` 來），這次只加了 `m<` `m>`。undo 和 redo 不設 `'[` `'.`，也不進 changelist。`g;` 走過頭時狀態列會說。`"1`–`"9` 的規則照 vim：跨行、整行，或是用 `%` `{` `}` `n` `N` `` ` `` 這幾個移動刪的都進 `"1`。寫進唯讀的 register 時整個指令不做（`".dd` 不會刪）。`gi` 在 `vim.mlisp` 綁了，但 `keys.mlisp` 後載入，把 `gi` 綁給 `editor.goto_implementation`，所以預設設定下 `mode.insert_last` 沒有鍵，要不要換還沒決定。沒做的：`ctrl-r ctrl-r x` 這類照字面貼的變體；命令列等 register 名稱時不顯示 `"`。
-- [ ] **M2 `R`、`ctrl-a`、`gn` 和小移動**：D4、D5、D6。測試 5、6、7、8、23。
+- [x] **M2 `R`、`ctrl-a`、`gn` 和小移動**：D4、D5、D6。測試 5、6、7、8、23。做的時候跟計畫不一樣、或是多決定的事：
+  - **`R`**：count 是取代不是插入。原本 D4 寫「再插入兩次」，用真的 vim 試過（`3Rab` 打在 `1234567890` 上是 `ababab7890`）才改的，D4 那一行也改了。`Mode::is_insert()` 是 Insert 或 Replace，引擎和 host 裡「正在打字」的判斷都改用它。backspace 用 `Vim.replaced` 這個堆疊，每打一步記「放進幾個字、蓋掉什麼」；堆疊空了就只往左走。方向鍵、滑鼠點擊會清掉堆疊，所以移動之後 backspace 不會還原。`ctrl-w` 和 `ctrl-u` 是一步一步還原到字首或行首。Enter 是插入換行加上那一行的縮排，backspace 可以整個拿掉。Tab 鍵照 `expand_tab` 變成空白，蓋掉一個字元。貼上、輸入法、`ctrl-r`、`ctrl-v` 的文字都是一個字元蓋一個字元。`ctrl-o` 做完一個指令回到 replace（`Vim.once` 改成 `Option<Mode>`）。replace 裡沒有自動括號、自動縮排，host 的補全、signature、snippet、linked editing 也都只在 insert 開。游標是字元下面 2px 的線，狀態列用 `danger` 色（`statusline.mlisp` 也加了）。
+  - **`ctrl-a`**：十進位只有原本以 `0` 開頭的才保留寬度（`007` → `008`，但 `10` 減一是 `9` 不是 `09`）；`0x`、`0b` 一律保留寬度。hex 裡只要有一個大寫字母就整個寫成大寫。十進位停在 `i64` 的上下限，`0x` 和 `0b` 沒有負數，停在 `0` 和 `u64` 的上限。visual 裡改的是每一行「選到的那一段」裡的第一個數字，做完游標在選取的開頭；復原之後游標在選取時的位置。`foo-1` 照計畫是 `foo-2`（vim 是 `foo0`）。
+  - **`gn`**：指令叫 `select.search_next` 和 `select.search_prev`。游標在 match 裡面（包含最後一個字元）就是那個 match，不然是下一個，到檔尾會繞回來；空的 match 跳過。visual 裡再按一次 `gn` 是延伸到下一個 match 的結尾。
+  - **`&`**：`edit.repeat_substitute`、`edit.repeat_substitute_all`，命令列只有 `:&` 和 `:&&` 兩種（可以加範圍），`:&g` 這類後面再帶旗標的沒做。記的是真正用到的 pattern，所以 `:s//y/` 之後的 `&` 不受後來的搜尋影響。
+  - **小移動**：`motion.last_non_blank`、`motion.prev_unmatched_paren`、`motion.next_unmatched_paren`、`motion.prev_unmatched_brace`、`motion.next_unmatched_brace`。找括號只數字元，字串和註解裡的括號也算。
+  - **`ZZ`、`ZQ`**：只在 `vim.mlisp` 用 `bind-keys`，不在 `VIM_LAYOUT` 裡，所以 `Keymap::vim()` 沒有這兩個。`Z` 變成前綴之後，兩個原本拿 `Z` 當空鍵的測試改用 `Q` 和 `U`。
+  - 測試 23 的 `(mode)` 是從綁在 `insert` 表的鍵問的，因為 replace 裡打不了 `:eval`。
+  - 沒驗證的：沒有在真的視窗裡看過游標的底線，也沒試過 Rime 在 replace 裡組字。留到 M6 一起看。
 - [ ] **M3 引擎的 ex**：D7。測試 9、10、11、12、13。
 - [ ] **M4 範圍給 host、`defoperator`、`=`、`!`、`:r`**：D8、D9。測試 14、15、18、19、20、21。
 - [ ] **M5 `gq`、`gw`**：D10。測試 16、24。
