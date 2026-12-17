@@ -140,6 +140,7 @@ pub struct Syntax {
 | 一個 layer 的大小 | 512 KiB |
 | 層數 | 3 |
 | 語言名稱的長度 | 64 byte |
+| 每個段落一個的小 layer（M3 加的） | 一棵樹 4096 |
 
 值是照 gpui-component 的 `SyntaxHighlighter` 訂的。超過 layer 數時，留下檔案前面的。
 
@@ -261,7 +262,33 @@ pub fn language_at(&self, byte: usize) -> Option<&'static LangInfo>;
     - 在 Rust 裡把一個關鍵字打壞（`fn` 變成 `fxn`），13 行的程式碼每個字要 1.1ms。一個單獨的 13 行 `.rs` 檔案也是 1.1ms，所以這是 Rust 文法錯誤復原的時間，不是 layer 多出來的。
     - 上表的「最多」（沒有列出來）在一萬行的檔案是 33ms，有沒有 layer 都一樣：是建好之後第一次增量解析主要的樹。
   - 測試：`layers_follow_edits`（測試 7，每一步都跟從頭建的比）、`layers_are_as_new_after_many_edits`（300 次隨機的小編輯，Markdown 和 HTML 各一次，每一步都比）、`one_text_has_one_layer`（`whole`）、`layers_have_their_limits`（測試 9，加上超過上限時的編輯）。
-- [ ] **M3 combined 和多層**：Markdown 的 inline、開頭的 YAML/TOML、HTML 區塊再往下。開 svelte、astro、php。測試 3、4、5。
+- [x] **M3 combined 和多層**：Markdown 的 inline、開頭的 YAML/TOML、HTML 區塊再往下。開 svelte、astro、php。測試 3、4、5。（2026-12-17 完成）
+  - 量測（跟 M2 同樣的方法）。現在每個段落有一個 inline 的 layer，所以 layer 多很多：
+
+    | 檔案 | layer | 在段落裡打字 | 沒有 | 在程式碼裡打字 | 沒有 |
+    | --- | --- | --- | --- | --- | --- |
+    | `README.md`（262 行） | 58 | 126µs | 63µs | 91µs | 72µs |
+    | `CHANGELOG.md`（362 行） | 267 | 84µs | 29µs | | |
+    | `docs/lisp.md`（868 行） | 99 | 354µs | 242µs | 277µs | 245µs |
+    | 一萬行、500 個 Rust 區塊 | 1500 | 540µs | 245µs | 522µs | 241µs |
+    | 12052 行、600 個區塊 | 1718 | 585µs | 284µs | 590µs | 284µs |
+    | 5000 個段落（一萬行） | 4096 | 14.2ms | 12.0ms | | |
+
+    多出來的時間：med 自己的檔案 0.11ms 以內，一萬行的 0.3ms，在 1ms 的目標裡。最後一列超過了（多 2.2ms），但那個檔案不找內嵌本來就要 12ms：5000 個段落平平地排在一個 section 裡，Markdown 的 block 文法每個字都重新解析一大片，有變的範圍也就很大。
+  - 跟上面寫的不一樣的地方：
+    - **Markdown 的 inline 不是一個 combined 的 layer，是每個段落一個 layer**（`EACH`、`Pattern::each`）。先照計畫做成一個 layer，量出來在 `README.md` 的段落裡每打一個字要 3.8ms。原因是 `markdown_inline` 這個文法從舊的樹重新解析時什麼都不沿用：8KB 的文字，從頭解析 3.9ms，給它舊的樹也是 4.0ms。就我記得的，Neovim 和 Zed 的 query 沒有把它寫成 combined（這一點這次沒有查證），是 gpui-component 的 query 這樣寫。這種 layer 另外算，一棵樹最多 4096 個（`MAX_EACH`），不佔 512 個的額度，所以段落不會把程式碼區塊的額度用掉。
+    - **layer 是一層包一層存的**：`Layers { single, each, combined, whole, cut, cut_each }`，每個 `Layer` 有自己的 `inner: Layers`。沒有 D1 寫的 `parent` 編號。`Layer.lang` 是 `Option`（`markdown_inline` 不是檔案的語言），`language_at` 給最裡面那個 med 認得的語言。
+    - **真正 combined 的**（PHP 的 HTML、Svelte 和 Astro 的各個 pattern）：一個 pattern 找到的、同一種語言的全部內容是一個 layer，`contents` 記每一個內容節點和它的範圍。編輯之後每個內容各自移動、各自記有沒有被碰到，所以還是只對有變的地方跑 query。內容加起來超過 512 KiB 時 layer 留著但沒有樹（`tree: None`），之後變短了再解析。
+    - **512 個的上限怎麼算**：一棵樹自己的單獨 layer 最多 512 個（M2 的做法）；layer 裡面的 layer 用剩下的額度（512 減掉最外層的），照文件裡的順序，超過的拿掉（`Layers::trim`）。拿掉過的時候記在 `Syntax::over`，下一次編輯就把 layer 裡面的 layer 全部重找。combined 的和每個段落一個的不算在 512 裡。
+    - **有文字 predicate 的 injections query 每次都對整棵樹跑**（`Injections::plain`）：舊的樹配上新的文字，`#eq?` 這種 predicate 的結果不能信。現在開的五個 query 都沒有這種 predicate。
+    - **D2 的第 5 步做了**（`grammar_named`）：med 不認得的名稱直接問 `LanguageRegistry`，找到的文法留著，找不到的不記（名稱是從文字裡來的）。
+    - **留下來的 layer 不重建**：M2 是把每個留下來的 layer 抄成 `Found` 再建一次，1500 個 layer 時太慢，改成直接搬過去，新的再照位置插進去（`Syntax::class`）。
+    - 內嵌的顏色照 `depth` 一層一層蓋上去；`captures` 只看畫面那一段碰得到的 layer（二分搜尋）。
+  - 發現的事：
+    - PHP 的 heredoc（`<<<SQL`）有 layer 但裡面是空的：query 沒有寫 `include-children`，而 `heredoc_body` 的文字全在它的子節點 `string_content` 裡，挖掉之後只剩換行。`phpdoc` 沒有文法，所以 PHP 的註解照舊。
+    - Svelte 的 `<script>`、`{運算式}`、`<style>` 各是一個 pattern，所以是三個 layer：全部的運算式接在一起當成一份 TypeScript。Astro 是五個。
+    - Markdown 開頭的 `---` 和 `+++` 是 `minus_metadata` 和 `plus_metadata`，M1 就有 layer 了，這次補上測試。
+  - 測試：`marks_in_markdown_text_are_highlighted`（測試 3）、`what_starts_a_markdown_file_is_highlighted`（測試 4）、`code_in_code_is_highlighted`（測試 5，含第四層不解析）、`svelte_astro_and_php_have_their_code_highlighted`、`layers_in_layers_have_their_limit`、`text_too_long_for_one_layer_has_none`、`the_first_paragraphs_have_layers`。`layers_are_as_new_after_many_edits` 現在是 Markdown、HTML、Svelte、Astro、PHP 各 300 次隨機編輯。
 - [ ] **M4 其他用途**：D6 全部。測試 11–15、18、19、20、22。
 - [ ] **M5 其他語言、選項、文件**：D7 剩下的語言一個一個決定（Q2）；`injections` 選項；`docs/` 和 README 的兩個語言版本；§5 最後一段的 GUI 實測。測試 16、21。
 
