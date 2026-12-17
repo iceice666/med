@@ -139,7 +139,7 @@
 (defoperator "user.sort-lines" "Sort the lines of what it is given"
   (fn (start end kind)          ; 兩個位置 (line column)，從 1；kind 是 'chars 或 'lines
     (let ((first (nth 0 start)) (last (nth 0 end)))
-      (run (str first "," last "sort")))))
+      (feed-keys (str ":" first "," last "sort<CR>")))))
 (bind '(normal visual operator) "gs" "user.sort-lines")
 ```
 
@@ -241,7 +241,19 @@
   - **`:k x`**：中間要有空白，`:ka` 沒做。只收字母和 `'`。
   - `no` 現在也補得到 `norm`、`normal`，所以命令列補全的一個舊測試跟著改了。多加了一個 app 的測試，從命令列跑 `:sort`、`:g`、`:m`、`:v`。
   - 沒驗證的：沒有在真的視窗裡試過。`docs/` 留到 M6。
-- [ ] **M4 範圍給 host、`defoperator`、`=`、`!`、`:r`**：D8、D9。測試 14、15、18、19、20、21。
+- [x] **M4 範圍給 host、`defoperator`、`=`、`!`、`:r`**：D8、D9。測試 14、15、18、19、20、21。做的時候跟計畫不一樣、或是多決定的事：
+  - **D9 的範例改了**：原本寫 `(run (str first "," last "sort"))`，但 `run` 只收 host 指令的名稱，不收範圍，`sort` 也是引擎的 ex。改成 `(feed-keys (str ":" first "," last "sort<CR>"))`，測試裡有照這樣跑過。
+  - **`Effect::Operate`** 的 `start`、`end` 是文字的 offset，`end` 不算在內；整行時 `end` 是最後一行的行尾（不含換行）。給程式的兩個位置是 `(line column)`，`end` 一樣不算在內，所以 `(buffer-text start end)` 就是那段文字。visual block 給的是區塊所在的那幾行。
+  - **`defoperator`** 登記在 `Commands` 裡，是新的 `Handler::Operator`，所以 `bind` 認得它、說明裡看得到它的描述。它不能當指令跑：`:user.x` 和 `(run "user.x")` 都會說它是 operator。名稱跟已有的指令一樣時會報錯。引擎那邊記在 `Shared.host_operators`，重跑 init 時一起忘掉。
+  - **host 做的 operator 一律算「有改動」**（引擎自己沒改文字，但把 `cmd_changed` 設起來），`.` 才會重做。
+  - **`=`**：整行時給語言伺服器的範圍包含最後一行的換行，跟 visual 選整行再按 `space =` 一樣。格式化完游標留在原本那個字元上（伺服器在前面插了字，游標跟著往後），不是回到範圍開頭。沒有伺服器能格式化一段時，狀態列是 `No language server formats a part of a file`。
+  - **`!`**：完全在引擎裡，打開命令列填好 `{first},{last}!`，是數字，不是 vim 的 `.,.+2!`。
+  - **`:{range}!cmd`**：在另一條 thread 跑，跑完才換文字；這中間文字被改過就不換，狀態列會說。stdout 和 stderr 分開收：成功時只用 stdout，失敗時狀態列顯示 stderr 第一行（沒有就顯示結束碼）。印出空的就是把那幾行拿掉。沒有範圍的 `:!cmd` 完全照舊。
+  - **`:r`**：指令叫 `workspace.read`，ex 是 `r` 和 `read`。`:r !cmd` 一樣在另一條 thread 跑。檔案或輸出是空的時不改文字，狀態列會說。`:0r`（放在最上面）沒做。游標在放進去的第一行。
+  - **`command-range`** 是第四個 invocation 變數，`(first last)` 從 1 算，沒有範圍是 `nil`。`(run ...)` 跑的指令看到的是 `nil`。
+  - **`:g` 裡的 host 指令**：只有自己寫了範圍的（`:g/x/.fmt`）才帶那一行；沒寫的沒有範圍，跟 vim 的預設一樣。但範圍是 `:g` 跑的當下算好的，host 的指令要等引擎做完才一個一個跑，所以如果前面的 host 指令改了行數，後面的範圍就對不上。這個限制是 effect 延後處理帶來的，沒有解。
+  - 測試 18 加在 `crates/med/tests/lsp_config.rs`（假伺服器那個），`:2,3format` 是直接帶 `Args.range` 呼叫 `editor.format`，`=` 是按 `gg=j`。
+  - 沒驗證的：沒有在真的視窗裡試過。`docs/` 留到 M6。
 - [ ] **M5 `gq`、`gw`**：D10。測試 16、24。
 - [ ] **M6 文件與實測**：`docs/` 的兩個語言版本；§5 最後一段的 GUI 實測；測試 17 每個 milestone 都要過。
 
