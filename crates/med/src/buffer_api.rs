@@ -208,7 +208,8 @@ pub(crate) fn define_functions(interp: &mut Interp) {
             }
         };
         let cx = script::app(call)?;
-        let language = editor("language-at", cx)?.update(cx, |editor, _| {
+        let language = editor("language-at", cx)?.update(cx, |editor, cx| {
+            editor.sync_injections(cx);
             let offset = match at {
                 Some((line, column)) => editor.offset_at_place(line, column),
                 None => editor.vim.cursor,

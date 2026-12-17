@@ -21,7 +21,8 @@
 //!                                      ; inlay-hints, code-lens, semantic-tokens,
 //!                                      ; document-colors, linked-editing,
 //!                                      ; indent-guides, whitespace,
-//!                                      ; sticky-scroll, git-gutter, ligatures
+//!                                      ; sticky-scroll, injections,
+//!                                      ; git-gutter, ligatures
 //! (reset-buffer-option 'tab-width)     ; back to set-option's
 //! (buffer-language)                    ; "rust", "markdown", "text"
 //! (on-filetype '("v" "sv") f)          ; f called with the path of each
@@ -44,7 +45,8 @@
 //!                                      ; document-colors, linked-editing,
 //!                                      ; format-on-type,
 //!                                      ; indent-guides, whitespace,
-//!                                      ; sticky-scroll, git-gutter, theme,
+//!                                      ; sticky-scroll, injections,
+//!                                      ; git-gutter, theme,
 //!                                      ; project-env,
 //!                                      ; med-examples-dir
 //! (message "ready")                    ; shown in the status bar
@@ -1684,7 +1686,7 @@ fn no_buffer_option(option: &str) -> Error {
          (tab-width relative-number format-on-save code-actions-on-save format-on-type \
          auto-pairs scroll-off cursor-line color-column wrap text-width inlay-hints code-lens \
          semantic-tokens document-colors linked-editing indent-guides whitespace \
-         sticky-scroll git-gutter ligatures)"
+         sticky-scroll injections git-gutter ligatures)"
     ))
 }
 
@@ -1698,6 +1700,7 @@ fn on_buffer(
         let editor = workspace.active_editor()?.clone();
         editor.update(cx, |editor, cx| {
             change(editor);
+            editor.sync_injections(cx);
             cx.notify();
         });
         Some(())
@@ -2221,6 +2224,9 @@ fn define_functions(interp: &mut Interp) {
             // full-width ones `□`.
             "whitespace" => settings.whitespace = flag(value)?,
             "sticky-scroll" => settings.sticky_scroll = flag(value)?,
+            // Code of other languages in a file read as code of those
+            // languages: a block of Rust in a Markdown file.
+            "injections" => settings.injections = flag(value)?,
             "git-gutter" => settings.git_gutter = flag(value)?,
             // A theme's name, a light one's and a dark one's, or nil.
             "theme" => {
@@ -2270,7 +2276,7 @@ fn define_functions(interp: &mut Interp) {
             other => {
                 return Err(failed(format!(
                     "{other} is not an option \
-                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap text-width inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides whitespace sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
+                     (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap text-width inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides whitespace sticky-scroll injections git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
                 )));
             }
         }
@@ -2356,6 +2362,10 @@ fn define_functions(interp: &mut Interp) {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.options.sticky_scroll = Some(on))
             }
+            "injections" => {
+                let on = flag(value)?;
+                Box::new(move |editor| editor.options.injections = Some(on))
+            }
             "git-gutter" => {
                 let on = flag(value)?;
                 Box::new(move |editor| editor.options.git_gutter = Some(on))
@@ -2395,6 +2405,7 @@ fn define_functions(interp: &mut Interp) {
             "indent-guides" => Box::new(|editor| editor.options.indent_guides = None),
             "whitespace" => Box::new(|editor| editor.options.whitespace = None),
             "sticky-scroll" => Box::new(|editor| editor.options.sticky_scroll = None),
+            "injections" => Box::new(|editor| editor.options.injections = None),
             "git-gutter" => Box::new(|editor| editor.options.git_gutter = None),
             "ligatures" => Box::new(|editor| editor.options.ligatures = None),
             "auto-pairs" => Box::new(|editor| editor.vim.auto_pairs = None),

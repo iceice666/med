@@ -1015,7 +1015,7 @@ fn scripts_change_keys_and_options(cx: &mut TestAppContext) {
     );
     assert_eq!(
         eval("(set-option 'font-sise 12)", cx),
-        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap text-width inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides whitespace sticky-scroll git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
+        "1:1: font-sise is not an option (font-size ui-font-size font-family line-height font-weight font-features ligatures font-fallbacks terminal-font-family terminal-font-size terminal-line-height terminal-split lsp key-timeout auto-pairs format-on-save code-actions-on-save format-on-type tab-width relative-number scroll-off cursor-line color-column wrap text-width inlay-hints code-lens semantic-tokens document-colors linked-editing indent-guides whitespace sticky-scroll injections git-gutter undo-file recovery recovery-delay recovery-max-size theme project-env med-examples-dir)"
     );
     assert_eq!(
         eval("(set-option 'font-size 0)", cx),
@@ -17058,4 +17058,46 @@ fn code_in_a_file_is_of_its_own_language(cx: &mut TestAppContext) {
         cx,
     );
     assert!(!plain.starts_with(keyword), "{plain}");
+}
+
+/// The `injections` option: without it, all of a file is of its one
+/// language.
+#[gpui::test]
+fn code_in_a_file_can_be_left_as_the_text_of_the_file(cx: &mut TestAppContext) {
+    let file = "# Title\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n";
+    let project = Project::new(&[("a.md", file), ("b.md", file)]);
+    let (ws, cx) = open(&project, &["a.md", "b.md"], cx);
+    let eval = |source: &str, cx: &mut VisualTestContext| eval_here(&ws, source, cx);
+    let up = active_file(&ws, cx);
+    assert_eq!(eval("(language-at 4 1)", cx), r#""rust""#);
+
+    // This tab's own: the block is Markdown's text. No comments, no
+    // functions to go to.
+    eval("(set-buffer-option 'injections false)", cx);
+    assert_eq!(eval("(language-at 4 1)", cx), r#""markdown""#);
+    cx.simulate_keystrokes("g g 3 j g c c");
+    assert_eq!(text(&ws, cx), file);
+    cx.simulate_keystrokes("g g ] f");
+    assert_eq!(cursor(&ws, cx), (1, 1));
+    // And code again.
+    eval("(set-buffer-option 'injections true)", cx);
+    assert_eq!(eval("(language-at 4 1)", cx), r#""rust""#);
+    cx.simulate_keystrokes("] f");
+    assert_eq!(cursor(&ws, cx), (4, 1));
+
+    // For every tab; a tab's own value is over it.
+    eval("(set-option 'injections false)", cx);
+    assert_eq!(eval("(language-at 4 1)", cx), r#""rust""#);
+    eval("(reset-buffer-option 'injections)", cx);
+    assert_eq!(eval("(language-at 4 1)", cx), r#""markdown""#);
+    cx.simulate_keystrokes("g c c");
+    assert_eq!(text(&ws, cx), file);
+    // The other tab too.
+    cx.simulate_keystrokes("g t");
+    assert_ne!(active_file(&ws, cx), up);
+    assert_eq!(eval("(language-at 4 1)", cx), r#""markdown""#);
+    eval("(set-option 'injections true)", cx);
+    assert_eq!(eval("(language-at 4 1)", cx), r#""rust""#);
+    cx.simulate_keystrokes("g g 3 j g c c");
+    assert_eq!(text(&ws, cx), file.replace("fn a", "// fn a"));
 }

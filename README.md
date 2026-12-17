@@ -8,7 +8,10 @@ English | [繁體中文](README.zh-TW.md)
 - Its own editing core: a rope buffer with grouped undo (`med-core`) and a
   vim engine that runs without a UI (`med-vim`)
 - Tree-sitter highlighting for ~35 languages, plus text objects and motions
-  that follow the syntax tree (functions, types, arguments, comments)
+  that follow the syntax tree (functions, types, arguments, comments).
+  Code of another language in a file is read as that language: the
+  blocks of a Markdown file, the `<script>` of an HTML or Svelte file,
+  the shell scripts of a Nix file
 - LSP: diagnostics, completion, hover, signature help, go to definition,
   declaration, type definition and implementation, references (kept as
   a list to go through, as vim's quickfix list), the

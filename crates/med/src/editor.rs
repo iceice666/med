@@ -952,6 +952,7 @@ pub struct BufferOptions {
     pub indent_guides: Option<bool>,
     pub whitespace: Option<bool>,
     pub sticky_scroll: Option<bool>,
+    pub injections: Option<bool>,
     pub git_gutter: Option<bool>,
     pub ligatures: Option<bool>,
 }
@@ -1642,7 +1643,8 @@ impl Editor {
             lsp.update(cx, |store, cx| store.close(old, cx));
         }
         self.lang = crate::lsp_config::lang_for_path(&path, cx);
-        self.syntax = self.lang.and_then(|lang| Syntax::new(lang, &self.buf));
+        let injections = self.injections(cx);
+        self.syntax = (self.lang).and_then(|lang| Syntax::new_with(lang, &self.buf, injections));
         let text = self.buf.text();
         let detected = detect_indent(&text);
         self.file_tab_width = detected
@@ -2132,6 +2134,22 @@ impl Editor {
         self.options
             .sticky_scroll
             .unwrap_or_else(|| cx.try_global::<Settings>().is_some_and(|s| s.sticky_scroll))
+    }
+
+    /// Whether code of other languages in the text is read as code of
+    /// those languages: the `injections` option.
+    pub(crate) fn injections(&self, cx: &App) -> bool {
+        self.options
+            .injections
+            .unwrap_or_else(|| cx.try_global::<Settings>().is_none_or(|s| s.injections))
+    }
+
+    /// Have the syntax tree go by the `injections` option as it is now.
+    pub(crate) fn sync_injections(&mut self, cx: &App) {
+        let injections = self.injections(cx);
+        if let Some(syntax) = &mut self.syntax {
+            syntax.set_injections(&self.buf, injections);
+        }
     }
 
     pub(crate) fn ligatures(&self, cx: &App) -> bool {
@@ -3670,6 +3688,7 @@ impl Editor {
         f: impl FnOnce(&mut Vim, &mut Ctx<'_>) -> R,
     ) -> R {
         let viewport = self.viewport(cx);
+        self.sync_injections(cx);
         self.vim_lang.tab_width = self.tab_width(cx);
         self.vim_lang.text_width = self.options.text_width.unwrap_or_else(|| {
             cx.try_global::<Settings>()
@@ -8190,6 +8209,7 @@ impl Frame {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `set-option` refreshes the windows: a new tab width shows at once.
+        self.sync_injections(cx);
         self.vim_lang.tab_width = self.tab_width(cx);
         self.vim_lang.wrap = self.wrap_cells;
         self.request_hints(cx);

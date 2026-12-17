@@ -143,6 +143,10 @@ pub struct Settings {
     /// Keep the first lines of the functions and types the top of the
     /// view is in standing at its top, VS Code's sticky scroll.
     pub sticky_scroll: bool,
+    /// Read the code of other languages in a file as code of those
+    /// languages: a block of Rust in a Markdown file, the script of an
+    /// HTML file. Off, all of a file is of its one language.
+    pub injections: bool,
     /// Mark beside each line what changed from the file as it is at
     /// HEAD: lines added, changed, or taken out.
     pub git_gutter: bool,
@@ -364,6 +368,7 @@ pub fn init(cx: &mut App) {
         indent_guides: false,
         whitespace: false,
         sticky_scroll: false,
+        injections: true,
         // Turned on by `run`: tests must not start git for every file.
         git_gutter: false,
         theme: theme::ThemeChoice::System,

@@ -418,6 +418,46 @@ Where a file has a syntax tree:
 | `]f` `[f`, `]t` `[t`, `]a` `[a`, `]c` `[c` | the next / previous of each |
 | `]x` / `[x` | select the node around the cursor, then the one around that; and back |
 
+A file can have code of another language in it, and that code has the
+colors of its own language:
+
+- Markdown: the fenced blocks, what starts the file between `---` (YAML)
+  or `+++` (TOML), the HTML, and the marks in the text (emphasis, code,
+  links). A block names its language as the status bar does (`rust`), by
+  an extension (`rs`), or by another name (`sh`, `shell`, `c++`, and
+  `lisp` for med's own Lisp). A block with no language, or with one med
+  has no grammar for, has no colors.
+- HTML, Svelte and Astro: what is in `<script>` and `<style>`, and the
+  `{expressions}` of Svelte and Astro.
+- PHP: the HTML around the code.
+- JavaScript and TypeScript: the comments with tags (`/** @param */`),
+  and the templates after `css`, `sql`, `gql`, `graphql`, `json`, `yaml`,
+  `js` and `ts`.
+- Nix: the shell scripts (`buildPhase`, `shellHook`, `writeShellScript`
+  and the like), and a string after a comment that names its language
+  (`/* python */`).
+- Dockerfile: the commands of `RUN`, and a heredoc.
+- Haskell: quasiquotes (`[sql|…|]`, `[json|…|]`). Elm: `[glsl|…|]`. Lua:
+  the C of `ffi.cdef`.
+
+Code can have code in it in turn, three deep: the `<script>` of the
+HTML in a Markdown file. A file has at most 512 such pieces of code, the
+first there are (the marks in the text of a Markdown file are counted
+apart, 4096 paragraphs), and a piece longer than 512 KiB stays as it is.
+
+The keys above, folds, sticky scroll and comments go by the code the
+cursor is in. `af` in a block of Rust is the function there; where the
+code has no function around the cursor, it is the function of the file
+that the code is in. `]x` goes from the code out to its block and the
+section of the file. `]f` goes to the functions of every block. `gc`
+comments a line as the language of its code does, and does nothing where
+that language has no line comments; lines of two languages go by the
+first of them. `gq` keeps that mark at the start of each line.
+`(language-at)` gives a program the language at the cursor.
+
+`(set-option 'injections false)` has all of a file read as its one
+language, as if it had no code of others. A tab can have its own.
+
 
 ## Commands and key bindings
 
@@ -482,6 +522,7 @@ run at startup, or from the command line with `:eval`:
                                               ; semantic-tokens, document-colors,
                                               ; linked-editing, indent-guides,
                                               ; whitespace, sticky-scroll,
+                                              ; injections,
                                               ; git-gutter, undo-file, theme,
                                               ; recovery, recovery-delay,
                                               ; recovery-max-size,
@@ -548,7 +589,7 @@ file defines it again.
 A tab can have options of its own as well: `tab-width`,
 `relative-number`, `format-on-save`, `code-actions-on-save`, `format-on-type`, `auto-pairs`, `scroll-off`,
 `cursor-line`, `color-column`, `wrap`, `text-width`, `inlay-hints`, `code-lens`, `semantic-tokens`,
-`document-colors`, `linked-editing`, `indent-guides`, `whitespace`, `sticky-scroll`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
+`document-colors`, `linked-editing`, `indent-guides`, `whitespace`, `sticky-scroll`, `injections`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
 every tab, until it is reset. With
 `buffer-entered`, which is told of every file that comes up, and
 `buffer-language`, an option can go by the language:

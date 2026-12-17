@@ -187,6 +187,22 @@ flash.nvim 的其他功能也使用同樣的標記：
 | `]f` `[f`、`]t` `[t`、`]a` `[a`、`]c` `[c` | 上述各項的下一個 / 上一個 |
 | `]x` / `[x` | 選取游標周圍的節點，再選取包住它的節點；以及反向 |
 
+檔案裡可以有另一種語言的程式碼，它會用自己語言的顏色顯示：
+
+- Markdown：圍欄程式碼區塊、檔案開頭 `---`（YAML）或 `+++`（TOML）之間的內容、HTML，以及文字裡的標記（強調、行內程式碼、連結）。區塊的語言可以寫成狀態列顯示的名稱（`rust`）、副檔名（`rs`），或其他常見的名稱（`sh`、`shell`、`c++`，`lisp` 則是 med 自己的 Lisp）。沒寫語言、或 med 沒有那個語言的語法時，區塊沒有顏色。
+- HTML、Svelte 與 Astro：`<script>` 和 `<style>` 的內容，以及 Svelte 與 Astro 的 `{運算式}`。
+- PHP：程式碼外面的 HTML。
+- JavaScript 與 TypeScript：帶標籤的註解（`/** @param */`），以及 `css`、`sql`、`gql`、`graphql`、`json`、`yaml`、`js`、`ts` 後面的樣板字串。
+- Nix：shell 指令稿（`buildPhase`、`shellHook`、`writeShellScript` 之類），以及前面有註解標明語言的字串（`/* python */`）。
+- Dockerfile：`RUN` 的指令，以及 heredoc。
+- Haskell：quasiquote（`[sql|…|]`、`[json|…|]`）。Elm：`[glsl|…|]`。Lua：`ffi.cdef` 裡的 C。
+
+程式碼裡還可以再有程式碼，最多三層：Markdown 檔案的 HTML 裡的 `<script>`。一個檔案最多有 512 段這樣的程式碼，取最前面的（Markdown 文字裡的標記另外計算，最多 4096 個段落）；超過 512 KiB 的一段則維持原樣。
+
+上表的按鍵、摺疊、sticky scroll 和註解都依游標所在的程式碼而定。在 Rust 區塊裡，`af` 是那裡的函式；游標周圍的程式碼裡沒有函式時，則是包住這段程式碼的檔案裡的函式。`]x` 會從程式碼往外擴大到它的區塊，再到檔案的章節。`]f` 會走到每個區塊裡的函式。`gc` 用那段程式碼的語言的註解符號，那個語言沒有行註解時什麼都不做；選到的行屬於兩種語言時，以第一行為準。`gq` 會在每一行開頭保留那個符號。程式可以用 `(language-at)` 得到游標所在處的語言。
+
+`(set-option 'injections false)` 讓整個檔案都當成它自己的那一種語言，如同裡面沒有別種語言的程式碼。也可以用 `set-buffer-option` 只對單一分頁設定。
+
 
 ## 命令與按鍵綁定
 
@@ -224,6 +240,7 @@ flash.nvim 的其他功能也使用同樣的標記：
                                               ; semantic-tokens、document-colors、
                                               ; linked-editing、indent-guides、
                                               ; whitespace、sticky-scroll、
+                                              ; injections、
                                               ; git-gutter、undo-file、theme、
                                               ; recovery、recovery-delay、
                                               ; recovery-max-size、
@@ -264,7 +281,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 分頁的表所綁定的鍵會立即執行，即使模式的表中有以它開頭的較長綁定。`:workspace.reload_init` 會重新執行該檔案；檔案中的錯誤會連同行號顯示在狀態列。重新執行之前，會先忘掉程式做過的一切：定義的名稱、指令、綁定的所有鍵、panel、hook、計時器、顏色和語言伺服器；選項也會回到程式設定之前的值。所以從檔案裡刪掉的一行，效果也會跟著消失。程式開出來的分頁會保留程式給它的東西（鍵表、`:w` 要做的事、自己的選項和標記），而且用到的是檔案重新定義之後的程式。
 
-分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`format-on-type`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`text-width`、`inlay-hints`、`code-lens`、`semantic-tokens`、`document-colors`、`linked-editing`、`indent-guides`、`whitespace`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
+分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`format-on-type`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`text-width`、`inlay-hints`、`code-lens`、`semantic-tokens`、`document-colors`、`linked-editing`、`indent-guides`、`whitespace`、`sticky-scroll`、`injections`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
 
 ```lisp
 (set-buffer-option 'tab-width 8)            ; 目前顯示的分頁自己的值

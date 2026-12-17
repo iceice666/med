@@ -286,18 +286,59 @@ struct Grammar {
     query: Query,
     /// Where text of this language has code of another language in it.
     injections: Option<Injections>,
+    /// Text of this language is always parsed with no old tree: see
+    /// [`EACH`].
+    anew: bool,
 }
 
 /// The grammars whose injection queries are used: the code in a Markdown
 /// file's fenced blocks and the marks in its text, the scripts and styles
-/// of an HTML, Svelte or Astro file, the HTML around a PHP file's code.
-const INJECTING: &[&str] = &["markdown", "html", "svelte", "astro", "php"];
+/// of an HTML, Svelte or Astro file, the HTML around a PHP file's code;
+/// the comments with tags and the tagged templates of JavaScript and
+/// TypeScript, the shell scripts in a Nix file or a Dockerfile, the
+/// quasiquotes of Haskell, the shaders of Elm, the C a Lua file declares.
+///
+/// Not Rust's, which has what a macro is given parsed as Rust: a file has
+/// more macros than it can have layers, so the first of them would have
+/// colors the others have not. Not Zig's, which is for a grammar of the
+/// marks in comments, and not Elixir's, which is most of all for
+/// templates and regular expressions: med has none of those grammars.
+const INJECTING: &[&str] = &[
+    "markdown",
+    "html",
+    "svelte",
+    "astro",
+    "php",
+    "javascript",
+    "typescript",
+    "tsx",
+    "nix",
+    "dockerfile",
+    "haskell",
+    "elm",
+    "lua",
+];
+
+/// The injection query of one of med's own grammars.
+fn own_injections(name: &str) -> &'static str {
+    match name {
+        "nix" => tree_sitter_nix::INJECTIONS_QUERY,
+        "dockerfile" => tree_sitter_containerfile::INJECTIONS_QUERY,
+        "haskell" => tree_sitter_haskell::INJECTIONS_QUERY,
+        "elm" => tree_sitter_elm::INJECTIONS_QUERY,
+        _ => "",
+    }
+}
 
 /// The grammars of text that is parsed one node at a time, though the
 /// injection query says all the nodes are one text: the marks in the
 /// text of a Markdown file. That grammar keeps nothing of an old tree,
 /// so with all the paragraphs as one text, each key typed in a paragraph
 /// would have all of them parsed again. A paragraph is a text by itself.
+///
+/// And given an old tree, that grammar's parser can make a tree that is
+/// not the tree it makes of the same text with none: an emphasis is not
+/// found. So such text is parsed with no old tree; that takes no longer.
 const EACH: &[&str] = &["markdown_inline"];
 
 /// A grammar's injection query, as tree-sitter's own highlighter reads
@@ -311,10 +352,72 @@ struct Injections {
     /// The capture whose text names the language.
     language: Option<u32>,
     patterns: Vec<Pattern>,
-    /// No pattern asks about the text of a node, as with `#eq?`: what a
-    /// pattern matches in a tree is a matter of the tree only. A tree
-    /// from before an edit can then be asked what matched in it.
-    plain: bool,
+    /// The query without what its patterns ask about the text of a node,
+    /// as with `#eq?`, and its capture of the text of the other language;
+    /// if the query asks nothing of the kind, there is none, and the
+    /// query itself is that. What it matches in a tree is a matter of the
+    /// tree only, so a tree from before an edit, whose text is no longer
+    /// there, can be asked what could have matched in it.
+    bare: Option<(Query, u32)>,
+}
+
+/// An injection query without its predicates on the text of nodes: the
+/// forms that start with `(#` and a name that ends with `?`, as
+/// `(#eq? @name "css")`. What sets a property, as `(#set! ...)`, stays.
+fn without_predicates(source: &str) -> String {
+    let bytes = source.as_bytes();
+    // Past the string that starts at `at`.
+    let string_end = |at: usize| {
+        let mut at = at + 1;
+        while at < bytes.len() && bytes[at] != b'"' {
+            at += if bytes[at] == b'\\' { 2 } else { 1 };
+        }
+        (at + 1).min(bytes.len())
+    };
+    let mut bare = String::with_capacity(source.len());
+    let (mut at, mut copied) = (0, 0);
+    while at < bytes.len() {
+        match bytes[at] {
+            b';' => {
+                at += bytes[at..]
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .unwrap_or(bytes.len() - at)
+            }
+            b'"' => at = string_end(at),
+            b'(' if bytes.get(at + 1) == Some(&b'#') => {
+                let name = bytes[at..]
+                    .iter()
+                    .position(|b| b.is_ascii_whitespace() || *b == b')');
+                let name_end = at + name.unwrap_or(bytes.len() - at);
+                if bytes[name_end - 1] != b'?' {
+                    at = name_end;
+                    continue;
+                }
+                bare.push_str(&source[copied..at]);
+                let mut depth = 0;
+                while at < bytes.len() {
+                    match bytes[at] {
+                        b'"' => {
+                            at = string_end(at);
+                            continue;
+                        }
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+                    at += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                copied = at;
+            }
+            _ => at += 1,
+        }
+    }
+    bare.push_str(&source[copied..]);
+    bare
 }
 
 /// What a pattern of an injection query sets with `#set!`.
@@ -355,13 +458,22 @@ impl Injections {
                 }
             })
             .collect();
-        // A predicate starts with `(#`; `#set!` asks nothing.
-        let plain = (source.split("(#").skip(1)).all(|rest| rest.starts_with("set!"));
+        let without = without_predicates(source);
+        let bare = if without.len() == source.len() {
+            None
+        } else {
+            let bare = Query::new(language, &without).ok()?;
+            let content = bare.capture_index_for_name("injection.content")?;
+            // The same patterns, in the same order.
+            (bare.pattern_count() == query.pattern_count())
+                .then_some((bare, content))?
+                .into()
+        };
         Some(Self {
             content,
             language: query.capture_index_for_name("injection.language"),
             patterns,
-            plain,
+            bare,
             query,
         })
     }
@@ -369,14 +481,27 @@ impl Injections {
 
 fn load_grammar(name: &str) -> Option<Grammar> {
     let (language, highlights, injections) = match own_grammar(name) {
-        Some((language, highlights)) => (language, highlights.to_string(), String::new()),
+        Some((language, highlights)) => {
+            let injections = own_injections(name);
+            (language, highlights.to_string(), injections.to_string())
+        }
         None => {
-            let config = LanguageRegistry::singleton().language(name)?;
-            let (highlights, injections) = (&config.highlights, &config.injections);
+            let registry = LanguageRegistry::singleton();
+            let config = registry.language(name)?;
+            // TSX comes with no injection query: TypeScript's is for the
+            // same nodes.
+            let injections = match name {
+                "tsx" => registry
+                    .language("typescript")
+                    .map(|config| config.injections),
+                _ => Some(config.injections),
+            };
             (
                 config.language?,
-                highlights.to_string(),
-                injections.to_string(),
+                config.highlights.to_string(),
+                injections
+                    .map(|query| query.to_string())
+                    .unwrap_or_default(),
             )
         }
     };
@@ -388,6 +513,7 @@ fn load_grammar(name: &str) -> Option<Grammar> {
         language,
         query,
         injections,
+        anew: EACH.contains(&name),
     })
 }
 
@@ -430,6 +556,8 @@ fn injected_lang(name: &str) -> Option<&'static LangInfo> {
         ("c++", "cpp"),
         ("jsonc", "json"),
         ("golang", "go"),
+        // med's Lisp is the one Lisp it has a grammar for.
+        ("lisp", "mlisp"),
     ];
     let other = OTHER_NAMES.iter().find(|(other, _)| *other == name);
     lang_named(name)
@@ -440,15 +568,17 @@ fn injected_lang(name: &str) -> Option<&'static LangInfo> {
 /// The grammar a name in the text or in an injection query means, and
 /// the language it is, if it is one of med's: [`injected_lang`], or a
 /// grammar that is of no kind of file.
+///
+/// The name is the first word of the text: `rust` in `rust,ignore`, in
+/// `{.rust}`, and in `/* rust */`, the comment that names the language
+/// of a string in a Nix file.
 fn injected_grammar(name: &str) -> Option<(Option<&'static LangInfo>, &'static Grammar)> {
     let name = name
-        .trim()
         .split(|c: char| c.is_whitespace() || c == ',')
-        .next()?
+        .find(|word| word.contains(char::is_alphanumeric))?
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '+' && c != '#')
         .to_lowercase();
-    if name.is_empty() {
-        return None;
-    }
     match injected_lang(&name) {
         Some(lang) => Some((Some(lang), grammar(lang.grammar)?)),
         None => Some((None, grammar_named(&name)?)),
@@ -600,27 +730,36 @@ struct Group {
 /// language, the pattern that found it, and the node whose text names
 /// the language. With `within`, only the matches with a part in one of
 /// those ranges; the same match can then come more than once.
+///
+/// With `bare`, what could match whatever the text of the nodes is (see
+/// [`Injections::bare`]), and no node that names the language: for a
+/// tree whose text is no longer there.
 fn injected<'tree>(
     injections: &Injections,
     tree: &'tree Tree,
     rope: &Rope,
     within: Option<&[Range<usize>]>,
+    bare: bool,
 ) -> Vec<(Node<'tree>, usize, Option<Node<'tree>>)> {
+    let (query, content, language) = match &injections.bare {
+        Some((query, content)) if bare => (query, *content, None),
+        _ => (&injections.query, injections.content, injections.language),
+    };
+    let language = language.filter(|_| !bare);
     let mut found = Vec::new();
     let mut cursor = QueryCursor::new();
     let all = std::slice::from_ref(&(0..usize::MAX));
     for range in within.unwrap_or(all) {
         cursor.set_byte_range(range.clone());
-        let mut matches = cursor.matches(&injections.query, tree.root_node(), RopeProvider(rope));
+        let mut matches = cursor.matches(query, tree.root_node(), RopeProvider(rope));
         while let Some(m) = matches.next() {
             let node = |index: u32| {
                 (m.captures.iter())
                     .find(|capture| capture.index == index)
                     .map(|capture| capture.node)
             };
-            if let Some(content) = node(injections.content) {
-                let language = injections.language.and_then(node);
-                found.push((content, m.pattern_index, language));
+            if let Some(content) = node(content) {
+                found.push((content, m.pattern_index, language.and_then(node)));
             }
         }
     }
@@ -639,7 +778,7 @@ fn found_in(
     // What the language a pattern sets means: asked once.
     let mut set = vec![None; injections.patterns.len()];
     let mut found = Vec::new();
-    for (content, index, language) in injected(injections, tree, rope, within) {
+    for (content, index, language) in injected(injections, tree, rope, within, false) {
         let pattern = &injections.patterns[index];
         if !pattern.combined && content.byte_range().len() > MAX_LAYER_BYTES {
             continue;
@@ -1119,6 +1258,12 @@ fn body_of(node: Node) -> Option<Node> {
 
 impl Syntax {
     pub fn new(lang: &'static LangInfo, buf: &Buffer) -> Option<Self> {
+        Self::new_with(lang, buf, true)
+    }
+
+    /// As [`Syntax::new`]. Without `injections`, code of other languages
+    /// in the text is not looked for: all the text is of `lang`.
+    pub fn new_with(lang: &'static LangInfo, buf: &Buffer, injections: bool) -> Option<Self> {
         let grammar = grammar(lang.grammar)?;
         let mut parser = Parser::new();
         parser.set_language(&grammar.language).ok()?;
@@ -1134,11 +1279,26 @@ impl Syntax {
             layer_parser: Parser::new(),
             names: grammar.query.capture_names().to_vec(),
             bases: vec![(grammar, 0)],
-            injecting: true,
+            injecting: injections,
             over: false,
         };
         syntax.find_layers(buf, None, &[]);
         Some(syntax)
+    }
+
+    /// Look for code of other languages in the text from now on, or no
+    /// longer: see [`Syntax::new_with`].
+    pub fn set_injections(&mut self, buf: &Buffer, injections: bool) {
+        if self.injecting == injections {
+            return;
+        }
+        self.injecting = injections;
+        self.layers = Layers::default();
+        if self.version == buf.version() {
+            self.find_layers(buf, None, &[]);
+        } else {
+            self.ensure_current(buf);
+        }
     }
 
     /// Where the names of `grammar`'s captures start in `names`: at its
@@ -1246,11 +1406,11 @@ impl Syntax {
         let mut layers = Layers::default();
         let mut groups: Vec<Group> = Vec::new();
         let mut all = true;
-        if let Some((before, changed)) = before.filter(|_| !old.whole && injections.plain) {
+        if let Some((before, changed)) = before.filter(|_| !old.whole) {
             // The matches there were in the changed places: their text
             // is not kept, but found again if it is still there.
             let gone: HashSet<(usize, usize, usize)> =
-                injected(injections, before, rope, Some(changed))
+                injected(injections, before, rope, Some(changed), true)
                     .into_iter()
                     .map(|(content, pattern, _)| {
                         (pattern, content.start_byte(), content.end_byte())
@@ -1488,6 +1648,8 @@ impl Syntax {
         let parser = &mut self.layer_parser;
         parser.set_language(&layer.grammar.language).ok()?;
         parser.set_included_ranges(&layer.ranges).ok()?;
+        // What a tree is parsed from says where it changed.
+        let old_tree = old_tree.filter(|_| !layer.grammar.anew);
         let tree = parse(parser, rope, old_tree.as_ref())?;
         if let Some(injections) = injections {
             let changed = (old_tree.as_ref())
@@ -2393,16 +2555,33 @@ mod tests {
         );
     }
 
-    /// All that a `Syntax` says of a text: its tree, its layers and their
-    /// trees, and its captures by name.
+    /// The tree, the layers and the captures of a `Syntax`, to compare
+    /// with those of another.
     fn described(syntax: &Syntax, buf: &Buffer) -> Vec<String> {
-        fn of_layers(layers: &Layers, lines: &mut Vec<String>) {
+        describe(syntax, buf, false)
+    }
+
+    /// As [`described`]. With `but_errors`, of a tree with an error only
+    /// that it has one, and no capture in the text of such a tree: of a
+    /// text with errors, tree-sitter can make another tree from an old
+    /// tree than it makes with none.
+    fn describe(syntax: &Syntax, buf: &Buffer, but_errors: bool) -> Vec<String> {
+        fn of_layers(
+            layers: &Layers,
+            but_errors: bool,
+            lines: &mut Vec<String>,
+            errors: &mut Vec<Range<usize>>,
+        ) {
             for layer in layers.iter() {
                 let ranges: Vec<_> = (layer.ranges.iter())
                     .map(|r| (r.start_byte, r.end_byte))
                     .collect();
                 let tree = layer.tree.as_ref().map(|tree| {
                     let root = tree.root_node();
+                    if but_errors && root.has_error() {
+                        errors.push(layer.start()..layer.end());
+                        return "has an error".to_string();
+                    }
                     format!("{:?} {}", root.byte_range(), root.to_sexp())
                 });
                 let combined = layers
@@ -2414,12 +2593,24 @@ mod tests {
                     layer.depth,
                     layer.lang.map(|lang| lang.name),
                 ));
-                of_layers(&layer.inner, lines);
+                // The layers in a tree with an error are those of that tree.
+                if tree.as_deref() != Some("has an error") {
+                    of_layers(&layer.inner, but_errors, lines, errors);
+                }
             }
         }
-        let mut lines = vec![syntax.tree.as_ref().unwrap().root_node().to_sexp()];
-        of_layers(&syntax.layers, &mut lines);
+        let root = syntax.tree.as_ref().unwrap().root_node();
+        if but_errors && root.has_error() {
+            return vec!["has an error".to_string()];
+        }
+        let mut lines = vec![root.to_sexp()];
+        let mut errors = Vec::new();
+        of_layers(&syntax.layers, but_errors, &mut lines, &mut errors);
         for capture in syntax.captures(buf, 0..buf.len_bytes()) {
+            let range = &capture.range;
+            if (errors.iter()).any(|error| range.start < error.end && error.start < range.end) {
+                continue;
+            }
             let name = syntax.capture_names()[capture.index as usize];
             lines.push(format!("{:?} {name}", capture.range));
         }
@@ -2596,12 +2787,31 @@ mod tests {
                      <style>\np { color: red; }\n</style>\n<script>\nlet b = 2;\n</script>\n</html>\n";
         let php = "<html>\n<?php\n// c\necho 1;\n?>\n<script>const z = 3;</script>\n\
                    <p class=\"k\">hi</p>\n<?php echo 2; ?>\n<style>p { color: red; }</style>\n</html>\n";
+        // Queries that ask about the text of nodes.
+        let script = "/** Adds.\n * @param {number} a\n */\nfunction f(a) {}\n/* plain */\n\
+                      const s = css`a { color: red }`;\nconst q = sql`select 1`;\n\
+                      const t = css`a { color: ${c}; b: 1 }`;\nconst h = html`<p>${a}</p>`;\n";
+        let nix = "{ pkgs }:\npkgs.mkShell {\n  shellHook = ''\n    export A=1\n    \
+                   echo ${pkgs.hello}/bin\n  '';\n  buildPhase = ''\n    make all\n  '';\n  \
+                   text = /* python */ ''\n    def f(): pass\n  '';\n}\n";
+        let docker = "# c\nFROM alpine\nRUN apk add curl && echo done\nRUN <<EOF\necho one\nEOF\n\
+                      COPY <<EOF /a.json\n{\"a\": 1}\nEOF\n";
+        let haskell = "module A where\nq = [sql|select 1 from t|]\nj = [aesonQQ|{\"a\": 1}|]\n\
+                       h = [hamlet|<p>hi|]\nx = [json|{\"b\": 2}|]\n";
+        let lua = "local ffi = require('ffi')\nffi.cdef[[\n  int printf(const char *fmt, ...);\n]]\n\
+                   local s = [[ not c ]]\n";
         for (file, text) in [
             ("a.md", text.as_str()),
             ("a.html", text.as_str()),
             ("a.svelte", svelte),
             ("a.astro", astro),
             ("a.php", php),
+            ("a.js", script),
+            ("a.tsx", script),
+            ("a.nix", nix),
+            ("Dockerfile", docker),
+            ("a.hs", haskell),
+            ("a.lua", lua),
         ] {
             let lang = lang_for_path(Path::new(file)).unwrap();
             let mut buf = Buffer::new(text);
@@ -2632,7 +2842,16 @@ mod tests {
                 "<?php ",
                 "</script>",
                 ">",
+                "css",
+                "*/",
+                "/**",
+                "''",
+                "|]",
+                "[sql|",
+                "RUN ",
+                "Phase",
             ];
+            let mut loose = 0;
             for step in 0..300 {
                 buf.take_edits();
                 let len = buf.len_chars();
@@ -2647,13 +2866,20 @@ mod tests {
                 let edits = buf.take_edits();
                 syntax.update(&buf, &edits);
                 let new = Syntax::new(lang, &buf).unwrap();
+                if described(&syntax, &buf) == described(&new, &buf) {
+                    continue;
+                }
+                // Not the same: then only in trees with errors.
+                loose += 1;
                 assert_eq!(
-                    described(&syntax, &buf),
-                    described(&new, &buf),
+                    describe(&syntax, &buf, true),
+                    describe(&new, &buf, true),
                     "{file}, step {step}: {:?}",
                     buf.text()
                 );
             }
+            // Nearly always all is the same.
+            assert!(loose < 10, "{file}: {loose}");
         }
     }
 
@@ -2752,22 +2978,58 @@ mod tests {
         assert_eq!(made.lines().count(), 10_000);
         // More blocks than there can be layers.
         let more = format!("{made}{}", &made[..made.len() / 5]);
+        // A query with predicates: comments with tags and tagged
+        // templates, more of them than there can be layers.
+        let mut script = String::new();
+        for part in 0..400 {
+            script += &format!(
+                "/**\n * Adds {part}.\n * @param {{number}} value the number\n */\n\
+                 function add{part}(value) {{\n  const style = css`a {{ width: {part}px }}`;\n  \
+                 const total = value + {part};\n  return [style, total];\n}}\n\n"
+            );
+        }
+        // All the shell scripts of a file are one layer.
+        let mut nix = "{ pkgs }:\n{\n".to_string();
+        for part in 0..300 {
+            nix += &format!(
+                "  p{part} = pkgs.stdenv.mkDerivation {{\n    name = \"p{part}\";\n    \
+                 buildPhase = ''\n      make all{part}\n      echo ${{pkgs.hello}}/bin\n    '';\n  }};\n"
+            );
+        }
+        nix += "}\n";
         let texts = [
-            ("README.md", read("README.md")),
-            ("CHANGELOG.md", read("CHANGELOG.md")),
-            ("docs/lisp.md", read("docs/lisp.md")),
-            ("500 blocks", made),
-            ("600 blocks", more),
+            ("README.md", "a.md", read("README.md")),
+            ("CHANGELOG.md", "a.md", read("CHANGELOG.md")),
+            ("docs/lisp.md", "a.md", read("docs/lisp.md")),
+            ("500 blocks", "a.md", made),
+            ("600 blocks", "a.md", more),
             // More paragraphs than there can be layers of them.
-            ("5000 paragraphs", "some *text* and `code`\n\n".repeat(5000)),
+            (
+                "5000 paragraphs",
+                "a.md",
+                "some *text* and `code`\n\n".repeat(5000),
+            ),
+            ("400 functions", "a.js", script),
+            ("300 packages", "a.nix", nix),
         ];
-        let lang = lang_for_path(Path::new("a.md")).unwrap();
-        for (name, text) in &texts {
+        for (name, file, text) in &texts {
+            let lang = lang_for_path(Path::new(file)).unwrap();
             // In the middle of the text, and in the second word of the code
             // of the first block that has a language and comes after the
             // middle: a name there, and a longer name after each key.
             let middle = text.chars().count() / 2;
             let mut places = vec![("text", middle)];
+            // In a comment with tags, in a name of the code after it, and
+            // in a shell script.
+            for (place, needle) in [
+                ("comment", "the number"),
+                ("code", "total ="),
+                ("script", "make all"),
+            ] {
+                if let Some(found) = text[middle..].find(needle) {
+                    places.push((place, middle + found + 2));
+                }
+            }
             let mut at = 0;
             let mut lines = text.split_inclusive('\n').peekable();
             while let Some(line) = lines.next() {
@@ -3141,7 +3403,9 @@ mod tests {
         assert!(syntax.layers.single.is_empty());
         assert_eq!(syntax.capture_names(), syntax.grammar.query.capture_names());
         assert_eq!(names_at(&syntax, &buf, "fn"), ["keyword"]);
-        // Only the grammars named use their injection queries.
+        // Only the grammars named use their injection queries, and each
+        // of those has one that works.
+        let mut injecting = Vec::new();
         for lang in LANGS {
             let Some(grammar) = grammar(lang.grammar) else {
                 continue;
@@ -3152,7 +3416,203 @@ mod tests {
                 "{}",
                 lang.name
             );
+            if grammar.injections.is_some() {
+                injecting.push(lang.grammar);
+            }
         }
+        injecting.sort_unstable();
+        injecting.dedup();
+        let mut named = INJECTING.to_vec();
+        named.sort_unstable();
+        assert_eq!(injecting, named);
+    }
+
+    #[test]
+    fn a_query_can_be_without_its_predicates() {
+        // Not what sets a property, not what is in a comment or in a
+        // string, and a bracket in a string does not end a predicate.
+        let source = "((a) @x (#eq? @x \"b)\") (#set! injection.language \"c\"))\n\
+                      ; (#eq? @x \"y\")\n\
+                      ((d) @x (#match? @x \"^(e|f)$\") (#not-any-of? @x \"g\" \"h\"))\n\
+                      ((i) @x (#set! k \"(#eq? 1 2)\"))\n";
+        let bare = "((a) @x  (#set! injection.language \"c\"))\n\
+                    ; (#eq? @x \"y\")\n\
+                    ((d) @x  )\n\
+                    ((i) @x (#set! k \"(#eq? 1 2)\"))\n";
+        assert_eq!(without_predicates(source), bare);
+        assert_eq!(without_predicates("(a) @x"), "(a) @x");
+        assert_eq!(without_predicates("(#eq? @x \"y"), "");
+        // The queries in use: those with predicates have the other query.
+        for (name, predicates) in [("markdown", false), ("javascript", true), ("nix", true)] {
+            let injections = grammar(name).unwrap().injections.as_ref().unwrap();
+            assert_eq!(injections.bare.is_some(), predicates, "{name}");
+        }
+    }
+
+    #[test]
+    fn more_languages_have_code_of_other_languages() {
+        // What a file has, and for each text in it the language there
+        // and the capture that paints it.
+        type Wanted = [(&'static str, &'static str, &'static str)];
+        let cases: &[(&str, &str, &Wanted)] = &[
+            (
+                "a.js",
+                "/** Adds.\n * @param {number} a\n */\nfunction f(a) {}\n\
+                 const s = css`a { color: red }`;\nconst q = sql`select 1 from t`;\n",
+                // The comment's grammar is no language of med's.
+                &[
+                    ("@param", "javascript", "keyword"),
+                    ("number", "javascript", "type"),
+                    ("color", "css", "property"),
+                    ("select", "sql", "keyword"),
+                    ("function", "javascript", "keyword"),
+                ],
+            ),
+            (
+                "a.ts",
+                "/** @returns {void} */\nfunction f(a: number): void {}\nconst s = css`a { color: red }`;\n",
+                &[
+                    ("@returns", "typescript", "keyword"),
+                    ("color", "css", "property"),
+                ],
+            ),
+            (
+                "a.tsx",
+                "const s = css`a { color: red }`;\nconst e = <p>{s}</p>;\n",
+                &[("color", "css", "property")],
+            ),
+            (
+                "a.nix",
+                "{ pkgs }:\npkgs.mkShell {\n  shellHook = ''\n    export A=1\n    \
+                 echo ${pkgs.hello}/bin\n  '';\n  text = /* python */ ''\n    def f(): pass\n  '';\n  \
+                 other = ''\n    not code\n  '';\n}\n",
+                // What is in `${}` is Nix, and so is a string that is
+                // no script.
+                &[
+                    ("export", "bash", "keyword"),
+                    ("echo", "bash", "function"),
+                    ("def", "python", "keyword"),
+                    ("hello", "nix", "property"),
+                    ("not code", "nix", ""),
+                ],
+            ),
+            (
+                "Dockerfile",
+                "FROM alpine\nRUN apk add curl\nRUN <<EOF\nexport A=1\nEOF\n\
+                 COPY <<EOF /a.json\n{\"a\": 1}\nEOF\n",
+                &[
+                    ("apk", "bash", "function"),
+                    ("export", "bash", "keyword"),
+                    ("\"a\"", "json", "string"),
+                    ("FROM", "dockerfile", "keyword"),
+                ],
+            ),
+            (
+                "a.hs",
+                "module A where\nq = [sql|select 1 from t|]\nj = [aesonQQ|{\"a\": 1}|]\n\
+                 x = [json|{\"b\": 2}|]\ny = [nope|select|]\n",
+                &[
+                    ("select", "sql", "keyword"),
+                    ("\"a\"", "json", "string"),
+                    ("\"b\"", "json", "string"),
+                    ("nope|select", "haskell", ""),
+                ],
+            ),
+            (
+                "a.elm",
+                "module A exposing (..)\n\nshader =\n    [glsl|\n        void main () {}\n    |]\n",
+                &[("void", "glsl", "type")],
+            ),
+            (
+                "a.lua",
+                "local ffi = require('ffi')\nffi.cdef[[\n  int printf(const char *fmt, ...);\n]]\n\
+                 local s = [[ not c ]]\n",
+                &[("int", "c", "type"), ("not c", "lua", "")],
+            ),
+            // Other names of a language in a Markdown file.
+            (
+                "a.md",
+                "```lisp\n(define a 1)\n```\n\n``` {.python}\ndef f(): pass\n```\n",
+                &[
+                    ("define", "mlisp", "function"),
+                    ("pass", "python", "keyword"),
+                ],
+            ),
+        ];
+        for (file, text, wanted) in cases {
+            let (buf, syntax) = syntax_of(file, text);
+            for (needle, language, name) in *wanted {
+                let at = text.find(needle).unwrap();
+                assert_eq!(syntax.language_at(at).name, *language, "{file}: {needle}");
+                assert_eq!(painted(&syntax, &buf, needle), *name, "{file}: {needle}");
+            }
+        }
+    }
+
+    #[test]
+    fn layers_of_a_query_with_predicates_follow_edits() {
+        let text = "const a = 1;\nconst s = css`a { color: red }`;\nconst q = sql`select 1`;\n\
+                    /** @param a */\nfunction f(a) {}\n";
+        let (mut buf, mut syntax) = syntax_of("a.js", text);
+        let language = |syntax: &Syntax, buf: &Buffer, needle: &str| {
+            syntax.language_at(buf.text().find(needle).unwrap()).name
+        };
+        type Wanted<'a> = &'a [(&'a str, &'a str)];
+        let edit = |buf: &mut Buffer, syntax: &mut Syntax, old: &str, new: &str, wanted: Wanted| {
+            change(buf, syntax, old, new);
+            // The query was asked about the changed places only.
+            assert!(!syntax.layers.whole);
+            for (needle, name) in wanted {
+                assert_eq!(
+                    language(syntax, buf, needle),
+                    *name,
+                    "{old} to {new}: {needle}"
+                );
+            }
+            assert_as_new(syntax, buf);
+        };
+        let (buf, syntax) = (&mut buf, &mut syntax);
+        // The name before a template: only some names say what it is.
+        edit(
+            buf,
+            syntax,
+            "css",
+            "cs",
+            &[("color", "javascript"), ("select", "sql")],
+        );
+        edit(
+            buf,
+            syntax,
+            "cs`",
+            "css`",
+            &[("color", "css"), ("select", "sql")],
+        );
+        edit(buf, syntax, "sql", "css", &[("select", "css")]);
+        // In the template, and far from it.
+        edit(buf, syntax, "red", "blue", &[("color", "css")]);
+        edit(buf, syntax, "const a", "const b", &[("color", "css")]);
+        // A comment with tags is one only if it starts with `/**`.
+        assert_eq!(painted(syntax, buf, "@param"), "keyword");
+        edit(buf, syntax, "/** @", "/* @", &[("color", "css")]);
+        assert_eq!(painted(syntax, buf, "@param"), "");
+        edit(buf, syntax, "/* @", "/** @", &[]);
+        assert_eq!(painted(syntax, buf, "@param"), "keyword");
+
+        // The strings of a Nix file that are scripts go by the name they
+        // are given; they are all one layer.
+        let text =
+            "{\n  buildPhase = ''\n    make all\n  '';\n  other = ''\n    export A=1\n  '';\n}\n";
+        let (mut buf, mut syntax) = syntax_of("a.nix", text);
+        assert_eq!(language(&syntax, &buf, "make"), "bash");
+        assert_eq!(language(&syntax, &buf, "export"), "nix");
+        change(&mut buf, &mut syntax, "other", "shellHook");
+        assert_eq!(language(&syntax, &buf, "export"), "bash");
+        assert_eq!(syntax.layers.combined[0].contents.len(), 2);
+        assert_as_new(&syntax, &buf);
+        change(&mut buf, &mut syntax, "buildPhase", "build");
+        assert_eq!(language(&syntax, &buf, "make"), "nix");
+        assert_eq!(language(&syntax, &buf, "export"), "bash");
+        assert_as_new(&syntax, &buf);
     }
 
     const RUST: &str = "\
