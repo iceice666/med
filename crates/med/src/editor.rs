@@ -3646,6 +3646,7 @@ impl Editor {
         self.vim_lang.tab_width = self.tab_width(cx);
         self.vim_lang.wrap = self.wrap_cells;
         self.vim_lang.hidden = self.hidden.clone();
+        let file = self.register_path();
         let (vim, buf, lang) = (&mut self.vim, &mut self.buf, &self.vim_lang);
         let syntax = &mut self.syntax;
         cx.update_global::<VimGlobal, R>(|global, cx| {
@@ -3659,8 +3660,28 @@ impl Editor {
                 syntax: syntax
                     .as_mut()
                     .map(|syntax| syntax as &mut dyn med_vim::SyntaxTree),
+                file: file.as_deref(),
             };
             f(vim, &mut ctx)
+        })
+    }
+
+    /// The file's path as the register `%` gives it: from the project's
+    /// root, for a file in the project.
+    fn register_path(&self) -> Option<String> {
+        let path = self.path.as_deref()?;
+        let root = self.root.as_deref();
+        let under = root.and_then(|root| path.strip_prefix(root).ok());
+        Some(under.unwrap_or(path).display().to_string())
+    }
+
+    /// Every register that holds text, with its name, in the order
+    /// `:registers` lists them.
+    pub(crate) fn registers(&self, cx: &mut Context<Self>) -> Vec<(char, med_vim::Register)> {
+        let file = self.register_path();
+        cx.update_global::<VimGlobal, _>(|global, cx| {
+            let mut clipboard = AppClipboard(cx);
+            global.0.registers(&mut clipboard, file.as_deref())
         })
     }
 

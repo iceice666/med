@@ -11392,6 +11392,90 @@ fn help_works_with_no_keys_bound(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_registers_are_listed_in_a_tab(cx: &mut TestAppContext) {
+    let project = Project::new(&[("src/a.txt", "one two\nthree\n")]);
+    let (ws, cx) = open_with(&[], &project, &["src/a.txt"], cx);
+    let title = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| ws.active_editor().unwrap().read(cx).title())
+    };
+    let cmdline = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| {
+            let editor = ws.active_editor().unwrap().read(cx);
+            editor.vim.cmdline().map(|(_, text)| text.to_string())
+        })
+    };
+
+    // A yank by name, a deleted line, and in insert mode the file's
+    // path, which is the one from the project's root.
+    cx.simulate_keystrokes("\" a y i w j d d shift-o ctrl-r");
+    cx.simulate_input("%");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(text(&ws, cx), "src/a.txt\none two\n");
+
+    // The command line takes a register too, and the word under the cursor.
+    cx.simulate_keystrokes(": ctrl-r a");
+    assert_eq!(cmdline(&ws, cx).as_deref(), Some("one"));
+    cx.simulate_keystrokes("ctrl-r ctrl-w");
+    assert_eq!(cmdline(&ws, cx).as_deref(), Some("onetxt"));
+    cx.simulate_keystrokes("escape");
+
+    cx.simulate_keystrokes(": r e g enter");
+    cx.run_until_parked();
+    assert_eq!(title(&ws, cx), crate::workspace::REGISTERS_TAB);
+    let page = [
+        "\"\"   three^J",
+        "\"0   one",
+        "\"1   three^J",
+        "\"a   one",
+        "\".   src/a.txt",
+        "\":   reg",
+        "\"%   src/a.txt",
+        "",
+    ];
+    assert_eq!(text(&ws, cx), page.join("\n"));
+    assert_eq!(cursor(&ws, cx), (1, 1));
+
+    // By name, in the same tab; the tab has no file, so no `%`.
+    cx.simulate_keystrokes(": d i space a 1 % enter");
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), "\"1   three^J\n\"a   one\n");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.tabs().len()), 2);
+    cx.simulate_keystrokes(": r e g space z enter");
+    cx.run_until_parked();
+    assert_eq!(message(&ws, cx), "Those registers hold no text");
+}
+
+#[gpui::test]
+fn the_keys_of_insert_mode_reach_the_engine(cx: &mut TestAppContext) {
+    let project = Project::new(&[("a.txt", "one two\n")]);
+    let (ws, cx) = open_with(&[], &project, &["a.txt"], cx);
+
+    // ctrl-o: one normal mode command, and insert mode again.
+    cx.simulate_keystrokes("i ctrl-o");
+    assert_eq!(mode(&ws, cx), Mode::Normal);
+    cx.simulate_keystrokes("d w");
+    assert_eq!(mode(&ws, cx), Mode::Insert);
+    cx.simulate_input("2 ");
+    assert_eq!(text(&ws, cx), "2 two\n");
+    // ctrl-v: the key as it is; ctrl-r: a register.
+    cx.simulate_keystrokes("ctrl-v tab ctrl-r");
+    cx.simulate_input("-");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(text(&ws, cx), "2 \tone two\n");
+    // One step to undo.
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(&ws, cx), "one two\n");
+
+    // Back to where the text was last changed. (`gi` is the engine's
+    // too, but the example keys give it to the language server.)
+    cx.simulate_keystrokes("$ i");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("escape 0 g ;");
+    assert_eq!(text(&ws, cx), "one twxo\n");
+    assert_eq!(cursor(&ws, cx), (1, 7));
+}
+
+#[gpui::test]
 fn a_listing_runs_every_command(cx: &mut TestAppContext) {
     let project = Project::new(&[
         ("a.txt", "a\n"),

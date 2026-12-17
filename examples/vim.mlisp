@@ -74,6 +74,8 @@
 (bind '(normal visual operator) "-" "motion.prev_line")
 (bind '(normal visual operator) "_" "motion.current_line")
 (bind '(normal visual operator) "<Bar>" "motion.column")
+(bind '(normal visual operator) "g;" "motion.change_older")
+(bind '(normal visual operator) "g," "motion.change_newer")
 
 ; Operators.
 (bind '(normal visual operator) "d" "operator.delete")
@@ -138,6 +140,7 @@
 
 ; Normal mode: into insert mode, and edits of their own.
 (bind 'normal "i" "mode.insert")
+(bind 'normal "gi" "mode.insert_last")
 (bind 'normal "a" "mode.append")
 (bind 'normal "I" "mode.insert_line_start")
 (bind 'normal "A" "mode.append_line_end")
@@ -198,3 +201,6 @@
 (bind 'insert "<PageDown>" "insert.page_down")
 (bind 'insert "<Home>" "insert.home")
 (bind 'insert "<End>" "insert.end")
+(bind 'insert "<C-r>" "insert.register")
+(bind 'insert "<C-v>" "insert.literal")
+(bind 'insert "<C-o>" "insert.normal_once")

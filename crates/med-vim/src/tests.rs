@@ -10,6 +10,7 @@ struct Harness {
     effects: Vec<Effect>,
     syntax: Option<Box<dyn SyntaxTree>>,
     viewport: Viewport,
+    file: Option<String>,
 }
 
 fn syntax_of(syntax: &mut Option<Box<dyn SyntaxTree>>) -> Option<&mut dyn SyntaxTree> {
@@ -44,6 +45,7 @@ impl Harness {
                 height: 10,
                 scroll_off: 0,
             },
+            file: None,
         }
     }
 
@@ -56,6 +58,7 @@ impl Harness {
                 viewport: self.viewport,
                 lang: &self.lang,
                 syntax: syntax_of(&mut self.syntax),
+                file: self.file.as_deref(),
             };
             let fx = self.vim.handle_key(key, &mut cx);
             self.effects.extend(fx);
@@ -71,6 +74,7 @@ impl Harness {
             viewport: self.viewport,
             lang: &self.lang,
             syntax: syntax_of(&mut self.syntax),
+            file: self.file.as_deref(),
         };
         let fx = self.vim.timeout(&mut cx);
         self.effects.extend(fx);
@@ -611,6 +615,7 @@ fn typed_text_and_paste() {
         },
         lang: &h.lang,
         syntax: None,
+        file: None,
     };
     h.vim.type_text("\n好", &mut cx);
     h.vim.paste("\n  }\n", &mut cx);
@@ -936,6 +941,7 @@ fn insert_mode_mappings() {
         },
         lang: &h.lang,
         syntax: None,
+        file: None,
     };
     h.vim.handle_key(Key::Char('i'), &mut cx);
     h.vim.paste("jk", &mut cx);
@@ -1141,6 +1147,7 @@ fn auto_pairs() {
         },
         lang: &h.lang,
         syntax: None,
+        file: None,
     };
     h.vim.paste("f(", &mut cx);
     assert_eq!(h.buf.text(), "f(\n");
@@ -1533,4 +1540,318 @@ fn an_operator_works_elsewhere_and_comes_back() {
     let mut h = with_syntax("o|ne two\nthree four\n");
     bind_flash(&mut h);
     assert_eq!(h.keys("drfaSa").state(), "o|ne two\nthree ");
+}
+
+#[test]
+fn insert_puts_a_register_in() {
+    check("|foo bar", "yiwA <C-r>0<Esc>", "foo bar fo|o");
+    check("|foo bar", "\"ayiwwi<C-r>a <Esc>", "foo foo| bar");
+    // Whole lines come with their line break.
+    check("|ab\ncd", "yyjA<C-r>0<Esc>", "ab\ncdab\n|");
+    // One step to undo, with what was typed around it.
+    check("|foo bar", "yiw$A <C-r>0!<Esc>u", "foo ba|r");
+    // `.` puts in the text of then, not what the register holds now.
+    check("|foo bar", "yiwA<C-r>0<Esc>0wyiw$.", "foo barfoofo|o");
+    // A macro reads the register again.
+    check("|ab cd", "yiwqqA<C-r>0<Esc>q0wyiw@q", "ab cdabcda|b");
+
+    let mut h = Harness::new("|a");
+    h.keys("i<C-r>");
+    let pending = h.vim.pending_keys().expect("it waits for a name");
+    assert_eq!(pending.awaiting, Some(Awaiting::Register));
+    h.keys("z");
+    assert_eq!(h.vim.message.as_deref(), Some("Nothing in register z"));
+    assert_eq!(h.vim.mode, Mode::Insert);
+    assert!(!h.vim.has_pending());
+    // Another key than a name gives up, and is not typed.
+    assert_eq!(h.keys("<C-r><Esc>x").state(), "x|a");
+    assert_eq!(h.vim.mode, Mode::Insert);
+}
+
+#[test]
+fn insert_runs_one_normal_command() {
+    check("ab |cd ef", "i<C-o>dwX<Esc>", "ab |Xef");
+    // The command and the typing are one step to undo, and one to repeat.
+    check("ab |cd ef", "i<C-o>dwX<Esc>u", "ab |cd ef");
+    check("|a b c d", "i<C-o>dwX<Esc>.", "|Xc d");
+    // A count and an operator are still one command.
+    check("|abcdef", "i<C-o>2x-<Esc>", "|-cdef");
+    check("|a b c d", "i<C-o>d2w-<Esc>", "|-c d");
+    // One that inserts goes on with the insert.
+    check("|ab", "ix<C-o>Ay<Esc>u", "|ab");
+    check("|ab", "ix<C-o>Ay<Esc>", "xab|y");
+
+    let mut h = Harness::new("a|b");
+    // The cursor stays after the end of the line.
+    assert_eq!(h.keys("a<C-o>").state(), "ab|");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    // Given up on, it is insert mode again.
+    h.keys("<Esc>");
+    assert_eq!(h.vim.mode, Mode::Insert);
+    h.keys("<C-o>d");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    h.keys("b");
+    assert_eq!(h.vim.mode, Mode::Insert);
+    assert_eq!(h.keys("<Esc>").state(), "|");
+
+    // A command that goes to another mode stays there: the insert is over.
+    let mut h = Harness::new("|ab cd");
+    h.keys("ix<C-o>v");
+    assert_eq!(h.vim.mode, Mode::Visual);
+    assert_eq!(h.keys("ed").state(), "x| cd");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    assert_eq!(h.keys("u").state(), "xa|b cd");
+    assert_eq!(h.keys("u").state(), "|ab cd");
+    let mut h = Harness::new("|ab");
+    h.keys("ix<C-o>:");
+    assert_eq!(h.vim.mode, Mode::Command);
+    h.keys("<Esc>");
+    assert_eq!(h.vim.mode, Mode::Normal);
+    assert_eq!(h.keys("u").state(), "|ab");
+}
+
+#[test]
+fn insert_puts_a_key_in_as_it_is() {
+    check("|x", "i<Tab><Esc>", "   | x");
+    check("|x", "i<C-v><Tab><Esc>", "|\tx");
+    check("  |", "A<C-v><CR>x<Esc>", "  \n|x");
+    check("|x", "i<C-v><Tab><Esc>.", "|\t\tx");
+    let mut h = Harness::new("|");
+    h.shared.auto_pairs = true;
+    assert_eq!(h.keys("i(").state(), "(|)");
+    assert_eq!(h.keys("<C-v>(").state(), "((|)");
+    h.keys("<C-v>");
+    let pending = h.vim.pending_keys().expect("it waits for a key");
+    assert_eq!(pending.awaiting, Some(Awaiting::Char));
+    // A key that is not text gives up.
+    assert_eq!(h.keys("<Esc>").state(), "((|)");
+    assert_eq!(h.vim.mode, Mode::Insert);
+}
+
+#[test]
+fn the_command_line_puts_a_register_in() {
+    let mut h = Harness::new("|foo bar\nbaz");
+    h.keys("yiw:s/<C-r>0/x");
+    assert_eq!(h.vim.cmdline(), Some((':', "s/foo/x")));
+    // In the middle of the line.
+    h.keys("<Left><Left><C-r>0");
+    assert_eq!(h.vim.cmdline(), Some((':', "s/foofoo/x")));
+    assert_eq!(h.vim.cmdline_cursor(), Some(8));
+    // Any other key gives up, and the line stays open.
+    h.keys("<C-r><Esc>");
+    assert_eq!(h.vim.cmdline(), Some((':', "s/foofoo/x")));
+    h.keys("<Esc>");
+    // Of more lines, the first.
+    h.keys("yj:<C-r>0");
+    assert_eq!(h.vim.cmdline(), Some((':', "foo bar")));
+    h.keys("<Esc>");
+    // The word under the cursor.
+    h.keys("w/<C-r><C-w>");
+    assert_eq!(h.vim.cmdline(), Some(('/', "bar")));
+    h.keys("<Esc>:<C-r>/");
+    assert_eq!(h.vim.cmdline(), Some((':', "")));
+    h.keys("<Esc>");
+    check("|ab cd\nab", "/<C-r><C-w><CR>", "ab cd\n|ab");
+}
+
+#[test]
+fn deleted_text_goes_to_the_numbered_registers() {
+    let text = |h: &Harness, name: char| h.shared.register(name).map(|r| r.text.clone());
+    let mut h = Harness::new("|a\nb\nc\nd e\nf");
+    h.keys("dddddd");
+    assert_eq!(text(&h, '1').as_deref(), Some("c\n"));
+    assert_eq!(text(&h, '2').as_deref(), Some("b\n"));
+    assert_eq!(text(&h, '3').as_deref(), Some("a\n"));
+    assert_eq!(text(&h, '-'), None);
+    // Less than a line: `"-`, and the numbered ones stay.
+    assert_eq!(h.keys("dw").state(), "|e\nf");
+    assert_eq!(text(&h, '-').as_deref(), Some("d "));
+    assert_eq!(text(&h, '1').as_deref(), Some("c\n"));
+    assert_eq!(h.keys("x").state(), "|\nf");
+    assert_eq!(text(&h, '-').as_deref(), Some("e"));
+    // Into a register asked for by name: that one only.
+    h.keys("\"add");
+    assert_eq!(text(&h, 'a').as_deref(), Some("\n"));
+    assert_eq!(text(&h, '1').as_deref(), Some("c\n"));
+    assert_eq!(text(&h, '-').as_deref(), Some("e"));
+    // A yank is none of these.
+    h.keys("yy");
+    assert_eq!(text(&h, '0').as_deref(), Some("f\n"));
+    assert_eq!(text(&h, '1').as_deref(), Some("c\n"));
+    // They are put by name.
+    assert_eq!(h.keys("\"3p").state(), "f\n|a");
+    assert_eq!(h.keys("\"-P").state(), "f\n|ea");
+
+    // More lines than one, and what a jump's motion takes: `"1`.
+    let mut h = Harness::new("a|b\ncd\n(x) y");
+    h.keys("vjd");
+    assert_eq!(text(&h, '1').as_deref(), Some("b\ncd"));
+    h.keys("jd%");
+    assert_eq!(text(&h, '1').as_deref(), Some("(x)"));
+    assert_eq!(text(&h, '2').as_deref(), Some("b\ncd"));
+    assert_eq!(text(&h, '-'), None);
+    // A change stores as a delete does.
+    assert_eq!(h.keys("wcwz<Esc>").state(), "a\n |z");
+    assert_eq!(text(&h, '-').as_deref(), Some("y"));
+    assert_eq!(h.keys("cc<Esc>").state(), "a\n|");
+    assert_eq!(text(&h, '1').as_deref(), Some(" z\n"));
+
+    // The ninth is the last: the oldest is gone.
+    let mut h = Harness::new("|0\n1\n2\n3\n4\n5\n6\n7\n8\n9\nx");
+    h.keys("dddddddddddddddddddd");
+    assert_eq!(text(&h, '1').as_deref(), Some("9\n"));
+    assert_eq!(text(&h, '9').as_deref(), Some("1\n"));
+}
+
+#[test]
+fn some_registers_only_give_text() {
+    // What was last typed in insert mode.
+    check("|x", "ihello<Esc>\".p", "hellohell|ox");
+    check("|x", "ihello<Esc>o<C-r>.<Esc>", "hellox\nhell|o");
+    // Keys that go back end what was typed: it is what came after.
+    check("|x", "iab<Left>cd<Esc>$\".p", "acdbxc|d");
+    check("|x", "iabc<BS><BS><BS><BS>de<Esc>$\".p", "dexd|e");
+    // The last ex line, the last search.
+    check("|a b", ":noh<CR>\":p", "ano|h b");
+    check("|a b", "/b<CR>\"/P", "a |bb");
+    let mut h = Harness::new("|a");
+    h.keys("\"%p");
+    assert_eq!(h.state(), "|a");
+    h.file = Some("src/main.rs".to_string());
+    assert_eq!(h.keys("\"%p").state(), "asrc/main.r|s");
+    assert_eq!(h.keys("o<C-r>%<Esc>").state(), "asrc/main.rs\nsrc/main.r|s");
+
+    // Nothing can be put in them.
+    let mut h = Harness::new("|ab\ncd");
+    h.keys("\"%yy");
+    assert_eq!(
+        h.vim.message.as_deref(),
+        Some("Register % cannot be written")
+    );
+    assert_eq!(h.keys("\".dd").state(), "|ab\ncd");
+    assert_eq!(h.keys("\":x").state(), "|ab\ncd");
+    assert_eq!(h.keys("v\"/d").state(), "|ab\ncd");
+    assert!(h.vim.message.is_some());
+    // The register asked for is not kept for the next command.
+    assert_eq!(h.keys("<Esc>dd").state(), "|cd");
+
+    // Every register with text in it, for `:registers`.
+    let mut h = Harness::new("|ab\ncd");
+    h.file = Some("a.txt".to_string());
+    h.keys("\"qyiwddix<Esc>:noh<CR>");
+    let listed = h
+        .shared
+        .registers(&mut h.clipboard, h.file.as_deref())
+        .into_iter()
+        .map(|(name, register)| (name, register.text))
+        .collect::<Vec<_>>();
+    let expected = [
+        ('"', "ab\n"),
+        ('0', "ab"),
+        ('1', "ab\n"),
+        ('q', "ab"),
+        ('.', "x"),
+        (':', "noh"),
+        ('%', "a.txt"),
+    ];
+    let expected = expected.map(|(name, text)| (name, text.to_string()));
+    assert_eq!(listed, expected);
+}
+
+#[test]
+fn marks_of_the_last_change() {
+    // What was put, and what was yanked.
+    let mut h = Harness::new("|foo bar");
+    h.keys("yiw$p");
+    assert_eq!((h.vim.mark('['), h.vim.mark(']')), (Some(7), Some(9)));
+    assert_eq!(h.keys("0`]").state(), "foo barfo|o");
+    assert_eq!(h.keys("`[").state(), "foo bar|foo");
+    check("foo |bar baz", "yiw$`[", "foo |bar baz");
+    check("foo |bar baz", "yiw$`]", "foo ba|r baz");
+    check("|a\nb\nc", "jyyggjp'[", "a\nb\n|b\nc");
+    check("|a\nb\nc", "yjG'[", "|a\nb\nc");
+    check("|a\nb\nc", "yjG']", "a\n|b\nc");
+    // What was typed, from its first character to its last.
+    let mut h = Harness::new("|x");
+    h.keys("ifoo<Esc>");
+    let marks = ['[', ']', '.'].map(|name| h.vim.mark(name));
+    assert_eq!(marks, [Some(0), Some(2), Some(2)]);
+    // They can be set.
+    check("|ab cd ef", "wm[wm]0`[", "ab |cd ef");
+    check("|ab cd ef", "wm[wm]0d`]", "|ef");
+    // Where the last change was.
+    check("|aa\nbb\ncc", "jlxgg`.", "aa\n|b\ncc");
+    check("|aa\nbb\ncc", "jlxGOnew<Esc>gg'.", "aa\nb\n|new\ncc");
+    check("|aa\nbb", "jlrxggOnew<Esc>gg`.", "ne|w\naa\nbx");
+    // An undo is not a change to mark: the mark stays with what was undone.
+    check("|aa\nbb\ncc", "xjjxugg`.", "a\nbb\nc|c");
+    // `.` and `^` are not for `m` to set.
+    check("|aa\nbb", "xjm.gg`.", "|a\nbb");
+
+    // The ends of the last selection.
+    check("|ab cd ef", "wve<Esc>0iX<Esc>`<", "Xab |cd ef");
+    check("|ab cd ef", "wve<Esc>0iX<Esc>`>", "Xab c|d ef");
+    check("|ab cd ef", "wve<Esc>0m<$gvd", "| ef");
+    check("|ab cd ef", "wve<Esc>$m>gvd", "ab| ");
+    check("|ab cd ef", "$m>0wm<gvd", "ab| ");
+}
+
+#[test]
+fn insert_again_where_it_was_left() {
+    check("|ab\ncd", "afoo<Esc>jgiX<Esc>", "afoo|Xb\ncd");
+    // The place moves with the text.
+    check("|ab\ncd", "afoo<Esc>yyPGgiX<Esc>", "afoob\nafoo|Xb\ncd");
+    check("|ab\ncd", "afoo<Esc>0xjgiX<Esc>", "foo|Xb\ncd");
+    // With no insert before, where the cursor is.
+    check("a|b", "giX<Esc>", "a|Xb");
+    check("|ab", "A!<Esc>0gi?<Esc>.", "ab!?|?");
+}
+
+#[test]
+fn through_the_places_that_changed() {
+    let mut h = Harness::new("|a1\nb1\nc1\nd1");
+    let line = |h: &Harness| h.buf.line_of(h.vim.cursor);
+    h.keys("g;");
+    assert_eq!(h.vim.message.as_deref(), Some("No change to go to"));
+    // Line 0, line 1 twice, line 3.
+    h.keys("xjxxjjx");
+    assert_eq!(h.state(), "1\n\nc1\n|1");
+    h.keys("gg");
+    let mut at = Vec::new();
+    for _ in 0..3 {
+        h.keys("g;");
+        at.push(line(&h));
+    }
+    // Two changes on one line are one place.
+    assert_eq!(at, [3, 1, 0]);
+    h.keys("g;");
+    assert_eq!(h.vim.message.as_deref(), Some("At the oldest change"));
+    assert_eq!(line(&h), 0);
+    h.keys("g,");
+    assert_eq!(line(&h), 1);
+    h.keys("g,g,");
+    assert_eq!(h.vim.message.as_deref(), Some("At the newest change"));
+    assert_eq!(line(&h), 3);
+    // A jump: `''` goes back.
+    h.keys("2g;");
+    assert_eq!(line(&h), 0);
+    h.keys("''");
+    assert_eq!(line(&h), 3);
+    // The places move with the text, and a new change is the newest.
+    h.keys("ggOnew<Esc>Gg;");
+    assert_eq!(line(&h), 0);
+    h.keys("g;");
+    assert_eq!(line(&h), 4);
+    h.keys("g;");
+    assert_eq!(line(&h), 2);
+    // An insert is a place.
+    let mut h = Harness::new("|a\nb\nc\nd");
+    h.keys("xjjifoo<Esc>ggg;");
+    assert_eq!(h.state(), "\nb\nfo|oc\nd");
+    // An undo is not: the place of what was undone is the newest still.
+    let mut h = Harness::new("|a\nb\nc\nd");
+    h.keys("xjjxjxuuggg;");
+    assert_eq!(line(&h), 3);
+    // After an operator it is a motion.
+    check("|a\nb\nc\nd", "xGdg;", "|\nd");
 }

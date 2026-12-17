@@ -36,6 +36,10 @@ pub const EX: &[(&[&str], &str)] = &[
     (&["lisp-stats"], "workspace.lisp_stats"),
     (&["h", "help"], "workspace.help"),
     (
+        &["reg", "registers", "di", "display"],
+        "workspace.registers",
+    ),
+    (
         &["install_default_config"],
         "workspace.install_default_config",
     ),

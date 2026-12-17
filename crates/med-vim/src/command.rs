@@ -60,6 +60,10 @@ pub(crate) enum Await {
     SurroundChange,
     /// …and, with that one known, what to replace it with.
     SurroundChangeTo(char),
+    /// `ctrl-r` in insert mode: the register whose text to put in.
+    InsertRegister,
+    /// `ctrl-v` in insert mode: the key to put in as it is.
+    InsertLiteral,
 }
 
 /// Normal- and visual-mode commands that are neither motions nor operators.
@@ -68,6 +72,8 @@ pub(crate) enum Cmd {
     /// Leave visual mode; in normal mode, nothing.
     Escape,
     Insert,
+    /// `gi`: insert where insert mode was last left.
+    InsertLast,
     Append,
     InsertLineStart,
     AppendLineEnd,
@@ -144,6 +150,12 @@ pub(crate) enum InsertCmd {
     PageDown,
     Home,
     End,
+    /// Wait for the name of a register, and put its text in.
+    Register,
+    /// Run one normal mode command, then come back.
+    NormalOnce,
+    /// Wait for a key, and put it in as it is.
+    Literal,
 }
 
 const fn motion(m: Motion) -> Builtin {
@@ -284,6 +296,15 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("motion.prev_line", motion(Motion::PrevLine)),
     ("motion.current_line", motion(Motion::CurLine)),
     ("motion.column", motion(Motion::Column)),
+    // Through the places where the text was changed, newest first.
+    (
+        "motion.change_older",
+        motion(Motion::ChangeList { older: true }),
+    ),
+    (
+        "motion.change_newer",
+        motion(Motion::ChangeList { older: false }),
+    ),
     // The keys after it are text to look for on screen, then the label of
     // the place to go to.
     ("motion.flash", cmd(Cmd::Flash)),
@@ -343,6 +364,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("register.select", Builtin::Await(Await::Register)),
     ("mode.normal", cmd(Cmd::Escape)),
     ("mode.insert", cmd(Cmd::Insert)),
+    ("mode.insert_last", cmd(Cmd::InsertLast)),
     ("mode.append", cmd(Cmd::Append)),
     ("mode.insert_line_start", cmd(Cmd::InsertLineStart)),
     ("mode.append_line_end", cmd(Cmd::AppendLineEnd)),
@@ -411,6 +433,10 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("insert.page_down", insert(InsertCmd::PageDown)),
     ("insert.home", insert(InsertCmd::Home)),
     ("insert.end", insert(InsertCmd::End)),
+    // The next key names the register, or is the key to put in.
+    ("insert.register", insert(InsertCmd::Register)),
+    ("insert.literal", insert(InsertCmd::Literal)),
+    ("insert.normal_once", insert(InsertCmd::NormalOnce)),
 ];
 
 pub(crate) fn builtin(name: &str) -> Option<Builtin> {

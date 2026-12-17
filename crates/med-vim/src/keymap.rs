@@ -628,6 +628,8 @@ pub const VIM_LAYOUT: &[(&[MapMode], &str, &str)] = &[
     (NVO, "-", "motion.prev_line"),
     (NVO, "_", "motion.current_line"),
     (NVO, "<Bar>", "motion.column"),
+    (NVO, "g;", "motion.change_older"),
+    (NVO, "g,", "motion.change_newer"),
     (NVO, "d", "operator.delete"),
     (NVO, "c", "operator.change"),
     (NVO, "y", "operator.yank"),
@@ -678,6 +680,7 @@ pub const VIM_LAYOUT: &[(&[MapMode], &str, &str)] = &[
     (NV, "<C-e>", "view.scroll_down"),
     (NV, "<C-y>", "view.scroll_up"),
     (N, "i", "mode.insert"),
+    (N, "gi", "mode.insert_last"),
     (N, "a", "mode.append"),
     (N, "I", "mode.insert_line_start"),
     (N, "A", "mode.append_line_end"),
@@ -734,6 +737,9 @@ pub const VIM_LAYOUT: &[(&[MapMode], &str, &str)] = &[
     (I, "<PageDown>", "insert.page_down"),
     (I, "<Home>", "insert.home"),
     (I, "<End>", "insert.end"),
+    (I, "<C-r>", "insert.register"),
+    (I, "<C-v>", "insert.literal"),
+    (I, "<C-o>", "insert.normal_once"),
 ];
 
 #[cfg(test)]

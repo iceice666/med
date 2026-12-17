@@ -1498,6 +1498,42 @@ impl Workspace {
     /// Go to the tab of a program's text called `name`, or make one. Given
     /// `text`, that is what the tab has from now on, as written; given
     /// `on_save`, that is what `:w` calls.
+    /// `:registers`: list the registers that hold text in the tab
+    /// [`REGISTERS_TAB`], one to a line: `"`, its name, its text. A line
+    /// break in the text is shown as `^J` and a tab as `^I`. `names` are
+    /// the registers to list; with none, all of them.
+    fn show_registers(&mut self, names: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let wanted: Vec<char> = names
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let mut page = String::new();
+        let registers = editor.update(cx, |editor, cx| editor.registers(cx));
+        for (name, register) in registers {
+            if !wanted.is_empty() && !wanted.contains(&name) {
+                continue;
+            }
+            let text = register.text.replace('\n', "^J").replace('\t', "^I");
+            page.push_str(&format!("\"{name}   {text}\n"));
+        }
+        if page.is_empty() {
+            let message = match wanted.is_empty() {
+                true => "No register holds text",
+                false => "Those registers hold no text",
+            };
+            self.set_message(message, cx);
+            return;
+        }
+        self.open_scratch(REGISTERS_TAB, Some(&page), None, window, cx);
+        if let Some(editor) = self.active_editor().cloned() {
+            editor.update(cx, |editor, cx| editor.goto_offset(0, cx));
+        }
+    }
+
     pub(crate) fn open_scratch(
         &mut self,
         name: &str,
@@ -5152,6 +5188,11 @@ pub(crate) fn register(commands: &mut Commands) {
         }),
     );
     commands.register(
+        "workspace.registers",
+        "List the registers that hold text, each on a line, in a tab: :reg; with names, as :reg a b, those only",
+        W(|ws, args, window, cx| ws.show_registers(&args.arg, window, cx)),
+    );
+    commands.register(
         "workspace.markdown_preview",
         "Show the Markdown file being edited rendered, in a pane split off to the right; from there, go back",
         W(|ws, _, window, cx| ws.markdown_preview(window, cx)),
@@ -5303,6 +5344,9 @@ pub(crate) const LISP_STATS_TAB: &str = "lisp stats";
 
 /// The tab `:!` puts what its command printed in.
 pub(crate) const SHELL_OUTPUT: &str = "shell output";
+
+/// The name of the tab `:registers` lists the registers in.
+pub(crate) const REGISTERS_TAB: &str = "registers";
 
 /// `command` run by `$SHELL -c` (`/bin/sh` without one) in `dir` and
 /// `env`, with nothing to read: what it printed, stdout and stderr through
