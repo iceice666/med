@@ -444,6 +444,14 @@ fn content_ranges(node: Node, include_children: bool) -> Vec<tree_sitter::Range>
     ranges
 }
 
+/// A buffer has no more layers than this: the code that comes first in
+/// the text has them. The layers are parsed where the keys are read, so
+/// there must be an end to the work.
+const MAX_LAYERS: usize = 512;
+
+/// Code longer than this, in bytes, gets no layer.
+const MAX_LAYER_BYTES: usize = 512 * 1024;
+
 /// Text of another language inside a buffer's, with a tree of its own.
 struct Layer {
     grammar: &'static Grammar,
@@ -456,6 +464,107 @@ struct Layer {
     /// Where the names of its grammar's captures start in
     /// [`Syntax::capture_names`].
     base: u32,
+    /// The pattern of the injection query that found it, and the node
+    /// that pattern took as the text: the layer's ranges are all of that
+    /// node, or it without some of its children.
+    pattern: usize,
+    content: Range<usize>,
+    /// An edit since the tree was parsed was in its text, or at an end
+    /// of it: the tree is not of the text as it is.
+    touched: bool,
+}
+
+/// Text of another language that an injection query found.
+struct Found {
+    lang: &'static LangInfo,
+    ranges: Vec<tree_sitter::Range>,
+    pattern: usize,
+    content: Range<usize>,
+}
+
+impl Found {
+    fn start(&self) -> usize {
+        self.ranges[0].start_byte
+    }
+
+    fn end(&self) -> usize {
+        self.ranges[self.ranges.len() - 1].end_byte
+    }
+}
+
+/// What `injections` matches in `tree`: the node that is text of another
+/// language, the pattern that found it, and the node whose text names
+/// the language. With `within`, only the matches with a part in one of
+/// those ranges; the same match can then come more than once.
+fn injected<'tree>(
+    injections: &Injections,
+    tree: &'tree Tree,
+    rope: &Rope,
+    within: Option<&[Range<usize>]>,
+) -> Vec<(Node<'tree>, usize, Option<Node<'tree>>)> {
+    let mut found = Vec::new();
+    let mut cursor = QueryCursor::new();
+    let all = std::slice::from_ref(&(0..usize::MAX));
+    for range in within.unwrap_or(all) {
+        cursor.set_byte_range(range.clone());
+        let mut matches = cursor.matches(&injections.query, tree.root_node(), RopeProvider(rope));
+        while let Some(m) = matches.next() {
+            if injections.patterns[m.pattern_index].combined {
+                continue;
+            }
+            let node = |index: u32| {
+                (m.captures.iter())
+                    .find(|capture| capture.index == index)
+                    .map(|capture| capture.node)
+            };
+            if let Some(content) = node(injections.content) {
+                let language = injections.language.and_then(node);
+                found.push((content, m.pattern_index, language));
+            }
+        }
+    }
+    found
+}
+
+/// Where the text, or what the tree says of it, is not as before
+/// `edits`: `old` is the tree before them, with the edits made to it,
+/// and `new` the tree parsed from it. In order, and none next to
+/// another. Each is one byte longer at both ends than what changed, so
+/// that what ends where a change starts has a part in it.
+fn changed(old: &Tree, new: &Tree, edits: &[InputEdit]) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = old
+        .changed_ranges(new)
+        .map(|range| range.start_byte..range.end_byte)
+        .collect();
+    for (index, edit) in edits.iter().enumerate() {
+        // Where the edit's text is after the edits that follow it.
+        let (mut start, mut end) = (edit.start_byte, edit.new_end_byte);
+        for later in &edits[index + 1..] {
+            let moved = |at: usize, end: bool| {
+                if at <= later.start_byte {
+                    at
+                } else if at >= later.old_end_byte {
+                    at - later.old_end_byte + later.new_end_byte
+                } else if end {
+                    later.new_end_byte
+                } else {
+                    later.start_byte
+                }
+            };
+            (start, end) = (moved(start, false), moved(end, true));
+        }
+        ranges.push(start..end.max(start));
+    }
+    ranges.sort_by_key(|range| range.start);
+    let mut joined: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        let range = range.start.saturating_sub(1)..range.end + 1;
+        match joined.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => joined.push(range),
+        }
+    }
+    joined
 }
 
 impl Layer {
@@ -547,6 +656,15 @@ pub struct Syntax {
     names: Vec<&'static str>,
     /// Where each grammar's names start in `names`.
     bases: Vec<(&'static Grammar, u32)>,
+    /// Code of other languages is looked for.
+    injecting: bool,
+    /// Two matches of the injection query had the same text, so what
+    /// the layers are is not a matter of each match by itself. After an
+    /// edit, all of the tree is looked at again.
+    whole: bool,
+    /// There was more code than there can be layers: of the code after
+    /// the last layer, nothing is known.
+    cut: bool,
 }
 
 /// What a text object or a motion can ask the tree for.
@@ -692,8 +810,11 @@ impl Syntax {
             layer_parser: Parser::new(),
             names: grammar.query.capture_names().to_vec(),
             bases: vec![(grammar, 0)],
+            injecting: true,
+            whole: false,
+            cut: false,
         };
-        syntax.find_layers(buf);
+        syntax.find_layers(buf, Vec::new(), None);
         Some(syntax)
     }
 
@@ -710,74 +831,170 @@ impl Syntax {
         base
     }
 
-    /// Find the code of other languages in the tree as it is now, and
-    /// parse each: the layers, anew.
-    fn find_layers(&mut self, buf: &Buffer) {
-        self.layers.clear();
+    /// The text of other languages that the injection query finds in the
+    /// tree, in all of it or in `within`: what there is a grammar for,
+    /// and is not too long.
+    fn found(&self, rope: &Rope, within: Option<&[Range<usize>]>) -> Vec<Found> {
         let (Some(tree), Some(injections)) = (&self.tree, &self.grammar.injections) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for (content, pattern, language) in injected(injections, tree, rope, within) {
+            if content.byte_range().len() > MAX_LAYER_BYTES {
+                continue;
+            }
+            let set = &injections.patterns[pattern];
+            let lang = match (language, &set.language) {
+                (Some(node), _) => short_text(rope, node.byte_range())
+                    .as_deref()
+                    .and_then(injected_lang),
+                (None, Some(name)) => injected_lang(name),
+                (None, None) => None,
+            };
+            let Some(lang) = lang else {
+                continue;
+            };
+            let ranges = content_ranges(content, set.include_children);
+            if !ranges.is_empty() {
+                found.push(Found {
+                    lang,
+                    ranges,
+                    pattern,
+                    content: content.byte_range(),
+                });
+            }
+        }
+        found
+    }
+
+    /// Find the code of other languages in the tree as it is now, and
+    /// have a layer for each. `old` is the layers before the edits that
+    /// led to this tree, each with its tree and its ranges moved as the
+    /// edits moved the text: code that was a layer keeps its tree if no
+    /// edit came near it, and is parsed again from its tree if one did.
+    ///
+    /// `before` is the tree before those edits, with the edits made to
+    /// it, and where the text or the tree changed. With it, the query
+    /// runs only there: a match with no part in those places, in the old
+    /// tree or the new, is as it was, and so is its layer.
+    fn find_layers(
+        &mut self,
+        buf: &Buffer,
+        old: Vec<Layer>,
+        before: Option<(&Tree, &[Range<usize>])>,
+    ) {
+        self.layers.clear();
+        if !self.injecting {
+            return;
+        }
+        let Some(injections) = &self.grammar.injections else {
             return;
         };
         let rope = buf.rope();
-        let mut found: Vec<(&'static LangInfo, Vec<tree_sitter::Range>)> = Vec::new();
-        let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(&injections.query, tree.root_node(), RopeProvider(rope));
-        while let Some(m) = matches.next() {
-            let pattern = &injections.patterns[m.pattern_index];
-            if pattern.combined {
-                continue;
-            }
-            let mut content = None;
-            let mut name = pattern.language.clone();
-            for capture in m.captures {
-                if capture.index == injections.content {
-                    content = Some(capture.node);
-                } else if Some(capture.index) == injections.language {
-                    name = short_text(rope, capture.node.byte_range());
+        // In order, and no two with the same text: of two that two
+        // patterns found for one text, the first found. True if there
+        // were two such.
+        let apart = |found: &mut Vec<Found>| {
+            found.sort_by_key(|found| found.start());
+            let (mut end, mut last, mut two) = (0, None, false);
+            found.retain(|found| {
+                let apart = found.start() >= end;
+                if apart {
+                    end = found.end();
+                    last = Some((found.pattern, found.content.clone()));
+                } else {
+                    // The same match, found in two of the changed places.
+                    two |= last != Some((found.pattern, found.content.clone()));
+                }
+                apart
+            });
+            two
+        };
+        let mut found = Vec::new();
+        let mut all = true;
+        if let Some((tree, changed)) = before.filter(|_| !self.whole) {
+            found = self.found(rope, Some(changed));
+            // Where the last layer starts, if it is kept.
+            let mut last = None;
+            // The matches there were in the changed places: their layers
+            // are not kept, but found again if they are still there.
+            let gone: Vec<(usize, Range<usize>)> = injected(injections, tree, rope, Some(changed))
+                .into_iter()
+                .map(|(content, pattern, _)| (pattern, content.byte_range()))
+                .collect();
+            for layer in &old {
+                let gone = layer.touched
+                    || (gone.iter()).any(|(pattern, content)| {
+                        *pattern == layer.pattern && *content == layer.content
+                    });
+                last = (!gone).then(|| layer.start());
+                if !gone {
+                    found.push(Found {
+                        lang: layer.lang,
+                        ranges: layer.ranges.clone(),
+                        pattern: layer.pattern,
+                        content: layer.content.clone(),
+                    });
                 }
             }
-            let (Some(content), Some(name)) = (content, name) else {
-                continue;
-            };
-            let Some(lang) = injected_lang(&name) else {
-                continue;
-            };
-            let ranges = content_ranges(content, pattern.include_children);
-            if !ranges.is_empty() {
-                found.push((lang, ranges));
+            // Two with the same text: which of them has it is a matter
+            // of all the matches.
+            all = apart(&mut found);
+            // The code after the last layer is not known, but for what
+            // is in the changed places. If as many as there can be
+            // layers come no later than the last layer, they are the
+            // layers; if not, code that is not known can be one.
+            if self.cut && !all {
+                all = !last.is_some_and(|last| {
+                    (found.get(MAX_LAYERS - 1)).is_some_and(|found| found.start() <= last)
+                });
             }
         }
-        drop(matches);
-        // Two patterns can find the same text: the first found has it.
-        found.sort_by_key(|(_, ranges)| ranges[0].start_byte);
-        let mut end = 0;
-        found.retain(|(_, ranges)| {
-            let apart = ranges[0].start_byte >= end;
-            if apart {
-                end = ranges[ranges.len() - 1].end_byte;
-            }
-            apart
-        });
-        for (lang, ranges) in found {
-            let Some(grammar) = grammar(lang.grammar) else {
+        if all {
+            found = self.found(rope, None);
+            self.whole = apart(&mut found);
+            self.cut = false;
+        }
+        self.cut |= found.len() > MAX_LAYERS;
+        found.truncate(MAX_LAYERS);
+
+        let mut old = old.into_iter().peekable();
+        for found in found {
+            let Some(grammar) = grammar(found.lang.grammar) else {
                 continue;
             };
-            let parser = &mut self.layer_parser;
-            if parser.set_language(&grammar.language).is_err()
-                || parser.set_included_ranges(&ranges).is_err()
-            {
-                continue;
-            }
-            let Some(tree) = parse(parser, rope, None) else {
+            // The layer this code was: one of the same language, with
+            // some of its text here.
+            while old.next_if(|layer| layer.end() <= found.start()).is_some() {}
+            let before = old.next_if(|layer| {
+                layer.start() < found.end() && std::ptr::eq(layer.grammar, grammar)
+            });
+            let tree = match before {
+                Some(layer) if !layer.touched && layer.ranges == found.ranges => Some(layer.tree),
+                before => {
+                    let parser = &mut self.layer_parser;
+                    if parser.set_language(&grammar.language).is_err()
+                        || parser.set_included_ranges(&found.ranges).is_err()
+                    {
+                        continue;
+                    }
+                    parse(parser, rope, before.as_ref().map(|layer| &layer.tree))
+                }
+            };
+            let Some(tree) = tree else {
                 continue;
             };
             let base = self.base_of(grammar);
             self.layers.push(Layer {
                 grammar,
-                lang,
+                lang: found.lang,
                 tree,
-                ranges,
+                ranges: found.ranges,
                 depth: 0,
                 base,
+                pattern: found.pattern,
+                content: found.content,
+                touched: false,
             });
         }
     }
@@ -799,7 +1016,7 @@ impl Syntax {
             self.tree = parse(&mut self.parser, buf.rope(), None);
             self.version = buf.version();
             self.reparsed = true;
-            self.find_layers(buf);
+            self.find_layers(buf, Vec::new(), None);
         }
     }
 
@@ -811,21 +1028,47 @@ impl Syntax {
             return;
         }
         self.version = buf.version();
+        let point = |p: med_core::Point| Point::new(p.row, p.col);
+        let edits: Vec<InputEdit> = (edits.iter())
+            .map(|edit| InputEdit {
+                start_byte: edit.start_byte,
+                old_end_byte: edit.old_end_byte,
+                new_end_byte: edit.new_end_byte,
+                start_position: point(edit.start_point),
+                old_end_position: point(edit.old_end_point),
+                new_end_position: point(edit.new_end_point),
+            })
+            .collect();
         if let Some(tree) = &mut self.tree {
-            for edit in edits {
-                let point = |p: med_core::Point| Point::new(p.row, p.col);
-                tree.edit(&InputEdit {
-                    start_byte: edit.start_byte,
-                    old_end_byte: edit.old_end_byte,
-                    new_end_byte: edit.new_end_byte,
-                    start_position: point(edit.start_point),
-                    old_end_position: point(edit.old_end_point),
-                    new_end_position: point(edit.new_end_point),
-                });
+            for edit in &edits {
+                tree.edit(edit);
             }
         }
-        self.tree = parse(&mut self.parser, buf.rope(), self.tree.as_ref());
-        self.find_layers(buf);
+        for layer in &mut self.layers {
+            for edit in &edits {
+                // An edit after the layer's text changes nothing of it.
+                if edit.start_byte > layer.content.end {
+                    continue;
+                }
+                if edit.old_end_byte >= layer.content.start {
+                    layer.touched = true;
+                } else {
+                    // One before it moves it.
+                    let moved = |at: usize| at - edit.old_end_byte + edit.new_end_byte;
+                    layer.content = moved(layer.content.start)..moved(layer.content.end);
+                }
+                layer.tree.edit(edit);
+                layer.ranges = layer.tree.included_ranges();
+            }
+        }
+        let before = self.tree.take();
+        self.tree = parse(&mut self.parser, buf.rope(), before.as_ref());
+        let changed = match (&before, &self.tree) {
+            (Some(before), Some(tree)) => Some(changed(before, tree, &edits)),
+            _ => None,
+        };
+        let old = std::mem::take(&mut self.layers);
+        self.find_layers(buf, old, before.as_ref().zip(changed.as_deref()));
     }
 
     /// Names of the captures, indexed by [`Capture::index`]: those of the
@@ -1579,6 +1822,386 @@ mod tests {
             syntax.language_at(buf.text().find("pub fn").unwrap()).name,
             "rust"
         );
+    }
+
+    /// All that a `Syntax` says of a text: its tree, its layers and their
+    /// trees, and its captures by name.
+    fn described(syntax: &Syntax, buf: &Buffer) -> Vec<String> {
+        let mut lines = vec![syntax.tree.as_ref().unwrap().root_node().to_sexp()];
+        for layer in &syntax.layers {
+            let ranges: Vec<_> = layer
+                .ranges
+                .iter()
+                .map(|r| (r.start_byte, r.end_byte))
+                .collect();
+            let root = layer.tree.root_node();
+            lines.push(format!(
+                "{} {ranges:?} {:?} {}",
+                layer.lang.name,
+                root.byte_range(),
+                root.to_sexp()
+            ));
+        }
+        for capture in syntax.captures(buf, 0..buf.len_bytes()) {
+            let name = syntax.capture_names()[capture.index as usize];
+            lines.push(format!("{:?} {name}", capture.range));
+        }
+        lines
+    }
+
+    /// After its edits, a `Syntax` says of the text what a new one says.
+    #[track_caller]
+    fn assert_as_new(syntax: &Syntax, buf: &Buffer) {
+        let new = Syntax::new(syntax.lang, buf).unwrap();
+        let (after, anew) = (described(syntax, buf), described(&new, buf));
+        for (after, anew) in after.iter().zip(&anew) {
+            assert_eq!(after, anew, "in {:?}", buf.text());
+        }
+        assert_eq!(after.len(), anew.len(), "in {:?}", buf.text());
+    }
+
+    /// Replace `old`, the first there is, with `new`, and tell the tree.
+    fn change(buf: &mut Buffer, syntax: &mut Syntax, old: &str, new: &str) {
+        let at = buf.byte_to_char(buf.text().find(old).unwrap());
+        buf.take_edits();
+        buf.edit(at..at + old.chars().count(), new);
+        let edits = buf.take_edits();
+        syntax.update(buf, &edits);
+    }
+
+    #[test]
+    fn layers_follow_edits() {
+        let text = "# Title\n\ntext\n\n```rust\nfn a() {}\n```\n\nmore text\n\n\
+                    ```python\ndef f(): pass\n```\n\nthe end\n";
+        let lang = lang_for_path(Path::new("a.md")).unwrap();
+        let mut buf = Buffer::new(text);
+        let mut syntax = Syntax::new(lang, &buf).unwrap();
+        let language_at = |syntax: &Syntax, buf: &Buffer, needle: &str| {
+            syntax.language_at(buf.text().find(needle).unwrap()).name
+        };
+
+        // Typing in a block.
+        change(&mut buf, &mut syntax, "fn a", "pub fn a");
+        assert_eq!(painted(&syntax, &buf, "pub"), "keyword");
+        assert_as_new(&syntax, &buf);
+        change(&mut buf, &mut syntax, "{}", "{ let x = 1; }");
+        assert_eq!(painted(&syntax, &buf, "let"), "keyword");
+        assert_as_new(&syntax, &buf);
+        // At the two ends of a block's code.
+        change(&mut buf, &mut syntax, "pub fn", "// c\npub fn");
+        assert_eq!(painted(&syntax, &buf, "// c"), "comment");
+        assert_as_new(&syntax, &buf);
+        change(&mut buf, &mut syntax, "}\n```", "}\nstruct S;\n```");
+        assert_eq!(painted(&syntax, &buf, "struct"), "keyword");
+        assert_as_new(&syntax, &buf);
+        // The other block kept its tree: no edit came near it.
+        assert_eq!(painted(&syntax, &buf, "def"), "keyword");
+
+        // Ten lines over the blocks: the colors are where the code is.
+        change(&mut buf, &mut syntax, "text\n", &"line\n".repeat(10));
+        assert_eq!(painted(&syntax, &buf, "struct"), "keyword");
+        assert_eq!(painted(&syntax, &buf, "def"), "keyword");
+        assert_as_new(&syntax, &buf);
+        // And lines taken away.
+        change(&mut buf, &mut syntax, &"line\n".repeat(4), "");
+        assert_as_new(&syntax, &buf);
+
+        // Another language named: the block is of it.
+        change(&mut buf, &mut syntax, "```rust", "```python");
+        assert_eq!(language_at(&syntax, &buf, "pub fn"), "python");
+        assert_as_new(&syntax, &buf);
+        change(&mut buf, &mut syntax, "```python", "```rust");
+        assert_eq!(language_at(&syntax, &buf, "pub fn"), "rust");
+        assert_eq!(painted(&syntax, &buf, "pub"), "keyword");
+        assert_as_new(&syntax, &buf);
+        // No language named, then one again.
+        change(&mut buf, &mut syntax, "```rust", "```");
+        assert_eq!(language_at(&syntax, &buf, "pub fn"), "markdown");
+        assert_as_new(&syntax, &buf);
+        change(&mut buf, &mut syntax, "```\n// c", "```rust\n// c");
+        assert_as_new(&syntax, &buf);
+
+        // The closing fence gone: the text after is code.
+        change(&mut buf, &mut syntax, "struct S;\n```\n", "struct S;\n");
+        assert_eq!(language_at(&syntax, &buf, "more text"), "rust");
+        assert_as_new(&syntax, &buf);
+        // And back.
+        change(&mut buf, &mut syntax, "struct S;\n", "struct S;\n```\n");
+        assert_eq!(language_at(&syntax, &buf, "more text"), "markdown");
+        assert_eq!(language_at(&syntax, &buf, "def f"), "python");
+        assert_as_new(&syntax, &buf);
+
+        // A block cut in two, and two made one.
+        change(&mut buf, &mut syntax, "pub fn", "```\n\n```rust\npub fn");
+        assert_eq!(syntax.layers.len(), 3);
+        assert_as_new(&syntax, &buf);
+        change(&mut buf, &mut syntax, "```\n\n```rust\npub fn", "pub fn");
+        assert_eq!(syntax.layers.len(), 2);
+        assert_as_new(&syntax, &buf);
+
+        // A block gone, and all the text.
+        let block = "```python\ndef f(): pass\n```\n";
+        change(&mut buf, &mut syntax, block, "");
+        assert_eq!(syntax.layers.len(), 1);
+        assert_as_new(&syntax, &buf);
+        let all = buf.text();
+        change(&mut buf, &mut syntax, &all, "");
+        assert!(syntax.layers.is_empty());
+        assert_as_new(&syntax, &buf);
+        change(&mut buf, &mut syntax, "", text);
+        assert_eq!(syntax.layers.len(), 2);
+        assert_as_new(&syntax, &buf);
+
+        // Two edits told of at once, one in each block.
+        buf.take_edits();
+        let at = buf.byte_to_char(buf.text().find("def f").unwrap());
+        buf.insert(at, "x = 1\n");
+        let at = buf.byte_to_char(buf.text().find("fn a").unwrap());
+        buf.insert(at, "const N: u8 = 1;\n");
+        let edits = buf.take_edits();
+        assert_eq!(edits.len(), 2);
+        syntax.update(&buf, &edits);
+        assert_eq!(painted(&syntax, &buf, "const"), "keyword");
+        assert_as_new(&syntax, &buf);
+    }
+
+    /// Two patterns of Markdown's injection query take one text: what is
+    /// between two breaks at the start as YAML, an HTML block as HTML.
+    #[test]
+    fn one_text_has_one_layer() {
+        let text = "***\n\n<div>x</div>\n\n***\n\nmore\n\n```rust\nfn a() {}\n```\n";
+        let (mut buf, mut syntax) = syntax_of("a.md", text);
+        assert_eq!(syntax.layers.len(), 2);
+        assert!(syntax.whole);
+        let first = syntax.layers[0].lang.name;
+        for (old, new) in [
+            ("x<", "xy<"),
+            ("fn a", "fn ab"),
+            ("more", "some more"),
+            // The second break gone: only one pattern takes the block.
+            ("***\n\nsome", "some"),
+            ("xy<", "xyz<"),
+            ("some", "***\n\nsome"),
+            ("xyz<", "x<"),
+        ] {
+            change(&mut buf, &mut syntax, old, new);
+            assert_as_new(&syntax, &buf);
+        }
+        assert!(syntax.whole);
+        assert_eq!(syntax.layers[0].lang.name, first);
+        // With the first break gone the text is no longer YAML.
+        change(&mut buf, &mut syntax, "***\n\n<div>", "<div>");
+        assert!(!syntax.whole);
+        assert_eq!(syntax.layers[0].lang.name, "html");
+        assert_as_new(&syntax, &buf);
+        change(&mut buf, &mut syntax, "<div>", "***\n\n<div>");
+        assert!(syntax.whole);
+        assert_as_new(&syntax, &buf);
+    }
+
+    /// Many small edits, each in a place the last one chose.
+    #[test]
+    fn layers_are_as_new_after_many_edits() {
+        let mut text = String::from("# Title\n\n");
+        for (lang, code) in [
+            ("rust", "fn a() { let s = \"x\"; }\n// c\n"),
+            ("python", "def f():\n    return 1\n"),
+            ("sh", "echo hi\n"),
+            ("json", "{\"a\": [1, 2]}\n"),
+        ] {
+            text += &format!("some *text* here\n\n```{lang}\n{code}```\n\n");
+        }
+        text += "<script>\nconst a = 1;\n</script>\n\n> ```rust\n> let q = 2;\n> ```\n";
+        for file in ["a.md", "a.html"] {
+            let lang = lang_for_path(Path::new(file)).unwrap();
+            let mut buf = Buffer::new(&text);
+            let mut syntax = Syntax::new(lang, &buf).unwrap();
+            let mut seed: u64 = 12345;
+            let mut next = |below: usize| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (seed >> 33) as usize % below.max(1)
+            };
+            const PIECES: &[&str] = &["x", " ", "\n", "`", "```", "\"", "{", "}", "> ", "字", "<"];
+            for step in 0..300 {
+                buf.take_edits();
+                let len = buf.len_chars();
+                let at = next(len + 1);
+                if next(3) == 0 && len > 0 {
+                    let at = at.min(len - 1);
+                    let end = (at + 1 + next(4)).min(len);
+                    buf.edit(at..end, "");
+                } else {
+                    buf.insert(at, PIECES[next(PIECES.len())]);
+                }
+                let edits = buf.take_edits();
+                syntax.update(&buf, &edits);
+                let new = Syntax::new(lang, &buf).unwrap();
+                assert_eq!(
+                    described(&syntax, &buf),
+                    described(&new, &buf),
+                    "{file}, step {step}: {:?}",
+                    buf.text()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn layers_have_their_limits() {
+        // More blocks than there can be layers: the first ones have them.
+        let text = "```rust\nfn a() {}\n```\n\n".repeat(MAX_LAYERS + 1);
+        let (buf, mut syntax) = syntax_of("a.md", &text);
+        assert_eq!(syntax.layers.len(), MAX_LAYERS);
+        let block = text.len() / (MAX_LAYERS + 1);
+        assert_eq!(
+            syntax.language_at(block * (MAX_LAYERS - 1) + 10).name,
+            "rust"
+        );
+        assert_eq!(syntax.language_at(block * MAX_LAYERS + 10).name, "markdown");
+        // One block gone from the start: the last has a layer now.
+        let mut buf = buf;
+        buf.take_edits();
+        buf.edit(0..block, "");
+        let edits = buf.take_edits();
+        syntax.update(&buf, &edits);
+        assert_eq!(syntax.layers.len(), MAX_LAYERS);
+        assert_eq!(
+            syntax.language_at(block * (MAX_LAYERS - 1) + 10).name,
+            "rust"
+        );
+        assert!(!syntax.cut);
+        assert_as_new(&syntax, &buf);
+
+        // With more blocks than layers, edits in a block that has a
+        // layer, in one that has none, and in the text between.
+        let text = "text\n\n```rust\nfn a() {}\n```\n\n".repeat(MAX_LAYERS + 3);
+        let (mut buf, mut syntax) = syntax_of("a.md", &text);
+        let block = text.len() / (MAX_LAYERS + 3);
+        for (at, new) in [
+            (block * 100 + 17, "b"),
+            (block * (MAX_LAYERS + 1) + 17, "c"),
+            (block * (MAX_LAYERS - 1) + 17, "d"),
+            (block * 200 + 1, "e"),
+            // A new block before the others, and one after them.
+            (0, "```rust\nfn n() {}\n```\n\n"),
+            (text.len() - 1, "\n```rust\nfn z() {}\n```\n"),
+            // A block with a layer loses its language.
+            (block * 50 + 9, "x"),
+        ] {
+            buf.take_edits();
+            buf.insert(at, new);
+            let edits = buf.take_edits();
+            syntax.update(&buf, &edits);
+            assert_eq!(syntax.layers.len(), MAX_LAYERS, "{new}");
+            assert!(syntax.cut, "{new}");
+            assert_as_new(&syntax, &buf);
+        }
+        // Blocks gone from the start, until all that are left have layers.
+        for _ in 0..6 {
+            let end = buf.text()[1..].find("text\n").unwrap() + 1;
+            buf.take_edits();
+            buf.edit(0..end, "");
+            let edits = buf.take_edits();
+            syntax.update(&buf, &edits);
+            assert_as_new(&syntax, &buf);
+        }
+        assert!(!syntax.cut);
+
+        // Code that is too long has no layer; the code after it has.
+        let line = "let a = 1;\n";
+        let long = line.repeat(MAX_LAYER_BYTES / line.len() + 1);
+        let text = format!("```rust\n{long}```\n\n```rust\nfn b() {{}}\n```\n");
+        let (buf, syntax) = syntax_of("a.md", &text);
+        assert_eq!(syntax.layers.len(), 1);
+        assert_eq!(syntax.language_at(20).name, "markdown");
+        assert_eq!(painted(&syntax, &buf, "fn"), "keyword");
+        // As long as code can be.
+        let long = line.repeat(MAX_LAYER_BYTES / line.len());
+        let text = format!("```rust\n{long}```\n");
+        let (_, syntax) = syntax_of("a.md", &text);
+        assert_eq!(syntax.layers.len(), 1);
+    }
+
+    /// How long [`Syntax::update`] takes after one typed character, with
+    /// the layers and with none. Run it with
+    /// `cargo test -p med --lib measure_layers -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a test"]
+    fn measure_layers() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap();
+        let mut made = String::new();
+        for block in 0..500 {
+            made += &format!("## Part {block}\n\nSome text about part {block}.\n\n```rust\n");
+            for line in 0..13 {
+                made += &format!("fn f{block}_{line}(a: u32) -> u32 {{ a + {line} }}\n");
+            }
+            made += "```\n\n";
+        }
+        assert_eq!(made.lines().count(), 10_000);
+        // More blocks than there can be layers.
+        let more = format!("{made}{}", &made[..made.len() / 5]);
+        let texts = [
+            ("README.md", read("README.md")),
+            ("CHANGELOG.md", read("CHANGELOG.md")),
+            ("docs/lisp.md", read("docs/lisp.md")),
+            ("500 blocks", made),
+            ("600 blocks", more),
+        ];
+        let lang = lang_for_path(Path::new("a.md")).unwrap();
+        for (name, text) in &texts {
+            // In the middle of the text, and in the second word of the code
+            // of the first block that has a language and comes after the
+            // middle: a name there, and a longer name after each key.
+            let middle = text.chars().count() / 2;
+            let mut places = vec![("text", middle)];
+            let mut at = 0;
+            let mut lines = text.split_inclusive('\n').peekable();
+            while let Some(line) = lines.next() {
+                at += line.chars().count();
+                let named = line.starts_with("```") && line.trim_end().len() > 3;
+                let word = lines.peek().and_then(|code| {
+                    let space = code.find(' ')?;
+                    Some(space + code[space..].find(char::is_alphabetic)?)
+                });
+                if let (true, true, Some(word)) = (named, at > middle, word) {
+                    places.push(("code", at + word + 1));
+                    break;
+                }
+            }
+            for (place, at) in places {
+                let mut times = Vec::new();
+                let mut layers = 0;
+                for injecting in [true, false] {
+                    let mut buf = Buffer::new(text);
+                    let mut syntax = Syntax::new(lang, &buf).unwrap();
+                    syntax.injecting = injecting;
+                    syntax.layers.clear();
+                    syntax.find_layers(&buf, Vec::new(), None);
+                    layers = layers.max(syntax.layers.len());
+                    let mut spent = Vec::new();
+                    for step in 0..200 {
+                        buf.take_edits();
+                        buf.insert(at + step, "x");
+                        let edits = buf.take_edits();
+                        let start = std::time::Instant::now();
+                        syntax.update(&buf, &edits);
+                        spent.push(start.elapsed());
+                    }
+                    spent.sort();
+                    times.push((spent[100], spent[199]));
+                }
+                let ((with, with_most), (without, without_most)) = (times[0], times[1]);
+                println!(
+                    "{name} ({} lines, {layers} layers), typing in {place}: \
+                     {with:?} (most {with_most:?}) with layers, \
+                     {without:?} (most {without_most:?}) with none",
+                    text.lines().count()
+                );
+            }
+        }
     }
 
     #[test]
