@@ -304,7 +304,44 @@ pub fn language_at(&self, byte: usize) -> Option<&'static LangInfo>;
     - sticky scroll 的順序是外層的在前：Markdown 的章節，再來是區塊裡的函式。
     - `(highlight text "markdown")` 本來就用 `Syntax::new`，不用改就有內嵌的顏色。
   - 測試：`syntax.rs` 的 `text_objects_are_found_in_code_of_other_languages`（11）、`a_selection_grows_from_code_to_the_text_around_it`（12）、`the_next_function_can_be_in_code_of_another_language`（13）、`code_of_other_languages_can_be_folded`（14）、`a_line_is_in_the_scopes_of_code_of_other_languages`（15）、`code_of_other_languages_has_its_own_comments`；`med-vim` 的 `comments_are_those_of_the_language_of_the_code`（18）；`tests.rs` 的 `code_in_a_file_is_of_its_own_language`（19、20、22）。
-- [ ] **M5 其他語言、選項、文件**：D7 剩下的語言一個一個決定（Q2）；`injections` 選項；`docs/` 和 README 的兩個語言版本；§5 最後一段的 GUI 實測。測試 16、21。
+- [x] **M5 其他語言、選項、文件**：D7 剩下的語言一個一個決定（Q2）；`injections` 選項；`docs/` 和 README 的兩個語言版本；§5 最後一段的 GUI 實測。測試 16、21。（2026-12-17 完成）
+  - 每個語言的決定（Q2）。看的是 query 實際的內容，和 med 有沒有它指到的文法：
+
+    | 語言 | query 內嵌什麼 | 決定 |
+    | --- | --- | --- |
+    | javascript、typescript | `/** */` 註解 → `jsdoc`；`css`、`sql`、`gql`、`graphql`、`json`、`yaml`、`js`、`ts` 的樣板字串；regex（med 沒有文法） | 開 |
+    | tsx | gpui-component 沒有給它 query | 開，借用 typescript 的（節點名稱一樣） |
+    | nix | `*Phase`、`*Hook`、`*Script`、`writeShellScript`、`runCommand` 之類的字串 → bash；前面有註解的字串用註解當語言名稱 | 開 |
+    | dockerfile | `RUN` 的指令和 heredoc → bash；`COPY <<EOF /a.json` 依副檔名 | 開 |
+    | haskell | quasiquote：quoter 的名稱當語言，另外有 `hamlet` → html、`aesonQQ` → json 等 | 開 |
+    | elm | `[glsl\|…\|]` → glsl | 開 |
+    | lua | `ffi.cdef[[…]]` → c | 開 |
+    | rust | 巨集的 token tree 再當成 Rust | **不開**。一個檔案的巨集比 512 個 layer 多（`tests.rs` 有幾千個 `assert_eq!`），前面的巨集有顏色、後面的沒有；巨集裡的巨集是同一段文字被找到兩次，每次編輯都要查整棵樹 |
+    | zig、vhdl | 註解 → `comment` 文法 | **不開**。med 沒有這個文法，開了什麼都不會發生 |
+    | elixir | sigil：`~H` → heex、`~r` → regex、`~VUE` → vue，另外有 SQL、MD、PY、JS | **不開**。主要的三個 med 都沒有文法；而且全部寫成 combined，檔案裡所有 `~SQL` 會接成一份 |
+  - 跟上面寫的不一樣的地方：
+    - **有文字 predicate 的 query 也只查有變的地方**。M3 是整棵樹重查（`Injections::plain`），但新開的 query 幾乎都有 `#eq?` 或 `#match?`。現在另外編一份拿掉 predicate 的 query（`Injections::bare`、`without_predicates`），只用來問舊的樹「有變的地方原本可能有哪些內嵌」：它找到的比實際多，多拿掉的 layer 會被新的樹的 query 找回來。`plain` 拿掉了。
+    - **`markdown_inline` 一律從頭解析，不給舊的樹**（`Grammar::anew`）。這是 M3 就有的問題，M5 加了新的隨機編輯片段才撞到：給了舊的樹，這個文法有時會漏掉一個強調。M3 已經量過它從舊的樹解析不會比較快。
+    - **語言名稱取第一個有字母或數字的字**，去掉頭尾的符號：`/* python */`（Nix 的註解）和 `{.python}`（Pandoc）是 `python`。原本只取第一個空白前的字。
+    - **`lisp` 當成 `mlisp`**。問過兩次沒有回答，我先這樣決定了：med 的文件有七十幾個 ` ```lisp ` 區塊，而 med 只有這一種 Lisp 的文法。不要的話拿掉 `injected_lang` 裡那一行。
+    - 選項在三個地方生效：畫面重畫、按鍵交給 vim 引擎之前、`(language-at)`。所以 `set-option` 之後不用等重畫，下一個按鍵就照新的值。開檔時依選項決定要不要找（`Syntax::new_with`），關著的時候不會先找再丟掉。
+    - 隨機編輯的測試：有語法錯誤的樹，tree-sitter 從舊的樹解析和從頭解析可以得到不同的結果（它自己的 fuzz 也只在把編輯還原之後才比）。所以先嚴格比，不一樣時只接受差異都在有錯誤的樹裡，而且一個檔案 300 步裡最多 9 步。現在 11 個檔案 3300 步裡只有 1 步走到這裡。
+  - 量測（新增的兩個檔案，方法同前）：
+
+    | 檔案 | layer | 位置 | 有 | 沒有 |
+    | --- | --- | --- | --- | --- |
+    | 400 個函式的 JS（4000 行，JSDoc 加 css 樣板，超過 512 個） | 512 | 註解裡 | 218µs | 98µs |
+    | | | 程式碼裡 | 198µs | 98µs |
+    | 300 個 package 的 Nix（2103 行，300 段 `buildPhase` 是一個 bash layer） | 1 | Nix 裡 | 181µs | 71µs |
+    | | | 指令稿裡 | 1.12ms | 73µs |
+
+    最後一格超過 1ms 的目標：Nix 的 query 把所有指令稿寫成 combined，在其中一段打字會把 300 段一起重新解析。一般的 Nix 檔案只有幾段。Markdown 的數字跟 M3 一樣。
+  - 發現的事（都是 query 本身的限制，跟 PHP 的 heredoc 同一類）：
+    - JS 的 `` html`…` `` 沒有顏色：query 抓的是整個 `template_string` 又沒寫 `include-children`，挖掉子節點後只剩兩個反引號。
+    - JS 的樣板字串裡有 `${}` 時，前後兩段各是一個 layer，各自解析，所以 `` css`a { color: ${c}; b: 1 }` `` 的顏色不完整。
+    - Haskell 的 `[sql|…|]` 同時符合兩個 pattern，所以有這種 quasiquote 的檔案每次編輯都查整棵樹（`whole`）。
+  - GUI 實測（測試用的副本，深色是 med 自己的主題，淺色是 Catppuccin Latte）：`README.md` 的 `sh` 區塊和行內標記、`docs/lisp.md` 的 `lisp` 區塊、HTML 的 `<script>` 和 `<style>`、Svelte、Nix（shell、`/* python */`、一般字串不變）、JS（JSDoc、css、sql）顏色都對，兩種底色下都好讀。主題沒有給程式碼區塊另外的底色，所以沒有底色和文字疊起來的問題。`(language-at)` 在 Nix 的指令稿裡是 `bash`；`(set-option 'injections false)` 之後整段變回字串的顏色，再打開又回來。**沒有看的**：捲動和打字順不順（只有上面的量測）、sticky scroll、med 自己的淺色主題、Catppuccin Mocha。
+  - 測試：`a_language_with_no_injections_has_no_layers` 加上「`INJECTING` 裡每個語言都有編得過的 query」（16）；`a_query_can_be_without_its_predicates`；`more_languages_have_code_of_other_languages`；`layers_of_a_query_with_predicates_follow_edits`；`layers_are_as_new_after_many_edits` 加了 JS、TSX、Nix、Dockerfile、Haskell、Lua；`tests.rs` 的 `code_in_a_file_can_be_left_as_the_text_of_the_file`（21）。
 
 ## 7. 已確認
 
