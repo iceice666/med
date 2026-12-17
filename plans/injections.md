@@ -289,7 +289,21 @@ pub fn language_at(&self, byte: usize) -> Option<&'static LangInfo>;
     - Svelte 的 `<script>`、`{運算式}`、`<style>` 各是一個 pattern，所以是三個 layer：全部的運算式接在一起當成一份 TypeScript。Astro 是五個。
     - Markdown 開頭的 `---` 和 `+++` 是 `minus_metadata` 和 `plus_metadata`，M1 就有 layer 了，這次補上測試。
   - 測試：`marks_in_markdown_text_are_highlighted`（測試 3）、`what_starts_a_markdown_file_is_highlighted`（測試 4）、`code_in_code_is_highlighted`（測試 5，含第四層不解析）、`svelte_astro_and_php_have_their_code_highlighted`、`layers_in_layers_have_their_limit`、`text_too_long_for_one_layer_has_none`、`the_first_paragraphs_have_layers`。`layers_are_as_new_after_many_edits` 現在是 Markdown、HTML、Svelte、Astro、PHP 各 300 次隨機編輯。
-- [ ] **M4 其他用途**：D6 全部。測試 11–15、18、19、20、22。
+- [x] **M4 其他用途**：D6 全部。測試 11–15、18、19、20、22。（2026-12-17 完成）
+  - 做了的：`trees_at`（包含某個 byte 的樹，最裡面的在前）和 `trees`（主要的樹加上每個 med 認得語言的 layer 的樹）。`object`、`enclosing`、`scopes` 用前者，`neighbor`、`folds` 用後者。`SyntaxTree::line_comment_at`；Lisp 的 `(language-at [line column])`。
+  - 跟上面寫的不一樣的地方：
+    - **`line_comment_at` 給的是 `Option<Option<String>>`**，不是 `Option<String>`。`None` 是「這裡是檔案自己的語言，用 `Lang.line_comment`」；`Some(None)` 是「這裡是另一種語言，而它沒有行註解」。不分開的話，PHP 檔案裡的 HTML、HTML 裡的 `<style>` 按 `gcc` 會加上外層語言的 `//`。
+    - **combined 的 layer 也可以折，但只折落在同一段內容裡的節點**。D6 寫的是 combined 的整個不算，這樣 Svelte 和 Astro 的 `<script>` 裡的函式都不能折（它們的 pattern 全是 combined）。從一段跨到下一段的節點還是不折：PHP 檔案裡包住 `<?php ?>` 的 `<div>`。
+    - **`gq` 也用游標所在程式碼的註解符號**（跟 `gc` 同一個函式 `line_comment`），所以 Markdown 的 Rust 區塊裡重排 `//` 註解會保留開頭。D6 只寫了 `gc`。
+    - **`markdown_inline` 的 layer 不參與 `neighbor` 和 `folds`**（`Layers::code` 只拿 `lang` 不是 `None` 的）：段落裡沒有函式、型別、註解，而一個檔案最多有 4096 個這種 layer。`object`、`enclosing`、`scopes` 還是會看它（只看游標所在的那一個）：在段落的 `*強調*` 裡按 `]x` 會先選到 `*強調*` 整個（含兩邊的符號），再來是整個段落。
+    - `(language-at)` 只給一個引數時是錯誤；位置超出文字時取最近的位置（跟 `set-cursor` 一樣）。它會先讓樹跟上文字（`Syntax::language_now_at`），所以程式改了文字之後馬上問也對。
+    - `docs/lisp.md` 和 `docs/lisp.zh-TW.md` 的 `(language-at)` 那一列這次就加了；`docs/keys.md` 和 README 留給 M5。
+  - 確認過的行為：
+    - `enclosing` 在 Markdown 的 Rust 區塊裡從名稱一路擴大：名稱、運算式、函式的 body、函式、整段程式碼、程式碼區塊、章節。選取從程式碼裡跨到外面的文字時，直接用外層的樹。
+    - 文字物件在最裡面的樹找不到時往外找（Q3）：PHP 函式裡的 HTML 上按 `af` 是那個 PHP 函式。區塊裡不在函式裡的地方、Markdown 的段落裡，`af` 找不到，不會選到整份文件。
+    - sticky scroll 的順序是外層的在前：Markdown 的章節，再來是區塊裡的函式。
+    - `(highlight text "markdown")` 本來就用 `Syntax::new`，不用改就有內嵌的顏色。
+  - 測試：`syntax.rs` 的 `text_objects_are_found_in_code_of_other_languages`（11）、`a_selection_grows_from_code_to_the_text_around_it`（12）、`the_next_function_can_be_in_code_of_another_language`（13）、`code_of_other_languages_can_be_folded`（14）、`a_line_is_in_the_scopes_of_code_of_other_languages`（15）、`code_of_other_languages_has_its_own_comments`；`med-vim` 的 `comments_are_those_of_the_language_of_the_code`（18）；`tests.rs` 的 `code_in_a_file_is_of_its_own_language`（19、20、22）。
 - [ ] **M5 其他語言、選項、文件**：D7 剩下的語言一個一個決定（Q2）；`injections` 選項；`docs/` 和 README 的兩個語言版本；§5 最後一段的 GUI 實測。測試 16、21。
 
 ## 7. 已確認
