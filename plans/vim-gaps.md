@@ -65,7 +65,7 @@
 - 指定了 register（`"ad`）時只寫那一個，不動 `"1` 和 `"-`。
 - 唯讀的：`".` 上一次 insert 打的文字，`":` 上一行 ex，`"/` 上一次搜尋的 pattern，`"%` 檔案的路徑（從專案的根算）。`"%` 由 host 給：`Ctx` 多一個 `file: Option<&str>`。寫進唯讀的 register 是錯誤，狀態列會說。
 - 沒有名稱的 register 照舊是系統剪貼簿，刪除的文字也照舊會進去。
-- `:reg`（`:registers`、`:di`、`:display`）是 host 的指令 `editor.registers`：把有內容的 register 列在一個叫 `registers` 的分頁裡，每個一行，換行顯示成 `^J`，跟 `:help` 的分頁一樣每次重用。`:reg a b` 只列那幾個。
+- `:reg`（`:registers`、`:di`、`:display`）是 host 的指令 `workspace.registers`：把有內容的 register 列在一個叫 `registers` 的分頁裡，每個一行，換行顯示成 `^J`，跟 `:help` 的分頁一樣每次重用。`:reg a b` 只列那幾個。
 
 ### D3. 記號、`gi`、changelist
 
@@ -174,7 +174,7 @@
 | `crates/med-vim/src/keymap.rs`、`examples/vim.mlisp` | 新的按鍵，兩邊一起 |
 | `crates/med-vim/src/tests.rs` | 見 §5 |
 | `crates/med/src/commands.rs` | `Args.range` |
-| `crates/med/src/workspace.rs` | `run_ex` 傳範圍；`:{range}!`、`workspace.read`；`editor.registers` 的分頁 |
+| `crates/med/src/workspace.rs` | `run_ex` 傳範圍；`:{range}!`、`workspace.read`；`workspace.registers` 的分頁 |
 | `crates/med/src/editor.rs` | `Effect::Operate` 的處理；`operator.format`；`:{range}format`；Replace 的游標和輸入法的文字；`Ctx.file`；`text_width` |
 | `crates/med/src/script.rs` | `defoperator`；`command-range`；`text-width` 選項；`(mode)` 的 `'replace` |
 | `crates/med/src/defaults.rs` | `EX` 表：`reg`、`r` |
@@ -217,7 +217,7 @@
 
 ## 6. Milestones
 
-- [ ] **M1 insert、register、記號**：D1、D2、D3。測試 1、2、3、4、22。都是小的、互不相干的改動，先做可以熟悉 `vim.rs`。
+- [x] **M1 insert、register、記號**：D1、D2、D3。測試 1、2、3、4、22。都是小的、互不相干的改動，先做可以熟悉 `vim.rs`。做的時候多了這幾件事：`:reg` 的指令叫 `workspace.registers`，不是 `editor.registers`，因為它開分頁，跟 `workspace.help` 一樣登記在 workspace；分頁裡每一行是 `"a   文字`，tab 顯示成 `^I`。`ctrl-v` 的指令是 `insert.literal`，用 `Await::InsertLiteral` 等下一個鍵，只收字元、`Tab`、`Enter`，其他的鍵是放棄；只有空白的一行在離開 insert 時照舊會被清掉，用 `ctrl-v` 打的 tab 也一樣。`ctrl-r` 之後不是 register 名稱的鍵是放棄（insert 和命令列都是），命令列的 `ctrl-r` 之後按 escape 只放棄這一次，命令列還開著。`.` 重打 `ctrl-r` 的做法：那次貼的文字跟按鍵一起記在 `Shared.last_pasted`，重做時照順序拿，不讀 register；巨集照舊是重讀。`ctrl-o` 的那一個指令跟前後打的字是同一步復原，`.` 也是整個重做（vim 是分開的）；`ctrl-o` 之後不能跑巨集（`@a`），`ctrl-o u` 不做事，因為 insert 的復原群組還開著。`".` 是「這次 insert 開始的地方到離開時游標」之間的文字，按方向鍵會重新開始算，自動補的另一半括號不算。記號 `'[` `']` `'.` 和 changelist 都是在 `Vim::sync` 裡從 buffer 的 edit 算的，所以每個會改文字的指令都有，不用一個一個加；`'<` `'>` 本來就能用（從 `last_visual` 來），這次只加了 `m<` `m>`。undo 和 redo 不設 `'[` `'.`，也不進 changelist。`g;` 走過頭時狀態列會說。`"1`–`"9` 的規則照 vim：跨行、整行，或是用 `%` `{` `}` `n` `N` `` ` `` 這幾個移動刪的都進 `"1`。寫進唯讀的 register 時整個指令不做（`".dd` 不會刪）。`gi` 在 `vim.mlisp` 綁了，但 `keys.mlisp` 後載入，把 `gi` 綁給 `editor.goto_implementation`，所以預設設定下 `mode.insert_last` 沒有鍵，要不要換還沒決定。沒做的：`ctrl-r ctrl-r x` 這類照字面貼的變體；命令列等 register 名稱時不顯示 `"`。
 - [ ] **M2 `R`、`ctrl-a`、`gn` 和小移動**：D4、D5、D6。測試 5、6、7、8、23。
 - [ ] **M3 引擎的 ex**：D7。測試 9、10、11、12、13。
 - [ ] **M4 範圍給 host、`defoperator`、`=`、`!`、`:r`**：D8、D9。測試 14、15、18、19、20、21。
