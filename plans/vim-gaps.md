@@ -271,7 +271,12 @@
     - 沒有 vim 的 `formatoptions`、`formatprg`、`joinspaces`。
   - 一個舊測試（`host_commands`）拿 `gq` 當「沒有綁的 `g` 組合」，改用 `gz`。
   - 沒驗證的：沒有在真的視窗裡試過。`docs/` 留到 M6。
-- [ ] **M6 文件與實測**：`docs/` 的兩個語言版本；§5 最後一段的 GUI 實測；測試 17 每個 milestone 都要過。
+- [x] **M6 文件與實測**：`docs/` 的兩個語言版本；§5 最後一段的 GUI 實測；測試 17 每個 milestone 都要過。做了什麼、看到什麼：
+  - **文件**：`docs/keys.md` 和 `docs/keys.zh-TW.md` 加了一張「vim 的其他按鍵」的表、register 和記號各一段、一張 ex 指令的表（連同跟 vim 不一樣的三點）、`text-width` 一段、`command-range` 和 `defoperator`（兩個範例）。`docs/lisp.md` 和它的 zh-TW 版本：`(mode)` 多了 `'replace`，`:awaiting` 提到 `ctrl-r` 和 `ctrl-v`，加一段指到 `defoperator` 和 `command-range`。`mode.insert_last` 在文件裡寫成「這裡沒有鍵，要自己綁」。
+  - **實測的做法**：用另一個 bundle id（`dev.med.editor.guitest`）的副本、自己的設定和狀態資料夾，在背景送按鍵、截圖。當時 Rime 是開著的。
+  - **看到是對的**：`R` 之後狀態列是紅色的 `REPLACE`，游標是字元下面的一條線；打字母時 Rime 的組字顯示在游標的位置，按空白選字後一個中文字取代一個字元（`count` 變成 `c寫unt`），backspace 放回原本的 `o`。`ctrl-a` 到得了引擎（`9` 變成 `13`）。insert 裡 `dd` 之後 `ctrl-r 1` 把那一行打回來。`ctrl-o w` 游標往前一個字、還在 insert。`gqq` 把一百多欄的行斷在 80 欄，游標在最後一行。
+  - **找到一個問題，修了**：開著 Rime 時，insert 裡 `ctrl-r` 後面的字母會先被輸入法拿去組字，要等輸入法把字母送回來才被當成 register 的名稱。現在 `Vim::awaits_register()` 是 true 時（insert 的 `ctrl-r` 之後、命令列的 `ctrl-r` 之後），`Editor::key_of` 把那個鍵當成 normal 模式的鍵直接交給引擎，`accepts_text_input` 也回 false。修完在視窗裡再試一次：`ctrl-r a` 馬上說 `Nothing in register a`，之後打的字母照常進 Rime。`ctrl-v` 後面的鍵沒有改，還是先進輸入法。
+  - **沒驗證的**：`ctrl-x` 和 `ctrl-v` 沒辦法用真的按鍵試，因為控制視窗的工具不送會動到剪貼簿的組合鍵。這兩個鍵只有測試（`simulate_keystrokes`）驗過。`=` 沒有在視窗裡配真的語言伺服器試；`!`、`:r`、`:g` 這些要打 `:` 的也沒有，工具送不出 `:`。
 
 M1、M2、M3 彼此沒有先後，可以換順序。M4 要在 M3 之後（`:g` 裡會用到 host 的指令）。
 
