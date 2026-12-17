@@ -14,7 +14,51 @@ med 本身不綁定任何按鍵：沒有初始化檔時，除了 `:` 之外沒�
 (use "med:keys")
 ```
 
-編輯方式就是 vim：模式（`v`、`V` 與 `ctrl-v` 的區塊模式，區塊中每一行都可用 `I`、`A` 和 `c`）、次數、運算子（`d c y > < gu gU g~ gc`）、移動、文字物件（`iw i" i( i{ ip` …）、暫存器、標記（`ma`、`'a`、`` `a ``、`''`）、巨集（`qa` … `q`、`@a`、`@@`）、`.`、`/ ? n N * #`、`:s`、`:w :q :wq :e :bn :bp :bd :wa :qa :mks :project :vs :sp :close :only`。無名暫存器就是系統剪貼簿。搜尋如同 vim 開了 `ignorecase` 與 `smartcase`：pattern 中沒有大寫字母時不分大小寫，有大寫字母時只比對原本的大小寫，也可以在 pattern 中用 `\c` / `\C` 指定；`*` 和 `#` 則不分大小寫地比對游標下的字。
+編輯方式就是 vim：模式（`v`、`V` 與 `ctrl-v` 的區塊模式，區塊中每一行都可用 `I`、`A` 和 `c`）、次數、運算子（`d c y > < gu gU g~ gc = ! gq gw`）、移動、文字物件（`iw i" i( i{ ip` …）、暫存器、標記（`ma`、`'a`、`` `a ``、`''`）、巨集（`qa` … `q`、`@a`、`@@`）、`.`、`/ ? n N * #`、`:s`、`:w :q :wq :e :bn :bp :bd :wa :qa :mks :project :vs :sp :close :only`。無名暫存器就是系統剪貼簿。搜尋如同 vim 開了 `ignorecase` 與 `smartcase`：pattern 中沒有大寫字母時不分大小寫，有大寫字母時只比對原本的大小寫，也可以在 pattern 中用 `\c` / `\C` 指定；`*` 和 `#` 則不分大小寫地比對游標下的字。
+
+vim 的其他按鍵：
+
+| 按鍵 | 動作 |
+| --- | --- |
+| `R` | 取代模式：輸入的每個字元會取代游標下的字元，過了行尾則加在後面。Backspace 會把原本的字元放回來。`3Rab` 再按 escape 會寫出三次 `ab`。這個模式用的是 `insert` 按鍵表，游標是字元下方的一條線，`(mode)` 是 `'replace` |
+| `ctrl-a` / `ctrl-x` | 把游標所在處或其後、同一行的第一個數字加 1（或加上次數）/ 減掉。認得十進位（數字前的 `-` 是負號，但前面是字母或數字時不算：`foo-1` 變成 `foo-2`）、`0x1f` 和 `0b101`；`007` 會保持三位數。有選取範圍時，是其中每一行的第一個數字 |
+| `g ctrl-a` / `g ctrl-x`（visual） | 同上，但第一行加 1、第二行加 2，依此類推：一整欄的 `0` 會變成 `1`、`2`、`3` |
+| `gn` / `gN` | 選取上一次搜尋的下一個 / 上一個符合處，游標已經在某個符合處裡面時就是那一個。在運算子之後，它就是運算子作用的範圍：`cgn`、輸入新的文字、escape，之後每按一次 `.` 就改下一個 |
+| `&` / `g&` | 在游標所在行重做上一次的 `:s`，不帶旗標 / 在每一行重做，帶同樣的旗標 |
+| `g_` | 這一行最後一個不是空白的字元 |
+| `[(` `[{` / `])` `]}` | 往回 / 往前到包住游標、還沒配對的那個括號 |
+| `g;` / `g,` | 到較早 / 較晚的一次修改發生的地方。最多記 100 個，同一行只記一個 |
+| `ZZ` / `ZQ` | `:x` / `:q!` |
+| `=` | 運算子：讓語言伺服器格式化它拿到的那幾行（`=ip`，`==` 是這一行），如同 `space =` 對選取範圍做的事 |
+| `!` | 運算子：打開命令列，裡面已經填好那幾行的範圍和 `!`，接著輸入要把這些行交給它的命令：`!ip`，再輸入 `sort` 和 enter。`!!` 是這一行 |
+| `gq` / `gw` | 運算子：重新斷行，讓每一行都不超過 `text-width`（見下文）。`gqq` 和 `gww` 是這一行。`gq` 做完後游標在最後一行；`gw` 做完後游標留在原本的文字上 |
+| `ctrl-r`（insert、取代模式、`:`） | 再按一個暫存器的名稱：輸入它的文字。在 `:` 上是它的第一行，`ctrl-r ctrl-w` 則是游標下的字 |
+| `ctrl-o`（insert、取代模式） | 執行一個 normal 模式的命令（連同它的次數和移動），然後回來 |
+| `ctrl-v`（insert、取代模式） | 下一個按鍵照原樣輸入：`tab` 是真正的 tab 字元，不論檔案用什麼縮排；括號也不會自動補上另一半 |
+
+刪除或修改掉的文字會像 vim 一樣進入編號的暫存器：整行、含有換行的文字，以及 `%`、`{`、`}`、`n`、`N` 或跳到標記的移動所經過的文字，會放進 `"1`，原本在 `"1` 到 `"8` 的則各往後移一格。不到一行的文字放進 `"-`。指定了暫存器（`"ad`）時只寫那一個。有四個只能讀：`".` 是上一次在 insert 模式輸入的文字，`":` 是上一次的命令列，`"/` 是上一次的搜尋，`"%` 是檔案從專案根目錄算起的路徑。`:reg`（`:registers`、`:di`、`:display`）把有內容的暫存器列在 `registers` 分頁裡；`:reg a b` 只列這兩個。
+
+除了用 `m` 設的標記，還有：`'[` 和 `']` 是上一次修改或複製的開頭和結尾，`'<` 和 `'>` 是上一次選取範圍的兩端，`'.` 是上一次修改的位置，`'^` 是上一次離開 insert 模式的位置。`mode.insert_last`（vim 的 `gi`）會到那裡並進入 insert 模式。它在這裡沒有按鍵，因為 `gi` 給了「實作」，所以要自己綁一個：`(bind 'normal "gI" "mode.insert_last")`。
+
+命令列也有這些 vim 的命令。範圍寫在名稱之前：行號、`.`、`$`、`%`、標記（`'a`）、`+2`，以及代表選取範圍的 `'<,'>`（在 visual 模式按 `:` 會自動填上）。沒寫範圍時，就是括號裡的。
+
+| 命令 | 作用 |
+| --- | --- |
+| `:g/pat/cmd`、`:g!/pat/cmd`、`:v/pat/cmd`（整個檔案） | 在每一個符合 `pat` 的行上執行 `cmd`，`cmd` 可以是命令列接受的任何命令；`:g!` 和 `:v` 則是在每一個不符合的行上。一次復原即可撤銷：`:g/TODO/d`、`:v/x/norm A;` |
+| `:norm keys`（游標所在行） | 在每一行的開頭、以 normal 模式輸入這些按鍵。按鍵的寫法和 `bind` 一樣：`:%norm Aend<Esc>`。`:normal` 相同 |
+| `:m addr`（游標所在行） | 把這些行搬到第 `addr` 行的下面；`:m 0` 是最上面 |
+| `:t addr`、`:co addr`（游標所在行） | 複製到那裡 |
+| `:j`、`:j!`（游標所在行和下一行） | 把這些行接成一行；加 `!` 則中間不加空白 |
+| `:pu x`、`:pu! x`（游標所在行） | 把暫存器 `x` 當成獨立的行放在這一行下面；加 `!` 則放在上面 |
+| `:sort`（整個檔案） | 排序。`:sort!` 反向；後面可以加 `i`（不分大小寫）、`n`（依每行的第一個數字）、`u`（相同的行只留一行）、`/pat/`（依符合處之後的文字排序），再加 `r` 則依符合處本身排序 |
+| `:d x`、`:y x` | 刪除、複製到暫存器 `x` |
+| `:k x`、`:mark x` | 在這一行設標記 `x` |
+| `:&`、`:&&` | 重做上一次的 `:s`；`&&` 帶上它的旗標 |
+| `:format` | 有範圍時，語言伺服器只格式化那幾行：`:2,4format` |
+| `:!cmd` | 有範圍時，把那幾行交給 `cmd` 讀取，再用它印出的內容取代它們，一次復原即可撤銷：`:%!sort`。命令失敗時文字不變，狀態列顯示它的錯誤訊息的第一行 |
+| `:r file`、`:r !cmd`（游標所在行） | 把檔案的內容，或 `cmd` 印出的內容，放在這一行下面：`:r !date` |
+
+和 vim 不同的地方：名稱是 `:norm` 或 `:normal`，但不能是 `:norma`。`:g` 和 `:norm` 會到一開始拿到的那些行上，不論它們那時在哪裡，所以 `:%norm dd` 會刪掉每一行，而其中一個命令新加的行不會被走到。`.` 不會重做命令列。
 
 `:w` 寫檔案時要嘛整份寫完、要嘛完全不動（有不只一個名字〔hard link〕的檔案，以及在 med 不能建立檔案的資料夾裡的檔案除外，它們直接寫在原處）；檔案在 med 讀進來之後被別的程式改過時，`:w` 不會蓋掉它，而是在狀態列說明：`:w!` 照樣寫入，`:e!` 丟掉這裡的修改、重新讀檔案（按 `u` 可以拿回修改）。視窗回到前景時，沒有修改的分頁會讀進硬碟上的新版本；有修改的分頁保留修改，並說一次檔案已經變了。
 
@@ -47,7 +91,7 @@ med 本身不綁定任何按鍵：沒有初始化檔時，除了 `:` 之外沒�
 | `space r` | 重新命名：目前的名稱會放在 `:rename` 之後，直接修改 |
 | `space a` | 針對游標或選取範圍的程式碼動作：`j` `k`、`enter` 或數字 |
 | `space .` | 修正游標下或選取範圍的問題：伺服器標為首選的修正，或唯一的修正，會直接套用；否則列出所有修正 |
-| `space =`、`:format` | 格式化檔案；有選取範圍且伺服器能格式化部分內容時，只格式化選取範圍 |
+| `space =`、`:format` | 格式化檔案；有選取範圍且伺服器能格式化部分內容時，只格式化選取範圍；`:2,4format` 和運算子 `=` 格式化某幾行 |
 | `ctrl-s`（insert） | 目前呼叫對象的簽章；輸入 `(` 之後會自動出現 |
 | `ctrl-n` `ctrl-p` `tab` | 自動完成選單：下一個、上一個、接受 |
 | `tab` / `shift-tab`（insert，在 snippet 中） | 補全內容中下一個 / 上一個要填的位置；在 placeholder 上輸入會取代它 |
@@ -92,6 +136,8 @@ flash.nvim 的其他功能也使用同樣的標記：
 畫面會在游標與上下邊緣之間保留 3 行，如同 vim 的 `scrolloff`；`H`、`L`、`ctrl-e` 與 `ctrl-y` 也遵守這個距離，只有在檔案開頭與結尾例外。`(set-option 'scroll-off 5)` 改成 5 行；設為 0 則游標可到達邊緣，設為 999 則讓游標保持在中間。
 
 游標所在行會被標示出來，如同 vim 的 `cursorline`；`(set-option 'cursor-line false)` 讓它和其他行一樣。`(set-option 'color-column 80)` 會在畫面中標示第 80 欄，如同 vim 的 `colorcolumn`；給一個清單如 `'(80 120)` 會標示每一欄，設為 `nil` 則不標示，這也是預設值。
+
+`gq` 和 `gw` 讓每一行最多 80 格寬，`(set-option 'text-width 100)` 改成 100，如同 vim 的 `textwidth`。輸入時不會自動斷行。一個段落是開頭相同的連續幾行：相同的縮排、行註解的符號（`//`、`///`、`#`）和引言的 `>`，斷出來的每一行也都這樣開頭。清單項目（`- `、`* `、`1. `）自成一段，它的後續行會對齊到文字下方。空行、沒有字母也沒有數字的行（`---`）、標題、表格的列，以及夾在兩行 `` ``` `` 之間的內容都維持原樣。中文和日文可以在任兩個字之間斷行，但不會斷在 `，`、`。` 這類標點之前；這些字每個算兩格。
 
 `(set-option 'indent-guides true)` 會在每一層縮排畫一條細線（每層的寬度為檔案的 tab 寬度），如同 vim 的 indent-blankline；空白行沿用前後行的縮排，讓區塊的線條能連續穿過。游標所在區塊的那條線會畫得較深，貫穿整個區塊。也可以用 `set-buffer-option` 只對單一分頁設定。
 
@@ -173,8 +219,8 @@ flash.nvim 的其他功能也使用同樣的標記：
                                               ; code-actions-on-save、format-on-type、
                                               ; tab-width、
                                               ; relative-number、scroll-off、cursor-line、
-                                              ; color-column、wrap、inlay-hints、
-                                              ; code-lens、
+                                              ; color-column、wrap、text-width、
+                                              ; inlay-hints、code-lens、
                                               ; semantic-tokens、document-colors、
                                               ; linked-editing、indent-guides、
                                               ; whitespace、sticky-scroll、
@@ -218,7 +264,7 @@ flash.nvim 的其他功能也使用同樣的標記：
 
 分頁的表所綁定的鍵會立即執行，即使模式的表中有以它開頭的較長綁定。`:workspace.reload_init` 會重新執行該檔案；檔案中的錯誤會連同行號顯示在狀態列。重新執行之前，會先忘掉程式做過的一切：定義的名稱、指令、綁定的所有鍵、panel、hook、計時器、顏色和語言伺服器；選項也會回到程式設定之前的值。所以從檔案裡刪掉的一行，效果也會跟著消失。程式開出來的分頁會保留程式給它的東西（鍵表、`:w` 要做的事、自己的選項和標記），而且用到的是檔案重新定義之後的程式。
 
-分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`format-on-type`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`inlay-hints`、`code-lens`、`semantic-tokens`、`document-colors`、`linked-editing`、`indent-guides`、`whitespace`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
+分頁也可以有自己的選項值：`tab-width`、`relative-number`、`format-on-save`、`code-actions-on-save`、`format-on-type`、`auto-pairs`、`scroll-off`、`cursor-line`、`color-column`、`wrap`、`text-width`、`inlay-hints`、`code-lens`、`semantic-tokens`、`document-colors`、`linked-editing`、`indent-guides`、`whitespace`、`sticky-scroll`、`git-gutter` 與 `ligatures`（其他選項屬於視窗或整個應用程式）。分頁自己的值優先於 `set-option` 給所有分頁的值，直到被重設為止。搭配每個檔案出現時都會通知的 `buffer-entered`，以及 `buffer-language`，選項就能依語言而定：
 
 ```lisp
 (set-buffer-option 'tab-width 8)            ; 目前顯示的分頁自己的值
@@ -253,7 +299,23 @@ flash.nvim 的其他功能也使用同樣的標記：
   (fn () (run "workspace.edit" (str "notes/" command-arg ".md"))))
 ```
 
-`:user.note today` 會開啟 `notes/today.md`。除了代表命令列其餘部分的 `command-arg`，還有 `command-bang`（是否有 `!`）和 `command-count`（按鍵前輸入的次數，或 `nil`），`run` 的第三個參數就是它：`(run "motion.down" "" 3)`。`(current-file)` 和 `(project-root)` 告訴你編輯器目前的位置。命令不能使用編輯器內建命令的名稱。
+`:user.note today` 會開啟 `notes/today.md`。除了代表命令列其餘部分的 `command-arg`，還有 `command-bang`（是否有 `!`）和 `command-count`（按鍵前輸入的次數，或 `nil`），`run` 的第三個參數就是它：`(run "motion.down" "" 3)`。`command-range` 是名稱前的範圍所指的行：第一行和最後一行，從 1 開始計算，沒有範圍時是 `nil`；`:2,4user.note` 的話就是 `(2 4)`。不看它的命令照常執行。`(current-file)` 和 `(project-root)` 告訴你編輯器目前的位置。命令不能使用編輯器內建命令的名稱。
+
+運算子也可以自己寫。`defoperator` 接受名稱、說明和一個函式。綁到這個名稱的按鍵就成為運算子，如同 `d`：它會等一個移動或文字物件、可以帶次數、在 visual 模式作用於選取範圍，再按一次綁定的最後一個鍵則是整行（`gss`）。函式被呼叫時會拿到文字的開頭和結尾（結尾是緊接在文字之後的位置），兩者都是從 1 開始計算的 `(line column)`，以及 `'chars` 或 `'lines`。運算子本身不改任何東西：函式所做的修改是一次可以復原的步驟，而 `.` 會從游標所在處再給函式同樣的範圍。
+
+```lisp
+(defoperator "user.bracket" "Put the text in brackets"
+  (fn (start end kind)
+    (edit start end (str "[" (buffer-text start end) "]"))))
+(bind '(normal visual operator) "gb" "user.bracket")
+
+(defoperator "user.sort-lines" "Sort the lines of what it is given"
+  (fn (start end kind)
+    (feed-keys (str ":" (nth 0 start) "," (nth 0 end) "sort<CR>"))))
+(bind '(normal visual operator) "gs" "user.sort-lines")
+```
+
+`gbiw` 把游標下的字放進方括號，`gsip` 排序這個段落。運算子不是可以直接執行的命令，`:user.bracket` 會這樣告訴你。重新執行 init 檔時它會被忘掉，和命令一樣。
 
 一個本身就有綁定、同時也是較長綁定開頭的按鍵（例如會向右移動的 `space`），會等待一秒讓你輸入其餘部分，然後才執行。`(set-option 'key-timeout 300)` 可設定另一個等待時間，單位為毫秒；設為 `nil` 則會一直等到下一個按鍵，不論多久。
 

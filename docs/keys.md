@@ -30,7 +30,8 @@ an init file uses, in that order:
 ```
 
 Editing is vim: modes (`v`, `V` and the block of `ctrl-v`, with `I`, `A`
-and `c` on every line of it), counts, operators (`d c y > < gu gU g~ gc`),
+and `c` on every line of it), counts, operators (`d c y > < gu gU g~ gc =
+! gq gw`),
 motions, text objects (`iw i" i( i{ ip` …), registers, marks (`ma`, `'a`,
 `` `a ``, `''`), macros (`qa` … `q`, `@a`, `@@`), `.`, `/ ? n N * #`, `:s`,
 `:w :q :wq :e :bn :bp :bd :wa :qa :mks :project :vs :sp :close :only`. The unnamed register is the system
@@ -38,6 +39,69 @@ clipboard. Searches go as vim's with `ignorecase` and `smartcase`: a
 pattern with no capital letter matches any case, one with a capital only
 its own, and `\c` / `\C` in it say which; `*` and `#` match the word in
 any case.
+
+More of vim's keys:
+
+| Key | Action |
+| --- | --- |
+| `R` | replace mode: each character typed takes the place of the one under the cursor, and past the end of the line it is added. Backspace puts back what was there. `3Rab` and escape writes `ab` three times. The keys are those of the `insert` table, the cursor is a line under the character, and `(mode)` is `'replace` |
+| `ctrl-a` / `ctrl-x` | add 1, or the count, to the number at or after the cursor on its line / take it off. Decimal numbers (a `-` before one is its sign, but not after a letter or a digit: `foo-1` becomes `foo-2`), `0x1f` and `0b101`; `007` stays three digits wide. On a selection, the first number of each line of it |
+| `g ctrl-a` / `g ctrl-x` (visual) | the same, but 1 for the first line, 2 for the second, and so on: a column of `0` becomes `1`, `2`, `3` |
+| `gn` / `gN` | select the next / previous match of the last search, or the one the cursor is in. After an operator it is what the operator acts on: `cgn`, the new text and escape, then `.` for each match after it |
+| `&` / `g&` | the last `:s` again on the cursor's line, with no flags / on every line, with the same flags |
+| `g_` | the last character of the line that is not a blank |
+| `[(` `[{` / `])` `]}` | back / on to the bracket around the cursor that has no other of its pair between |
+| `g;` / `g,` | to where an older / newer change was made. Up to 100 are kept, one for a line |
+| `ZZ` / `ZQ` | `:x` / `:q!` |
+| `=` | an operator: the language server formats the lines it is given (`=ip`, `==` for the line), as `space =` does a selection |
+| `!` | an operator: opens the command line with the lines it is given as the range and `!` after it, for a command to give them to: `!ip`, then `sort` and enter. `!!` is the line |
+| `gq` / `gw` | operators: break the lines again so that none is wider than `text-width`, below. `gqq` and `gww` are the line. After `gq` the cursor is on the last of the lines; after `gw` it stays on its text |
+| `ctrl-r` (insert, replace, `:`) | then the name of a register: its text is typed. On `:` it is the first line of it, and `ctrl-r ctrl-w` is the word under the cursor |
+| `ctrl-o` (insert, replace) | one command of normal mode, with its count and motion, then back |
+| `ctrl-v` (insert, replace) | the next key as it is: `tab` is a tab character whatever the file is indented with, and a bracket does not close |
+
+Text deleted or changed goes to the numbered registers as in vim: whole
+lines, text with a line break in it, and what `%`, `{`, `}`, `n`, `N` or
+a motion to a mark went over go to `"1`, and what was in `"1` to `"8`
+moves one on. Less than a line goes to `"-`. With a register named
+(`"ad`), only that one is written. Four can only be read: `".` is the
+text typed last in insert mode, `":` the last command line, `"/` the last
+search, and `"%` the file's path from the project's root. `:reg`
+(`:registers`, `:di`, `:display`) lists the registers that have text, in
+the tab `registers`; `:reg a b` lists those two.
+
+Besides the marks `m` sets, `'[` and `']` are the start and the end of
+the last change or yank, `'<` and `'>` the two ends of the last
+selection, `'.` where the last change was made, and `'^` where insert
+mode was left last. `mode.insert_last`, vim's `gi`, goes there and
+inserts. It has no key here, `gi` being the implementations', so it needs
+one of its own: `(bind 'normal "gI" "mode.insert_last")`.
+
+The command line has these of vim's as well. A range goes before the
+name: line numbers, `.`, `$`, `%`, a mark (`'a`), `+2`, and `'<,'>`, the
+selection, which `:` in visual mode writes. Where there is none, it is
+what is in brackets.
+
+| Command | Does |
+| --- | --- |
+| `:g/pat/cmd`, `:g!/pat/cmd`, `:v/pat/cmd` (the file) | runs `cmd`, which is anything the command line takes, on each line that has a match of `pat`; `:g!` and `:v` on each that has none. One step to undo: `:g/TODO/d`, `:v/x/norm A;` |
+| `:norm keys` (the cursor's line) | types the keys in normal mode, at the start of each line. The keys are written as for `bind`: `:%norm Aend<Esc>`. `:normal` is the same |
+| `:m addr` (the cursor's line) | moves the lines to below the line `addr`; `:m 0` to the top |
+| `:t addr`, `:co addr` (the cursor's line) | copies them there |
+| `:j`, `:j!` (the cursor's line and the next) | makes the lines one; with `!`, no blank between |
+| `:pu x`, `:pu! x` (the cursor's line) | puts register `x` in as lines of its own, below the line; with `!`, above it |
+| `:sort` (the file) | sorts the lines. `:sort!` the other way; after it, `i` for any case, `n` by the first number in each line, `u` to keep one of lines that are the same, `/pat/` to sort by what is after the match, and `r` with it by the match itself |
+| `:d x`, `:y x` | delete, yank into register `x` |
+| `:k x`, `:mark x` | set mark `x` on the line |
+| `:&`, `:&&` | the last `:s` again; `&&` with its flags |
+| `:format` | with a range, the language server formats those lines: `:2,4format` |
+| `:!cmd` | with a range, gives the lines to `cmd` to read and puts what it prints in their place, as one step to undo: `:%!sort`. If the command fails the text stays as it is, and the status bar has the first line of what the command said was wrong |
+| `:r file`, `:r !cmd` (the cursor's line) | puts the file's text, or what `cmd` prints, below the line: `:r !date` |
+
+Not as in vim: a name is `:norm` or `:normal` but not `:norma`. `:g` and
+`:norm` go to the lines they were given at first, wherever those are by
+then, so `:%norm dd` deletes every line, and a line that one of them adds
+is not gone to. `.` does not do a command line again.
 
 `:w` writes the file whole or not at all (but for a file with more than
 one name, a hard link, and one in a folder med cannot make files in,
@@ -93,7 +157,7 @@ the example `auto-save.mlisp`.
 | `space r` | rename: the name it has is put after `:rename`, to be changed there |
 | `space a` | code actions, for the cursor or the selection: `j` `k`, `enter` or a number |
 | `space .` | fix what is under the cursor, or selected: the fix its server prefers, or the only one there is, is made at once; otherwise the fixes are listed |
-| `space =`, `:format` | format the file, or the selection where the server can format a part |
+| `space =`, `:format` | format the file, or the selection where the server can format a part; `:2,4format` and the operator `=` format lines |
 | `ctrl-s` (insert) | the signature of what is being called; it comes up by itself after `(` |
 | `ctrl-n` `ctrl-p` `tab` | completion menu: next, previous, accept |
 | `tab` / `shift-tab` (insert, in a snippet) | the next / previous place of a completion to fill in; what is typed at a placeholder takes its place |
@@ -167,6 +231,18 @@ The cursor's line is marked, as vim's `cursorline`, and `(set-option
 'cursor-line false)` leaves it as the others. `(set-option 'color-column
 80)` marks the 80th column down the view, as vim's `colorcolumn`; a list,
 `'(80 120)`, marks each, and `nil` none, as at first.
+
+`gq` and `gw` leave a line 80 cells wide at most, and `(set-option
+'text-width 100)` makes it 100, as vim's `textwidth`. Nothing breaks a
+line while it is typed. A paragraph is lines that start the same: with
+the same indentation, the token of a line comment (`//`, `///`, `#`) and
+the `>` of a quote, and each line it is broken into starts so too. A list
+item (`- `, `* `, `1. `) is a paragraph of its own, and its other lines go
+under its text. Empty lines, lines with no letter or digit in them
+(`---`), headings, the rows of a table and what is between two lines of
+`` ``` `` stay as they are. Chinese and Japanese text breaks between any
+two characters, but not before `，` or `。` and the like, and a character
+of it is two cells.
 
 `(set-option 'wrap true)` goes on with a line longer than the view on
 the next row of it, rather than off its right edge, as vim's `wrap`: at
@@ -401,8 +477,8 @@ run at startup, or from the command line with `:eval`:
                                               ; code-actions-on-save, format-on-type,
                                               ; tab-width,
                                               ; relative-number, scroll-off, cursor-line,
-                                              ; color-column, wrap, inlay-hints,
-                                              ; code-lens,
+                                              ; color-column, wrap, text-width,
+                                              ; inlay-hints, code-lens,
                                               ; semantic-tokens, document-colors,
                                               ; linked-editing, indent-guides,
                                               ; whitespace, sticky-scroll,
@@ -471,7 +547,7 @@ file defines it again.
 
 A tab can have options of its own as well: `tab-width`,
 `relative-number`, `format-on-save`, `code-actions-on-save`, `format-on-type`, `auto-pairs`, `scroll-off`,
-`cursor-line`, `color-column`, `wrap`, `inlay-hints`, `code-lens`, `semantic-tokens`,
+`cursor-line`, `color-column`, `wrap`, `text-width`, `inlay-hints`, `code-lens`, `semantic-tokens`,
 `document-colors`, `linked-editing`, `indent-guides`, `whitespace`, `sticky-scroll`, `git-gutter` and `ligatures` (the others are the window's or the application's). Its own value goes before the one `set-option` gives
 every tab, until it is reset. With
 `buffer-entered`, which is told of every file that comes up, and
@@ -520,8 +596,37 @@ for `run`, which runs a command by any name the command line knows it by.
 of the command line, there are `command-bang` (was there a `!`) and
 `command-count` (the count typed before the key, or `nil`), which `run`
 takes as a third argument: `(run "motion.down" "" 3)`.
+`command-range` is the lines a range before the name gave, the first and
+the last, counted from 1, or `nil`: for `:2,4user.note` it is `(2 4)`. A
+command that does not look at it runs as ever.
 `(current-file)` and `(project-root)` say where the editor is. A command
 cannot take the name of one of the editor's own.
+
+An operator can be written too. `defoperator` takes a name, a
+description and a function. A key bound to the name is then an operator,
+as `d` is: it waits for a motion or a text object, takes a count, acts on
+what is selected in visual mode, and with the last key of the binding
+again it takes the line (`gss`). The function is called with where the
+text starts and where it ends, the place just past it, each a `(line
+column)` counted from 1, and `'chars` or `'lines`. The operator changes
+nothing by itself: what the function changes is a step to undo, and `.`
+gives the function the same again from where the cursor is.
+
+```lisp
+(defoperator "user.bracket" "Put the text in brackets"
+  (fn (start end kind)
+    (edit start end (str "[" (buffer-text start end) "]"))))
+(bind '(normal visual operator) "gb" "user.bracket")
+
+(defoperator "user.sort-lines" "Sort the lines of what it is given"
+  (fn (start end kind)
+    (feed-keys (str ":" (nth 0 start) "," (nth 0 end) "sort<CR>"))))
+(bind '(normal visual operator) "gs" "user.sort-lines")
+```
+
+`gbiw` puts the word in brackets, and `gsip` sorts the paragraph. An
+operator is not a command to run, and `:user.bracket` says so. It is
+forgotten when the init file is run again, as a command is.
 
 A key that is a binding by itself and also starts longer ones (`space`, which
 moves right) waits a second for the rest before acting. `(set-option

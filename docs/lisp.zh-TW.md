@@ -265,7 +265,7 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | `:tables` | 下一個按鍵會在其中查找的按鍵表，第一個認得該鍵的表決定結果：分頁自己的表，然後是它所在模式的表，例如 `("normal")` 或 `("listing.insert" "insert")`，或面板的表，例如 `("plugins.installed" "plugins")` |
 | `:keys` | 目前已輸入的綁定開頭，例如 `"<Space>"`；在次數或運算子之後為 `""`，此時表中任何綁定都可以接著輸入 |
 | `:typed` | 命令目前為止的每個按鍵，例如 `"2dg"` |
-| `:awaiting` | 當下一個按鍵不經查找而照原樣取用時（在 `"`、`f` 或 `r`、`di`、`m`、`s` 之後），為 `'register`、`'char`、`'text-object`、`'mark` 或 `'flash` |
+| `:awaiting` | 當下一個按鍵不經查找而照原樣取用時（在 `"` 或 `ctrl-r`、`f` 或 `r` 或 `ctrl-v`、`di`、`m`、`s` 之後），為 `'register`、`'char`、`'text-object`、`'mark` 或 `'flash` |
 
 `(bindings table keys)` 依按鍵記法的順序列出可以接續的內容，每項為 `(:key :keys :command :description :to :prefix)`：該按鍵（`"f"`）與包含它的完整按鍵（`"<Space>f"`）、它們綁定的命令及其自我描述（vim 引擎自己的命令只有名稱，所以為 `nil`），或者它們所代表的按鍵（`:to`），以及是否有更長的綁定從那裡繼續。不給 keys 時，會列出每個綁定的第一個按鍵。`app` 表無法列出。
 
@@ -287,7 +287,7 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | 函式 | 給出或作用 |
 | --- | --- |
 | `(cursor)`、`(set-cursor line column)` | 游標的位置；將它移到別處 |
-| `(mode)` | `'normal` `'insert` `'visual` `'visual-line` `'visual-block` `'command` |
+| `(mode)` | `'normal` `'insert` `'replace` `'visual` `'visual-line` `'visual-block` `'command` |
 | `(selection)` | `(:start :end :text :kind)`，或 `nil` |
 | `(line-count)`、`(buffer-line n)` | 行數；某一行的文字 |
 | `(modified?)` | 是否有尚未寫入的變更 |
@@ -325,6 +325,8 @@ replacement 是含有 pattern 中那些名稱的文字，每個名稱代表在�
 | `diagnostics-changed` | 語言伺服器有某個檔案的新消息：該檔案的路徑 |
 
 `(on-filetype types function)` 是只針對某些類型檔案的 `buffer-entered`：類型為副檔名或語言，見 [keys.zh-TW.md](keys.zh-TW.md)。
+
+`(defoperator name description function)` 讓一個按鍵成為程式自己的運算子：函式會拿到文字所在的兩個位置，以及 `'chars` 或 `'lines`，可以交給 `edit` 和上面的其他函式。命令則可以用 `command-range` 讀取它的範圍（`:2,4user.note`）所指的行。兩者也都寫在 [keys.zh-TW.md](keys.zh-TW.md)。
 
 [`examples/todo.mlisp`](../examples/todo.mlisp) 就是由這些組成的簡短程式：文字改變後讀取它，在含有 TODO 的行上加上標示，並提供兩個移動游標的命令。
 

@@ -510,7 +510,7 @@ then with
 | `:tables` | the key tables the next key is looked up in, the first to know it deciding: a tab's own and then its mode's, `("normal")` or `("listing.insert" "insert")`, or a panel's, `("plugins.installed" "plugins")` |
 | `:keys` | the start of a binding typed so far, `"<Space>"`; `""` after a count or an operator, when any binding of the table can follow |
 | `:typed` | every key of the command so far, `"2dg"` |
-| `:awaiting` | `'register`, `'char`, `'text-object`, `'mark` or `'flash` when the next key is not looked up but taken as it is (after `"`, `f` or `r`, `di`, `m`, `s`) |
+| `:awaiting` | `'register`, `'char`, `'text-object`, `'mark` or `'flash` when the next key is not looked up but taken as it is (after `"` or `ctrl-r`, `f` or `r` or `ctrl-v`, `di`, `m`, `s`) |
 
 `(bindings table keys)` lists what can follow, in the order of the keys'
 notation, each `(:key :keys :command :description :to :prefix)`: the key
@@ -551,7 +551,7 @@ the place just past it.
 | Function | Gives, or does |
 | --- | --- |
 | `(cursor)`, `(set-cursor line column)` | where the cursor is; puts it elsewhere |
-| `(mode)` | `'normal` `'insert` `'visual` `'visual-line` `'visual-block` `'command` |
+| `(mode)` | `'normal` `'insert` `'replace` `'visual` `'visual-line` `'visual-block` `'command` |
 | `(selection)` | `(:start :end :text :kind)`, or `nil` |
 | `(line-count)`, `(buffer-line n)` | how many lines; the text of one |
 | `(modified?)` | whether it has changes that are not written |
@@ -595,6 +595,12 @@ And it is told what happens, with `add-hook`:
 
 `(on-filetype types function)` is `buffer-entered` for files of some
 types only: an extension or a language, as in [keys.md](keys.md).
+
+`(defoperator name description function)` makes a key an operator of the
+program's: the function is called with the two places the text is
+between and `'chars` or `'lines`, for `edit` and the others above. And a
+command reads the lines of its range, `:2,4user.note`, as
+`command-range`. Both are in [keys.md](keys.md) too.
 
 [`examples/todo.mlisp`](../examples/todo.mlisp) is a short program made of
 these: it reads the text once it has changed, puts a sign on the lines
