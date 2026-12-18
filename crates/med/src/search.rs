@@ -149,10 +149,13 @@ pub fn grep(root: &Path, query: &str, limit: usize, cancel: &AtomicBool) -> Vec<
         .line_number(true)
         .build();
     let mut items = Vec::new();
+    // In name order: the file system's own order differs between machines
+    // (hash order on ext4), and the hits should come in the same order on all.
     let walk = ignore::WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)
         .filter_entry(|entry| entry.file_name() != ".git")
+        .sort_by_file_name(|a, b| a.cmp(b))
         .build();
     for entry in walk.filter_map(Result::ok) {
         if cancel.load(Ordering::Relaxed) || items.len() >= limit {
