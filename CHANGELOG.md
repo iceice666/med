@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.16](https://github.com/iceice666/med/compare/v0.2.15...v0.2.16) - 2026-12-18
+
+### Added
+
+- *(med/syntax)* find code in more languages
+- *(med/syntax)* use the trees of code in code
+- *(med/syntax)* highlight code in code
+- *(med/syntax)* highlight code of other languages
+- *(med/vim)* break lines again with gq and gw
+- *(med/vim)* give ex ranges and operators to the host
+- *(med/vim)* add :g, :normal, :m, :t, :j, :pu and :sort
+- *(med/vim)* add replace mode, ctrl-a, gn and &
+- *(med/vim)* add insert keys, registers and marks
+- *(med/titlebar)* list the branches in the picker
+- *(med/picker)* list the tabs, the one used last first
+- *(med/picker)* list every command, to run one
+- *(med/picker)* match rows by letters, and go back
+- *(med/make)* add a :make that lists what a build says
+- *(med/places)* let programs keep lists of places
+- *(med/picker)* let programs add sources to the picker
+- *(med/places)* move listed places with their text
+- *(med/places)* keep lists of places to step through
+
+### Fixed
+
+- *(med/search)* give grep's hits in name order
+- *(med/editor)* keep code action titles on one line
+- *(med/editor)* scroll right to text after line ends
+- *(med/syntax)* give c++ and tsx all their colors
+- *(med/syntax)* do not read lisp blocks as mlisp
+- *(med/editor)* give the key after ctrl-r to the engine
+- *(med/picker)* put rows named as typed first
+- *(med/lsp)* list a tab's diagnostics where they are
+- *(med/places)* say a place by its line in the tab
+
+### Other
+
+- *(med/syntax)* keep layers through edits
+
 ## [0.2.15](https://github.com/iceice666/med/compare/v0.2.14...v0.2.15) - 2026-12-16
 
 ### Added
